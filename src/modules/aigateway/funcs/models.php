@@ -1,0 +1,39 @@
+<?php
+
+/**
+ * NukeViet AI Gateway
+ * @version 5.x
+ * @license GNU/GPL version 2 or any later version
+ */
+
+if (!defined('NV_IS_MOD_AIGATEWAY')) {
+    exit('Stop!!!');
+}
+
+use NukeViet\Module\aigateway\Shared\Pricing;
+
+$page_title = $nv_Lang->getModule('nav_models');
+$page_url = $aigw_base_url . '&amp;' . NV_OP_VARIABLE . '=' . $op;
+$canonicalUrl = getCanonicalUrl($page_url);
+
+$groups = [];
+foreach (Pricing::all($db, $aigw_table) as $row) {
+    if ((int) $row['status'] !== 1 or (int) $row['is_public'] !== 1) {
+        continue;
+    }
+    foreach (['price_input', 'price_output', 'price_cache_write', 'price_cache_read'] as $f) {
+        $row['sell_' . $f] = Pricing::displayPrice((float) $row[$f], $aigw_config);
+    }
+    $vendor = $row['vendor'] ?: 'other';
+    $groups[$vendor][] = $row;
+}
+
+$contents = nv_aigw_page('models.tpl', [
+    'GROUPS' => $groups,
+    'CURRENCY' => $aigw_billing->currency(),
+    'IS_USER' => defined('NV_IS_USER')
+]);
+
+include NV_ROOTDIR . '/includes/header.php';
+echo nv_site_theme($contents);
+include NV_ROOTDIR . '/includes/footer.php';

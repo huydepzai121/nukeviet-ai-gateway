@@ -1,0 +1,183 @@
+# AI Gateway cho NukeViet 5
+
+Module cổng API AI cho NukeViet 5 (nhánh `nukeviet5.0`). Thành viên site tạo khóa API của riêng mình rồi dùng với Claude Code, Codex CLI, OpenAI SDK, Anthropic SDK hay bất kỳ công cụ nào nói chuẩn OpenAI hoặc Anthropic. Quản trị viên khai báo các nhà cung cấp phía sau bằng khóa API chính thức, đặt giá bán theo token và nhận tiền nạp qua chuyển khoản VietQR + SePay.
+
+Ý tưởng lấy cảm hứng từ dự án sub2api nhưng mã được viết mới hoàn toàn bằng PHP theo chuẩn module NukeViet 5. Module **không** gom tài khoản gói thuê bao (OAuth Claude/ChatGPT) để bán lại, vì việc đó trái điều khoản của các nhà cung cấp; chỉ dùng khóa API chính thức.
+
+## Tính năng
+
+**Cổng API** (`/aigw.php`)
+- `POST /v1/messages`, `POST /v1/messages/count_tokens` theo chuẩn Anthropic.
+- `POST /v1/chat/completions`, `POST /v1/responses`, `GET /v1/models` theo chuẩn OpenAI.
+- Hỗ trợ stream (SSE) và chuyển đổi qua lại giữa hai chuẩn, kể cả tool calling: client Anthropic gọi được upstream OpenAI và ngược lại.
+- Nhà cung cấp: Anthropic, OpenAI, Google Gemini (qua endpoint tương thích OpenAI), AWS Bedrock (ký SigV4 hoặc API key Bedrock, đọc luồng eventstream), và mọi base URL tương thích OpenAI hoặc Anthropic.
+- Nhiều upstream, có ưu tiên và trọng số, giới hạn số luồng song song cho từng upstream.
+- Tự chuyển sang upstream khác khi gặp lỗi 429/5xx/401 hoặc lỗi ngay đầu luồng, tạm nghỉ upstream lỗi trong một khoảng thời gian.
+- Sticky session: cùng một phiên hội thoại ưu tiên quay về cùng upstream để tận dụng prompt cache.
+- Đổi tên model (ví dụ `claude-3-5-sonnet=anthropic.claude-3-5-sonnet-20241022-v2:0` cho Bedrock), hỗ trợ ký tự đại diện `*` và `gpt-4o*`.
+
+**Khóa người dùng và tính phí**
+- Khóa gắn với tài khoản thành viên NukeViet, chỉ hiện đầy đủ một lần khi tạo, lưu dạng băm.
+- Giới hạn theo khóa: số request mỗi phút, số request đồng thời, chi phí theo ngày, tháng, tổng; danh sách model được phép; ngày hết hạn.
+- Ghi nhật ký từng request: token vào, ra, cache ghi, cache đọc, chi phí gốc (USD) và giá bán, độ trễ, upstream đã dùng.
+- Bảng giá theo model (USD trên 1 triệu token), tỷ giá quy đổi và hệ số lợi nhuận.
+- Ba chế độ tính tiền:
+  - `balance`: số dư riêng của module, nạp bằng chuyển khoản.
+  - `wallet`: trừ vào module Ví tiền (`wallet`) của NukeViet nếu site đã cài.
+  - `none`: không tính tiền, chỉ thống kê.
+- Tặng tiền dùng thử khi thành viên tạo khóa đầu tiên (tùy chọn).
+
+**Nạp tiền**
+- Tạo mã VietQR với nội dung chuyển khoản riêng cho từng lệnh nạp.
+- Webhook SePay tự cộng tiền khi nhận chuyển khoản; gửi lại webhook không bị cộng hai lần.
+- Quản trị viên có thể duyệt tay một lệnh nạp hoặc cộng, trừ số dư.
+
+**Giao diện**
+- Trang thành viên: Tổng quan, Lượng dùng, Nạp tiền, Bảng giá, kèm hướng dẫn cấu hình Claude Code, Codex CLI, SDK và cURL.
+- Trang quản trị: Tổng quan (biểu đồ 30 ngày, tình trạng upstream), Nhà cung cấp, Model và giá, Khóa API, Nhật ký, Số dư và nạp tiền, Cấu hình.
+- Song ngữ Việt, Anh.
+
+## Cấu trúc thư mục
+
+Repo này là mã nguồn NukeViet 5 (nhánh `nukeviet5.0`, giữ nguyên lịch sử commit) cộng thêm module AI Gateway. Các phần của module:
+
+```
+src/aigw.php                                 điểm vào API, đặt ở thư mục gốc site
+src/modules/aigateway/                       mã module
+src/themes/default/modules/aigateway/        giao diện trang thành viên
+src/themes/default/css|js/aigateway.*        CSS, JS trang thành viên
+src/themes/admin_default/modules/aigateway/  giao diện trang quản trị
+src/themes/admin_default/css|js/aigateway.*  CSS, JS trang quản trị
+tests/aigateway/                             upstream giả và bộ kiểm thử
+docs/aigateway/                              tài liệu này và ảnh chụp màn hình
+```
+
+## Cài đặt
+
+Yêu cầu: NukeViet 5 (nhánh `nukeviet5.0`), PHP 8.1 trở lên với cURL và OpenSSL, MySQL hoặc MariaDB.
+
+1. Cài site mới: cài NukeViet từ thư mục `src/` như bình thường, module đã nằm sẵn trong đó. Site có sẵn: chép `src/modules/aigateway`, các file `aigateway` trong `src/themes/default` và `src/themes/admin_default`, cùng `src/aigw.php` vào thư mục gốc site, giữ nguyên đường dẫn.
+2. Vào **Quản trị → Mở rộng → Quản lý module**, tìm "aigateway" trong danh sách module chưa cài và bấm Cài đặt.
+3. Nên đặt bố cục toàn chiều rộng cho module: **Quản trị → Giao diện → Thiết lập layout**, chọn `content` cho các chức năng của module AI Gateway. Mặc định NukeViet dùng layout có cột phải nên bảng biểu sẽ hẹp.
+4. (Tùy chọn) Thêm rewrite để có đường dẫn gọn `https://site/aigw/v1/...`. Không thêm thì vẫn dùng được `https://site/aigw.php/v1/...`.
+
+Apache, thêm vào `.htaccess` trước các rule của NukeViet:
+
+```apache
+RewriteRule ^aigw/(.*)$ aigw.php?_p=$1 [L,QSA]
+```
+
+Nginx:
+
+```nginx
+location ^~ /aigw/ {
+    rewrite ^/aigw/(.*)$ /aigw.php?_p=$1 last;
+}
+location = /aigw.php {
+    include fastcgi_params;
+    fastcgi_param SCRIPT_FILENAME $document_root/aigw.php;
+    fastcgi_pass unix:/run/php/php8.3-fpm.sock;   # đổi theo máy của bạn
+    fastcgi_buffering off;                       # cần cho stream SSE
+    fastcgi_read_timeout 600s;
+}
+```
+
+Với stream, nên tắt buffering ở proxy (`proxy_buffering off`, `fastcgi_buffering off`) và nâng timeout lên vài phút.
+
+## Cấu hình
+
+1. **Cấu hình**: chọn chế độ tính tiền, đơn vị tiền và tỷ giá USD, hệ số lợi nhuận, nhóm thành viên được dùng, giới hạn mặc định cho khóa mới, số lần thử và thời gian tạm nghỉ upstream lỗi.
+2. **Nhà cung cấp**: thêm từng upstream với base URL và khóa API. Ô "Model phục vụ" mỗi dòng một model, dạng `tên-khách=tên-upstream` khi cần đổi tên. Khóa API được mã hóa trước khi lưu.
+3. **Model và giá**: khai báo model cho khách thấy, giá vào, giá ra, giá cache theo USD trên 1 triệu token. Model chưa khai báo sẽ bị từ chối, trừ khi bật "Cho phép model chưa có trong bảng giá" (khi đó tính 0 đồng).
+4. **Nạp tiền** (chế độ `balance`): nhập ngân hàng, số tài khoản, tên chủ tài khoản, số tiền tối thiểu, tối đa. Trên SePay, tạo webhook trỏ tới:
+
+   ```
+   https://site/aigw.php/webhook/sepay
+   ```
+
+   Kiểu xác thực "API Key", rồi dán cùng khóa đó vào ô "SePay API key" trong trang Cấu hình. SePay gửi header `Authorization: Apikey <khóa>`; module so khớp nội dung chuyển khoản (tiền tố mặc định `AIGW`) và số tiền.
+5. Chế độ `wallet`: cài module Ví tiền của NukeViet trước, nhập tên module ví trong Cấu hình. Chi phí dồn lại và được trừ vào ví mỗi khi đủ ngưỡng đã đặt.
+
+## Kết nối từ client
+
+Thành viên tạo khóa ở trang AI Gateway (dạng `sk-aigw-...`), sau đó:
+
+Claude Code:
+
+```bash
+export ANTHROPIC_BASE_URL="https://site/aigw.php"
+export ANTHROPIC_AUTH_TOKEN="sk-aigw-..."
+claude
+```
+
+Codex CLI (`~/.codex/config.toml`):
+
+```toml
+model_provider = "aigw"
+model = "gpt-5"
+
+[model_providers.aigw]
+name = "AI Gateway"
+base_url = "https://site/aigw.php/v1"
+env_key = "AIGW_API_KEY"
+wire_api = "responses"
+```
+
+OpenAI SDK (Python):
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="https://site/aigw.php/v1", api_key="sk-aigw-...")
+print(client.chat.completions.create(model="gpt-5", messages=[{"role": "user", "content": "Xin chào"}]).choices[0].message.content)
+```
+
+Anthropic SDK (Python):
+
+```python
+import anthropic
+client = anthropic.Anthropic(base_url="https://site/aigw.php", api_key="sk-aigw-...")
+print(client.messages.create(model="claude-sonnet-4-5", max_tokens=256, messages=[{"role": "user", "content": "Xin chào"}]).content[0].text)
+```
+
+Khóa có thể gửi qua `Authorization: Bearer`, `x-api-key` hoặc `x-goog-api-key`.
+
+## Kiểm thử
+
+`tests/aigateway/mock_upstream.py` là upstream giả mô phỏng OpenAI, Anthropic và Bedrock (gồm cả eventstream có CRC), cùng các chế độ lỗi `/fail503`, `/fail429`, `/fail401`, `/earlyerr`, `/slow`. Không gọi nhà cung cấp thật nào và không tốn tiền.
+
+```bash
+python3 tests/aigateway/mock_upstream.py --port 9100 --log /tmp/mock.jsonl &
+python3 tests/aigateway/run_tests.py --site http://localhost --user admin --password '...' \
+    --sepay-key test-sepay-secret --mock-log /tmp/mock.jsonl
+```
+
+Trước khi chạy, thêm các upstream sau trong trang Nhà cung cấp (khóa API điền gì cũng được, riêng Bedrock dùng Access key `AKIATESTTESTTEST`):
+
+| Tiêu đề | Loại | Base URL | Ưu tiên | Model phục vụ |
+|---|---|---|---|---|
+| Mock lỗi 503 | Tương thích OpenAI | `http://127.0.0.1:9100/fail503/v1` | 1 | `mock-gpt`, `gpt-4o-mini=mock-gpt` |
+| Mock OpenAI | Tương thích OpenAI | `http://127.0.0.1:9100/v1` | 10 | `mock-gpt`, `gpt-4o-mini=mock-gpt` |
+| Mock Anthropic | Tương thích Anthropic | `http://127.0.0.1:9100` | 10 | `mock-claude`, `claude-3-5-sonnet=mock-claude` |
+| Mock lỗi đầu luồng | Tương thích Anthropic | `http://127.0.0.1:9100/earlyerr` | 1 | `mock-claude` |
+| Mock Bedrock | AWS Bedrock | `http://127.0.0.1:9100` | 10 | `claude-3-haiku=anthropic.claude-3-haiku-20240307-v1:0` |
+| Mock chậm | Tương thích OpenAI | `http://127.0.0.1:9100/slow/v1` | 10 | `mock-slow=mock-gpt` |
+
+Rồi khai báo giá cho các model `mock-gpt`, `mock-claude`, `mock-slow`, `gpt-4o-mini`, `claude-3-5-sonnet`, `claude-3-haiku`, bật chế độ `balance`, nhập SePay API key `test-sepay-secret` và một tài khoản ngân hàng giả. Bộ kiểm thử kiểm tra: xác thực khóa, ma trận 3 chuẩn client × 3 loại upstream có và không stream, tool calling 4 chiều, count_tokens, đổi tên model, ký SigV4, chuyển upstream khi lỗi 503 và lỗi đầu luồng, tính phí chính xác, giới hạn rpm, đồng thời, model được phép, hạn mức ngày, khóa và mở khóa, webhook SePay (sai khóa, đúng khóa, gửi lặp).
+
+Kết quả trên NukeViet 5 cài thử: **45/45 bài đạt**.
+
+## Ảnh chụp màn hình
+
+Trong `docs/aigateway/screenshots/`. Ảnh được chụp bằng trình duyệt nhẹ (QtWebKit) nên không hiện icon Font Awesome và biểu đồ Chart.js; trên trình duyệt thường các phần này hiển thị bình thường. Số liệu trong ảnh là dữ liệu từ lần chạy kiểm thử với upstream giả.
+
+## Lưu ý và giới hạn
+
+- `/v1/responses` chỉ chuyển tới upstream chuẩn OpenAI (OpenAI hoặc tương thích OpenAI có hỗ trợ Responses API), chưa chuyển đổi sang Anthropic hay Bedrock.
+- Điểm vào `aigw.php` nạp `mainfile.php` của NukeViet nên vẫn có thể đặt cookie phiên; gateway không dùng phiên và đóng phiên ngay để request chạy song song.
+- Số token của `count_tokens` lấy từ upstream Anthropic; với upstream OpenAI là ước lượng.
+- Giới hạn tốc độ dùng bảng MySQL, phù hợp một máy chủ hoặc vài máy dùng chung CSDL.
+- Bạn chịu trách nhiệm tuân thủ điều khoản sử dụng của từng nhà cung cấp khi bán lại quyền truy cập API.
+
+## Giấy phép
+
+GNU/GPL phiên bản 2 trở lên, như NukeViet.

@@ -1,0 +1,198 @@
+/**
+ * NukeViet AI Gateway - quản trị
+ * Nút có data-aigw-action gửi POST action/id/checkss tới trang hiện tại.
+ */
+(function ($) {
+    'use strict';
+
+    const root = () => $('.aigw-admin').first();
+
+    function formAction() {
+        return (root().data('action') || window.location.href).toString().replace(/&amp;/g, '&');
+    }
+
+    function checkss() {
+        return root().data('checkss') || $('input[name="checkss"]').first().val() || '';
+    }
+
+    function post(data, done) {
+        data.checkss = checkss();
+        $.ajax({ url: formAction(), type: 'POST', data: data, dataType: 'json', cache: false })
+            .done(done)
+            .fail((xhr, text) => nvToast(text || 'Error', 'error'));
+    }
+
+    function runAction(el) {
+        const $el = $(el);
+        const isSwitch = $el.is(':checkbox');
+        const icon = $el.find('[data-icon]');
+        if (icon.length) {
+            icon.removeClass(icon.data('icon')).addClass('fa-spinner fa-spin-pulse');
+        }
+        $el.prop('disabled', true);
+        post({ action: $el.data('aigw-action'), id: $el.data('id') || 0 }, function (res) {
+            $el.prop('disabled', false);
+            if (icon.length) {
+                icon.removeClass('fa-spinner fa-spin-pulse').addClass(icon.data('icon'));
+            }
+            if (res.status !== 'success') {
+                if (isSwitch) {
+                    $el.prop('checked', !$el.prop('checked'));
+                }
+                nvToast(res.mess || 'Error', 'error');
+                return;
+            }
+            if (res.mess) {
+                nvToast(res.mess, 'success');
+            }
+            if ($el.data('refresh') || res.refresh) {
+                setTimeout(() => window.location.reload(), res.mess ? 900 : 0);
+            }
+        });
+    }
+
+    $(document).on('click', '.aigw-admin button[data-aigw-action], .aigw-admin a[data-aigw-action]', function (e) {
+        e.preventDefault();
+        const el = this;
+        const msg = $(el).data('confirm');
+        if (msg) {
+            nvConfirm(msg, () => runAction(el));
+        } else {
+            runAction(el);
+        }
+    });
+
+    $(document).on('change', '.aigw-admin input[type="checkbox"][data-aigw-action]', function () {
+        runAction(this);
+    });
+
+    // Mở modal và điền dữ liệu từ data-json
+    $(document).on('click', '[data-aigw-modal]', function () {
+        const modal = document.querySelector($(this).data('aigw-modal'));
+        if (!modal) {
+            return;
+        }
+        const data = $(this).data('json') || {};
+        const form = $(modal).find('form')[0];
+        if (form) {
+            form.reset();
+            $(form).find('.is-invalid').removeClass('is-invalid');
+            $(form).find('input, textarea, select').each(function () {
+                const name = this.name;
+                if (!name || name === 'checkss' || name === 'action') {
+                    return;
+                }
+                if (this.type === 'checkbox') {
+                    this.checked = !!parseInt(data[name] || 0, 10);
+                } else if (Object.prototype.hasOwnProperty.call(data, name)) {
+                    let v = data[name];
+                    if (this.type === 'number' && v !== null && v !== '') {
+                        v = parseFloat(v);
+                    }
+                    $(this).val(v === null ? '' : v);
+                } else if (name === 'id') {
+                    $(this).val(0);
+                }
+            });
+        }
+        bootstrap.Modal.getOrCreateInstance(modal).show();
+    });
+
+    // Lọc nhanh bảng
+    $(document).on('input', '[data-aigw-filter]', function () {
+        const q = this.value.toLowerCase().trim();
+        $($(this).data('aigw-filter')).find('tbody tr').each(function () {
+            $(this).toggle(!q || this.textContent.toLowerCase().indexOf(q) !== -1);
+        });
+    });
+
+    // Sao chép
+    $(document).on('click', '[data-aigw-copy]', function () {
+        const input = document.querySelector($(this).data('aigw-copy'));
+        if (!input) {
+            return;
+        }
+        const text = input.value || input.textContent;
+        const ok = () => nvToast($('html').attr('lang') === 'vi' ? 'Đã sao chép' : 'Copied', 'success');
+        if (navigator.clipboard && window.isSecureContext) {
+            navigator.clipboard.writeText(text).then(ok);
+        } else {
+            input.select && input.select();
+            document.execCommand('copy');
+            ok();
+        }
+    });
+
+    // Bấm tên thành viên ở bảng số dư thì điền vào form điều chỉnh
+    $(document).on('click', '[data-aigw-fill-user]', function (e) {
+        e.preventDefault();
+        $('#aigw-adjust-user').val($(this).data('aigw-fill-user')).trigger('focus');
+    });
+
+    // Admin tạo key: hiện key một lần
+    window.aigwAdminKeyCreated = function (res) {
+        const modal = $('#aigw-key-create');
+        modal.find('.aigw-create-fields').addClass('d-none');
+        modal.find('.aigw-created').removeClass('d-none');
+        modal.find('[data-aigw-newkey]').val(res.key);
+        modal.find('input, button').prop('disabled', false);
+        modal.data('reload', 1);
+        return false;
+    };
+    $(document).on('hidden.bs.modal', '#aigw-key-create', function () {
+        if ($(this).data('reload')) {
+            window.location.reload();
+        }
+    });
+
+    // Form upstream: đổi provider thì gợi ý base URL và hiện ô Bedrock
+    function syncProvider() {
+        const r = $('input[name="provider"]:checked');
+        if (!r.length) {
+            return;
+        }
+        const isBedrock = r.val() === 'bedrock';
+        $('.aigw-if-bedrock').toggleClass('d-none', !isBedrock);
+        const base = r.data('base');
+        $('#aigw-base').attr('placeholder', base || (isBedrock ? 'https://bedrock-runtime.<region>.amazonaws.com' : 'https://'));
+    }
+    $(document).on('change', 'input[name="provider"]', syncProvider);
+
+    // Biểu đồ 30 ngày
+    function chart() {
+        const el = document.getElementById('aigw-admin-chart');
+        const dataEl = document.getElementById('aigw-admin-chart-data');
+        if (!el || !dataEl || typeof Chart === 'undefined') {
+            return;
+        }
+        const rows = JSON.parse(dataEl.textContent || '[]');
+        const css = getComputedStyle(document.documentElement);
+        const grid = css.getPropertyValue('--bs-border-color-translucent') || 'rgba(0,0,0,.1)';
+        const text = css.getPropertyValue('--bs-secondary-color') || '#6c757d';
+        new Chart(el, {
+            data: {
+                labels: rows.map(r => r.label),
+                datasets: [
+                    { type: 'bar', label: el.dataset.labelRequests || 'Requests', data: rows.map(r => r.requests), backgroundColor: 'rgba(99,102,241,.55)', borderRadius: 4, yAxisID: 'y' },
+                    { type: 'bar', label: el.dataset.labelErrors || 'Errors', data: rows.map(r => r.errors), backgroundColor: 'rgba(239,68,68,.6)', borderRadius: 4, yAxisID: 'y' },
+                    { type: 'line', label: el.dataset.labelCharged || 'Revenue', data: rows.map(r => r.charged), borderColor: '#10b981', backgroundColor: 'rgba(16,185,129,.12)', fill: true, tension: .35, pointRadius: 0, yAxisID: 'y1' }
+                ]
+            },
+            options: {
+                maintainAspectRatio: false,
+                interaction: { mode: 'index', intersect: false },
+                plugins: { legend: { labels: { color: text, boxWidth: 12 } } },
+                scales: {
+                    x: { stacked: true, grid: { display: false }, ticks: { color: text, maxRotation: 0, autoSkip: true } },
+                    y: { stacked: true, beginAtZero: true, grid: { color: grid }, ticks: { color: text, precision: 0 } },
+                    y1: { position: 'right', beginAtZero: true, grid: { display: false }, ticks: { color: text } }
+                }
+            }
+        });
+    }
+
+    $(function () {
+        syncProvider();
+        chart();
+    });
+})(jQuery);

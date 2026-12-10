@@ -1,3 +1,7 @@
+# NukeViet 5 + AI Gateway
+
+Repo này là mã nguồn NukeViet 5 (nhánh `nukeviet5.0` của github.com/nukeviet/nukeviet, giữ nguyên lịch sử commit) kèm module AI Gateway nằm sẵn trong `src/modules/aigateway`. Cách cài, cấu hình và kiểm thử module xem tại [docs/aigateway/README.md](docs/aigateway/README.md).
+
 # Introduction about NukeViet
 NukeViet is the first opensource CMS in Vietnam. The lastest version - NukeViet 5 coding ground up support lastest web technologies, include reponsive web design (use HTML 5, CSS 3, Composer, Smarty), jQuery, Ajax...) enables you to build websites and online applications rapidly.
 

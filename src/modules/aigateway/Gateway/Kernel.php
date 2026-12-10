@@ -1,0 +1,820 @@
+<?php
+
+/**
+ * NukeViet AI Gateway
+ * @version 5.x
+ * @license GNU/GPL version 2 or any later version
+ */
+
+declare(strict_types=1);
+
+namespace NukeViet\Module\aigateway\Gateway;
+
+use NukeViet\Module\aigateway\Gateway\Bedrock\EventStreamDecoder;
+use NukeViet\Module\aigateway\Gateway\Bedrock\SigV4;
+use NukeViet\Module\aigateway\Gateway\Convert\AnthropicToOpenaiStream;
+use NukeViet\Module\aigateway\Gateway\Convert\OpenaiToAnthropicStream;
+use NukeViet\Module\aigateway\Gateway\Convert\Requests;
+use NukeViet\Module\aigateway\Gateway\Convert\Responses;
+use NukeViet\Module\aigateway\Gateway\Convert\Usage;
+use NukeViet\Module\aigateway\Shared\Billing;
+use NukeViet\Module\aigateway\Shared\Keys;
+use NukeViet\Module\aigateway\Shared\Pricing;
+use NukeViet\Module\aigateway\Shared\Settings;
+use NukeViet\Module\aigateway\Shared\Topup;
+
+if (!defined('NV_MAINFILE')) {
+    exit('Stop!!!');
+}
+
+/**
+ * Điểm vào của gateway: định tuyến endpoint, xác thực, gọi upstream, ghi log và trừ tiền
+ */
+class Kernel
+{
+    public const DEFAULT_BASE = [
+        'openai' => 'https://api.openai.com/v1',
+        'anthropic' => 'https://api.anthropic.com',
+        'gemini' => 'https://generativelanguage.googleapis.com/v1beta/openai'
+    ];
+
+    private $db;
+    private $crypt;
+    private string $table;
+    private array $config;
+    private array $headers;
+    private Output $out;
+    private Limiter $limiter;
+    private Router $router;
+    private Billing $billing;
+    private string $clientIp;
+    private string $userAgent;
+
+    public function __construct($db, string $dbPrefix, string $moduleData, $crypt, string $clientIp = '', string $userAgent = '')
+    {
+        $this->db = $db;
+        $this->crypt = $crypt;
+        $this->table = $dbPrefix . '_' . $moduleData;
+        $this->config = Settings::load($db, $this->table);
+        $this->headers = self::requestHeaders();
+        $this->out = new Output();
+        $this->limiter = new Limiter($db, $this->table, $this->config, $dbPrefix . '_users');
+        $this->router = new Router($db, $this->table, $this->config);
+        $this->billing = new Billing($db, $this->table, $this->config, $dbPrefix);
+        $this->clientIp = $clientIp;
+        $this->userAgent = $userAgent;
+    }
+
+    public static function requestHeaders(): array
+    {
+        $out = [];
+        foreach (getallheaders() as $k => $v) {
+            $out[strtolower((string) $k)] = (string) $v;
+        }
+
+        return $out;
+    }
+
+    public function run(string $path, string $method): void
+    {
+        Output::prepare();
+        Output::cors();
+        $path = trim($path, '/');
+        $format = str_contains($path, 'messages') ? 'anthropic' : 'openai';
+
+        try {
+            if ($method === 'OPTIONS') {
+                http_response_code(204);
+
+                return;
+            }
+            if ($path === '' or $path === 'status') {
+                $this->out->json(200, ['status' => 'ok', 'service' => 'nukeviet-ai-gateway']);
+
+                return;
+            }
+            if ($path === 'webhook/sepay' and $method === 'POST') {
+                $topup = new Topup($this->db, $this->table, $this->config, $this->billing);
+                [$code, $body] = $topup->sepayWebhook($this->headers, (string) file_get_contents('php://input'));
+                $this->out->json($code, $body);
+
+                return;
+            }
+            if (empty($this->config['gateway_enabled'])) {
+                throw new ApiError(503, 'overloaded_error', 'The gateway is temporarily disabled');
+            }
+            if (!str_starts_with($path, 'v1/') and in_array($path, ['models', 'messages', 'messages/count_tokens', 'chat/completions', 'responses'], true)) {
+                $path = 'v1/' . $path;
+            }
+            if ($path === 'v1/models' and $method === 'GET') {
+                $this->models();
+            } elseif ($method !== 'POST') {
+                throw new ApiError(405, 'invalid_request_error', 'Method not allowed');
+            } elseif ($path === 'v1/messages') {
+                $this->proxy('anthropic');
+            } elseif ($path === 'v1/messages/count_tokens') {
+                $this->countTokens();
+            } elseif ($path === 'v1/chat/completions') {
+                $this->proxy('openai');
+            } elseif ($path === 'v1/responses') {
+                $this->proxy('responses');
+            } else {
+                throw new ApiError(404, 'not_found_error', 'Unknown endpoint: /' . $path);
+            }
+        } catch (ApiError $e) {
+            $this->out->error($format, $e->status, $e->type, $e->getMessage());
+        } catch (\Throwable $e) {
+            trigger_error('AI Gateway: ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine(), E_USER_WARNING);
+            $this->out->error($format, 500, 'api_error', 'Internal gateway error');
+        } finally {
+            $this->limiter->releaseAll();
+            if (random_int(1, 50) === 1) {
+                $this->cleanup();
+            }
+        }
+    }
+
+    /**
+     * Đọc body JSON của request
+     *
+     * @throws ApiError
+     */
+    private function body(): array
+    {
+        $raw = (string) file_get_contents('php://input');
+        $req = json_decode($raw, true);
+        if (!is_array($req)) {
+            throw new ApiError(400, 'invalid_request_error', 'Request body must be valid JSON');
+        }
+
+        return [$req, $raw];
+    }
+
+    /**
+     * GET /v1/models: theo định dạng Anthropic nếu có header anthropic-version
+     */
+    private function models(): void
+    {
+        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        $list = [];
+        foreach (Pricing::all($this->db, $this->table) as $row) {
+            if ((int) $row['status'] !== 1 or (int) $row['is_public'] !== 1 or !Keys::modelAllowed((string) $key['allowed_models'], $row['model'])) {
+                continue;
+            }
+            $list[] = $row;
+        }
+        if (isset($this->headers['anthropic-version'])) {
+            $data = array_map(fn ($r) => [
+                'type' => 'model',
+                'id' => $r['model'],
+                'display_name' => $r['title'] ?: $r['model'],
+                'created_at' => gmdate('Y-m-d\TH:i:s\Z', (int) $r['add_time'])
+            ], $list);
+            $this->out->json(200, [
+                'data' => $data,
+                'has_more' => false,
+                'first_id' => $data[0]['id'] ?? null,
+                'last_id' => empty($data) ? null : $data[count($data) - 1]['id']
+            ]);
+
+            return;
+        }
+        $this->out->json(200, [
+            'object' => 'list',
+            'data' => array_map(fn ($r) => [
+                'id' => $r['model'],
+                'object' => 'model',
+                'created' => (int) $r['add_time'],
+                'owned_by' => $r['vendor'] ?: 'system'
+            ], $list)
+        ]);
+    }
+
+    /**
+     * POST /v1/messages/count_tokens: chuyển cho upstream Anthropic, không có thì ước lượng
+     */
+    private function countTokens(): void
+    {
+        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        [$req, $raw] = $this->body();
+        $model = (string) ($req['model'] ?? '');
+        foreach ($this->router->candidates($model, 'anthropic', null) as $up) {
+            if ($up['provider'] === 'bedrock' or $up['api_format'] !== 'anthropic' or !empty($up['_busy'])) {
+                continue;
+            }
+            [$url, $headers] = $this->anthropicTarget($up, false);
+            $url = preg_replace('#/messages$#', '/messages/count_tokens', $url);
+            $res = UpstreamClient::send($url, $headers, Json::patchRaw($raw, ['model' => $up['upstream_model']], ['stream']), 30);
+            if ($res['status'] === 200) {
+                $this->out->json(200, $res['body']);
+
+                return;
+            }
+            break;
+        }
+        $text = json_encode([$req['system'] ?? '', $req['messages'] ?? [], $req['tools'] ?? []], JSON_UNESCAPED_UNICODE);
+        $this->out->json(200, ['input_tokens' => max(1, (int) ceil(mb_strlen((string) $text) / 3.5))]);
+        unset($key);
+    }
+
+    /**
+     * Mã phiên dùng cho sticky session
+     */
+    private function sessionHash(array $req, array $key, string $model): string
+    {
+        $candidates = [
+            $req['metadata']['user_id'] ?? null,
+            $req['prompt_cache_key'] ?? null,
+            $req['user'] ?? null,
+            $this->headers['session_id'] ?? null,
+            $this->headers['x-session-id'] ?? null,
+            $req['previous_response_id'] ?? null
+        ];
+        foreach ($candidates as $c) {
+            if (is_string($c) and $c !== '') {
+                return sha1($key['id'] . '|' . $c);
+            }
+        }
+        // Không có mã phiên: dùng phần đầu hội thoại (system + tin nhắn đầu tiên không đổi giữa các lượt)
+        $first = $req['messages'][0] ?? ($req['input'][0] ?? ($req['input'] ?? ''));
+
+        return sha1($key['id'] . '|' . $model . '|' . mb_substr(json_encode([$req['system'] ?? '', $first], JSON_UNESCAPED_UNICODE), 0, 4000));
+    }
+
+    /**
+     * Luồng chính cho /v1/messages, /v1/chat/completions, /v1/responses
+     */
+    private function proxy(string $clientFormat): void
+    {
+        $started = microtime(true);
+        $errFormat = $clientFormat === 'anthropic' ? 'anthropic' : 'openai';
+        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        [$req, $raw] = $this->body();
+        $model = trim((string) ($req['model'] ?? ''));
+        if ($model === '') {
+            throw new ApiError(400, 'invalid_request_error', 'Missing "model"');
+        }
+        if (!Keys::modelAllowed((string) $key['allowed_models'], $model)) {
+            throw new ApiError(403, 'permission_error', 'This API key is not allowed to use model ' . $model);
+        }
+        $price = Pricing::find($this->db, $this->table, $model);
+        if ($price === null and empty($this->config['allow_unknown_models'])) {
+            throw new ApiError(404, 'not_found_error', 'Model ' . $model . ' is not available');
+        }
+        $userid = (int) $key['userid'];
+        if (!$this->billing->canSpend($userid)) {
+            throw new ApiError(402, 'billing_error', 'Insufficient balance. Please top up your account');
+        }
+        $this->limiter->checkSpend($key);
+        $this->limiter->checkRpm($key);
+        $inflight = $this->limiter->acquire($key);
+
+        $stream = !empty($req['stream']);
+        $session = $this->sessionHash($req, $key, $model);
+        $candidates = $this->router->candidates($model, $clientFormat, $session);
+        if (empty($candidates)) {
+            throw new ApiError(404, 'not_found_error', 'No upstream is configured for model ' . $model);
+        }
+
+        $maxAttempts = max(1, (int) $this->config['max_attempts']);
+        $attempts = 0;
+        $usage = new Usage();
+        $last = ['status' => 503, 'type' => 'overloaded_error', 'message' => 'All upstreams are unavailable'];
+        $okUpstream = null;
+        $ttft = 0;
+        $statusCode = 0;
+
+        foreach ($candidates as $up) {
+            if ($attempts >= $maxAttempts) {
+                break;
+            }
+            $attempts++;
+            $upId = (int) $up['id'];
+            $this->limiter->setUpstream($inflight, $upId);
+            try {
+                $prep = $this->buildRequest($clientFormat, $req, $raw, $up, $stream);
+            } catch (ApiError $e) {
+                $this->router->markFailure($upId, 0, $e->getMessage());
+                $last = ['status' => 502, 'type' => 'api_error', 'message' => $e->getMessage()];
+                continue;
+            }
+            $usage = new Usage();
+            $result = $stream
+                ? $this->runStream($clientFormat, $prep, $up, $model, $req, $usage)
+                : $this->runPlain($clientFormat, $prep, $up, $model, $usage);
+            $statusCode = $result['status'];
+
+            if ($result['ok']) {
+                $okUpstream = $up;
+                $ttft = $result['ttft'] ?? 0;
+                $this->router->markSuccess($upId);
+                break;
+            }
+            $last = $result;
+            $retry = Router::retryable($result['status'], $result['errno'] ?? 0);
+            if ($retry) {
+                $this->router->markFailure($upId, $result['status'], $result['message']);
+            }
+            if ($this->out->started or !$retry) {
+                break;
+            }
+        }
+
+        if (!$this->out->started) {
+            $type = $last['type'] ?? self::errorType((int) $last['status']);
+            $status = (int) $last['status'] ?: 502;
+            if (($last['errno'] ?? 0) !== 0 or $status === 0) {
+                $status = 502;
+            }
+            $this->out->error($errFormat, $status, $type, (string) $last['message']);
+            $statusCode = $status;
+        }
+
+        // Tính tiền và ghi log
+        $usageArr = $usage->toArray();
+        $costUsd = $usage->seen ? Pricing::costUsd($price, $usageArr) : 0.0;
+        $charge = $costUsd > 0 ? Pricing::toCharge($costUsd, $this->config) : 0.0;
+        if ($charge > 0) {
+            $this->billing->charge($userid, $charge);
+        }
+        $this->updateKey($key, $usageArr, $charge);
+        if ($okUpstream !== null) {
+            $this->router->stickySet($session, (int) $okUpstream['id']);
+        }
+        $this->log([
+            'key_id' => (int) $key['id'],
+            'userid' => $userid,
+            'upstream_id' => $okUpstream ? (int) $okUpstream['id'] : (isset($up) ? (int) $up['id'] : 0),
+            'endpoint' => $clientFormat === 'anthropic' ? 'messages' : ($clientFormat === 'responses' ? 'responses' : 'chat'),
+            'model' => $model,
+            'upstream_model' => $okUpstream['upstream_model'] ?? ($up['upstream_model'] ?? ''),
+            'is_stream' => $stream ? 1 : 0,
+            'status_code' => $okUpstream ? 200 : $statusCode,
+            'attempts' => $attempts,
+            'usage' => $usageArr,
+            'cost_usd' => $costUsd,
+            'charged' => $charge,
+            'duration_ms' => (int) round((microtime(true) - $started) * 1000),
+            'ttft_ms' => $ttft > 0 ? max(0, $ttft - (int) round($started * 1000)) : 0,
+            'error' => $okUpstream ? ($this->out->aborted ? 'client disconnected' : '') : (string) $last['message']
+        ]);
+        $this->limiter->release($inflight);
+    }
+
+    private static function errorType(int $status): string
+    {
+        return match (true) {
+            $status === 400, $status === 413, $status === 422 => 'invalid_request_error',
+            $status === 401 => 'authentication_error',
+            $status === 403 => 'permission_error',
+            $status === 404 => 'not_found_error',
+            $status === 429 => 'rate_limit_error',
+            $status === 529, $status === 503 => 'overloaded_error',
+            default => 'api_error'
+        };
+    }
+
+    private function secret(string $value): string
+    {
+        if ($value === '') {
+            return '';
+        }
+        try {
+            $plain = $this->crypt->decrypt($value);
+
+            return is_string($plain) ? $plain : '';
+        } catch (\Throwable $e) {
+            return '';
+        }
+    }
+
+    private function extraHeaders(array $up): array
+    {
+        $extra = json_decode((string) $up['extra_headers'], true);
+        $out = [];
+        if (is_array($extra)) {
+            foreach ($extra as $k => $v) {
+                if (is_string($k) and is_scalar($v) and preg_match('/^[A-Za-z0-9-]+$/', $k)) {
+                    $out[$k] = str_replace(["\r", "\n"], '', (string) $v);
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * URL và header cho upstream định dạng Anthropic (trừ Bedrock)
+     */
+    private function anthropicTarget(array $up, bool $stream): array
+    {
+        $base = rtrim($up['base_url'] ?: self::DEFAULT_BASE['anthropic'], '/');
+        $url = str_ends_with($base, '/v1') ? $base . '/messages' : $base . '/v1/messages';
+        $headers = [
+            'Content-Type' => 'application/json',
+            'anthropic-version' => $this->headers['anthropic-version'] ?? '2023-06-01'
+        ];
+        $apiKey = $this->secret((string) $up['api_key']);
+        if ($apiKey !== '') {
+            $headers['x-api-key'] = $apiKey;
+        }
+        $beta = $this->betaList();
+        if (!empty($beta)) {
+            $headers['anthropic-beta'] = implode(',', $beta);
+        }
+        $stream && $headers['Accept'] = 'text/event-stream';
+
+        return [$url, $headers + $this->extraHeaders($up)];
+    }
+
+    /**
+     * anthropic-beta của client, bỏ các mục OAuth
+     */
+    private function betaList(): array
+    {
+        $out = [];
+        foreach (explode(',', $this->headers['anthropic-beta'] ?? '') as $b) {
+            $b = trim($b);
+            if ($b !== '' and !str_contains(strtolower($b), 'oauth') and preg_match('/^[a-z0-9._-]+$/i', $b)) {
+                $out[] = $b;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Dựng request gửi upstream
+     *
+     * @return array url, headers, body, format (anthropic|openai|responses), transport (sse|eventstream)
+     * @throws ApiError
+     */
+    private function buildRequest(string $clientFormat, array $req, string $raw, array $up, bool $stream): array
+    {
+        $provider = $up['provider'];
+        $upFormat = in_array($provider, ['anthropic', 'bedrock'], true) ? 'anthropic' : ($provider === 'gemini' ? 'openai' : $up['api_format']);
+        $upModel = (string) $up['upstream_model'];
+
+        // Thân request theo định dạng của upstream
+        if ($clientFormat === 'responses') {
+            $body = Json::patchRaw($raw, ['model' => $upModel]);
+            $upFormat = 'responses';
+        } elseif ($clientFormat === $upFormat) {
+            $set = ['model' => $upModel];
+            if ($upFormat === 'openai' and $stream) {
+                $set['stream_options'] = array_merge((array) ($req['stream_options'] ?? []), ['include_usage' => true]);
+            }
+            $body = Json::patchRaw($raw, $set);
+        } elseif ($clientFormat === 'anthropic') {
+            $arr = Requests::anthropicToOpenai($req, $provider);
+            $arr['model'] = $upModel;
+            $body = Json::encode($arr);
+        } else {
+            $arr = Requests::openaiToAnthropic($req, max(256, (int) $this->config['default_max_tokens']));
+            $arr['model'] = $upModel;
+            $body = Json::encode($arr);
+        }
+        $timeout = max(30, (int) $up['timeout']);
+
+        if ($provider === 'bedrock') {
+            return $this->bedrockRequest($up, $body, $stream, $timeout);
+        }
+        if ($upFormat === 'anthropic') {
+            [$url, $headers] = $this->anthropicTarget($up, $stream);
+
+            return ['url' => $url, 'headers' => $headers, 'body' => $body, 'format' => 'anthropic', 'transport' => 'sse', 'timeout' => $timeout];
+        }
+
+        $base = rtrim($up['base_url'] ?: (self::DEFAULT_BASE[$provider] ?? self::DEFAULT_BASE['openai']), '/');
+        $headers = ['Content-Type' => 'application/json'];
+        $apiKey = $this->secret((string) $up['api_key']);
+        if ($apiKey !== '') {
+            $headers['Authorization'] = 'Bearer ' . $apiKey;
+        }
+        $stream && $headers['Accept'] = 'text/event-stream';
+
+        return [
+            'url' => $base . ($upFormat === 'responses' ? '/responses' : '/chat/completions'),
+            'headers' => $headers + $this->extraHeaders($up),
+            'body' => $body,
+            'format' => $upFormat,
+            'transport' => 'sse',
+            'timeout' => $timeout
+        ];
+    }
+
+    /**
+     * AWS Bedrock: body Anthropic không có model/stream, thêm anthropic_version, ký SigV4 hoặc dùng API key
+     *
+     * @throws ApiError
+     */
+    private function bedrockRequest(array $up, string $body, bool $stream, int $timeout): array
+    {
+        $region = $up['aws_region'] ?: 'us-east-1';
+        $set = ['anthropic_version' => 'bedrock-2023-05-31'];
+        $beta = $this->betaList();
+        if (!empty($beta)) {
+            $set['anthropic_beta'] = $beta;
+        }
+        $body = Json::patchRaw($body, $set, ['model', 'stream']);
+        $base = rtrim($up['base_url'] ?: ('https://bedrock-runtime.' . $region . '.amazonaws.com'), '/');
+        $path = '/model/' . rawurlencode((string) $up['upstream_model']) . ($stream ? '/invoke-with-response-stream' : '/invoke');
+        $parts = parse_url($base);
+        if (empty($parts['host'])) {
+            throw new ApiError(502, 'api_error', 'Invalid Bedrock endpoint');
+        }
+        $basePath = rtrim($parts['path'] ?? '', '/');
+        $host = $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '');
+        $headers = ['Content-Type' => 'application/json', 'Accept' => $stream ? 'application/vnd.amazon.eventstream' : 'application/json'];
+
+        $apiKey = $this->secret((string) $up['api_key']);
+        if ($apiKey !== '') {
+            $headers['Authorization'] = 'Bearer ' . $apiKey;
+        } else {
+            $secret = $this->secret((string) $up['aws_secret_key']);
+            if ($up['aws_access_key'] === '' or $secret === '') {
+                throw new ApiError(502, 'api_error', 'Bedrock credentials are missing');
+            }
+            $headers += SigV4::sign('POST', $host, $basePath . $path, $body, $region, (string) $up['aws_access_key'], $secret);
+        }
+
+        return [
+            'url' => $parts['scheme'] . '://' . $host . $basePath . $path,
+            'headers' => $headers + $this->extraHeaders($up),
+            'body' => $body,
+            'format' => 'anthropic',
+            'transport' => $stream ? 'eventstream' : 'json',
+            'timeout' => $timeout
+        ];
+    }
+
+    /**
+     * Request không stream
+     */
+    private function runPlain(string $clientFormat, array $prep, array $up, string $model, Usage $usage): array
+    {
+        $res = UpstreamClient::send($prep['url'], $prep['headers'], $prep['body'], $prep['timeout']);
+        if ($res['errno'] !== 0 or $res['status'] < 200 or $res['status'] >= 300) {
+            return $this->failure($res);
+        }
+        $json = json_decode($res['body'], true);
+        if (!is_array($json)) {
+            return ['ok' => false, 'status' => 502, 'errno' => 0, 'type' => 'api_error', 'message' => 'Upstream returned an invalid response'];
+        }
+        if ($prep['format'] === 'anthropic') {
+            $usage->addAnthropic($json['usage'] ?? []);
+            $body = $clientFormat === 'anthropic' ? $res['body'] : Responses::anthropicToOpenai($json, $model);
+        } elseif ($prep['format'] === 'responses') {
+            $usage->addOpenai($json['usage'] ?? []);
+            $body = $res['body'];
+        } else {
+            $usage->addOpenai($json['usage'] ?? []);
+            $body = $clientFormat === 'openai' ? $res['body'] : Responses::openaiToAnthropic($json, $model);
+        }
+        $this->out->json(200, $body);
+
+        return ['ok' => true, 'status' => 200, 'ttft' => (int) (microtime(true) * 1000)];
+    }
+
+    private function failure(array $res): array
+    {
+        $status = (int) $res['status'];
+        if ($res['errno'] !== 0) {
+            return ['ok' => false, 'status' => 0, 'errno' => $res['errno'], 'type' => 'api_error', 'message' => 'Upstream connection error: ' . $res['error']];
+        }
+
+        return ['ok' => false, 'status' => $status, 'errno' => 0, 'type' => self::errorType($status), 'message' => UpstreamClient::errorMessage($res['body'], $status)];
+    }
+
+    /**
+     * Request stream: đọc SSE hoặc eventstream của upstream, chuyển đổi và gửi tiếp cho client
+     */
+    private function runStream(string $clientFormat, array $prep, array $up, string $model, array $req, Usage $usage): array
+    {
+        $out = $this->out;
+        $upFormat = $prep['format'];
+        $wantUsage = !empty($req['stream_options']['include_usage']);
+        $a2o = ($upFormat === 'anthropic' and $clientFormat === 'openai') ? new AnthropicToOpenaiStream($model, $wantUsage, $usage) : null;
+        $o2a = ($upFormat === 'openai' and $clientFormat === 'anthropic') ? new OpenaiToAnthropicStream($model, $usage) : null;
+        $decoder = $prep['transport'] === 'eventstream' ? new EventStreamDecoder() : new SseDecoder();
+        $state = ['early' => null, 'done' => false, 'ttft' => 0];
+
+        // Gửi các sự kiện đã chuyển đổi
+        $emitOpenai = function (array $chunks) use ($out, &$state) {
+            foreach ($chunks as $c) {
+                $state['ttft'] = $state['ttft'] ?: (int) (microtime(true) * 1000);
+                $out->event(null, $c);
+            }
+        };
+        $emitAnthropic = function (array $events) use ($out, &$state) {
+            foreach ($events as [$name, $data]) {
+                $state['ttft'] = $state['ttft'] ?: (int) (microtime(true) * 1000);
+                $out->event($name, $data);
+            }
+        };
+
+        // Xử lý một sự kiện Anthropic từ upstream
+        $onAnthropic = function (array $data, ?string $rawJson) use ($out, $clientFormat, $a2o, $usage, $emitOpenai, &$state) {
+            $type = $data['type'] ?? '';
+            if ($type === 'error' and !$out->started) {
+                $err = $data['error'] ?? [];
+                $state['early'] = [
+                    'status' => ($err['type'] ?? '') === 'overloaded_error' ? 529 : (($err['type'] ?? '') === 'rate_limit_error' ? 429 : 500),
+                    'message' => (string) ($err['message'] ?? 'Upstream stream error')
+                ];
+
+                return false;
+            }
+            $usage->observeAnthropicEvent($data);
+            if ($type === 'message_stop') {
+                $state['done'] = true;
+            }
+            if ($clientFormat === 'anthropic') {
+                if ($type !== 'ping') {
+                    $state['ttft'] = $state['ttft'] ?: (int) (microtime(true) * 1000);
+                }
+                $out->event($type, $rawJson ?? $data);
+            } else {
+                $emitOpenai($a2o->feed($data));
+                if ($type === 'message_stop') {
+                    $out->raw("data: [DONE]\n\n");
+                }
+            }
+
+            return true;
+        };
+
+        $onData = function (string $chunk) use ($decoder, $prep, $upFormat, $clientFormat, $out, $o2a, $usage, $wantUsage, $onAnthropic, $emitAnthropic, &$state) {
+            if ($prep['transport'] === 'eventstream') {
+                foreach ($decoder->feed($chunk) as $ev) {
+                    if ($ev['type'] === 'exception') {
+                        $data = ['type' => 'error', 'error' => ['type' => str_contains(strtolower($ev['data']['type']), 'throttl') ? 'rate_limit_error' : 'api_error', 'message' => $ev['data']['message']]];
+                        if (!$out->started) {
+                            $state['early'] = ['status' => $data['error']['type'] === 'rate_limit_error' ? 429 : 502, 'message' => (string) $ev['data']['message']];
+
+                            return false;
+                        }
+                        $out->error($clientFormat === 'anthropic' ? 'anthropic' : 'openai', 502, $data['error']['type'], (string) $ev['data']['message']);
+                        continue;
+                    }
+                    if ($onAnthropic($ev['data'], $ev['raw'] ?? null) === false) {
+                        return false;
+                    }
+                }
+
+                return !$out->aborted;
+            }
+            foreach ($decoder->feed($chunk) as [$event, $dataRaw]) {
+                if ($upFormat === 'anthropic') {
+                    $data = json_decode($dataRaw, true);
+                    if (!is_array($data)) {
+                        continue;
+                    }
+                    if ($onAnthropic($data, $dataRaw) === false) {
+                        return false;
+                    }
+                } elseif ($upFormat === 'responses') {
+                    $data = json_decode($dataRaw, true);
+                    if (is_array($data)) {
+                        $usage->observeResponsesEvent($data);
+                        $state['ttft'] = $state['ttft'] ?: (int) (microtime(true) * 1000);
+                        if (($data['type'] ?? '') === 'response.completed') {
+                            $state['done'] = true;
+                        }
+                    }
+                    $out->event($event, $dataRaw);
+                } else {
+                    // Upstream OpenAI chat
+                    if (trim($dataRaw) === '[DONE]') {
+                        $state['done'] = true;
+                        if ($clientFormat === 'openai') {
+                            $out->raw("data: [DONE]\n\n");
+                        } else {
+                            $emitAnthropic($o2a->finish());
+                        }
+                        continue;
+                    }
+                    $data = json_decode($dataRaw, true);
+                    if (!is_array($data)) {
+                        continue;
+                    }
+                    if (isset($data['error']) and !$out->started) {
+                        $state['early'] = ['status' => 502, 'message' => (string) ($data['error']['message'] ?? 'Upstream stream error')];
+
+                        return false;
+                    }
+                    if ($clientFormat === 'openai') {
+                        $usage->addOpenai($data['usage'] ?? []);
+                        if (empty($data['choices']) and !empty($data['usage']) and !$wantUsage) {
+                            // Client không yêu cầu usage: bỏ chunk usage do gateway tự bật
+                            continue;
+                        }
+                        if (!$wantUsage and array_key_exists('usage', $data)) {
+                            unset($data['usage']);
+                            $dataRaw = Json::encode($data);
+                        }
+                        $state['ttft'] = $state['ttft'] ?: (int) (microtime(true) * 1000);
+                        $out->event(null, $dataRaw);
+                    } else {
+                        $emitAnthropic($o2a->feed($data));
+                    }
+                }
+            }
+
+            return !$out->aborted;
+        };
+
+        $res = UpstreamClient::send($prep['url'], $prep['headers'], $prep['body'], $prep['timeout'], $onData);
+
+        if ($state['early'] !== null) {
+            return ['ok' => false, 'status' => $state['early']['status'], 'errno' => 0, 'type' => self::errorType($state['early']['status']), 'message' => $state['early']['message']];
+        }
+        if ($res['status'] < 200 or $res['status'] >= 300 or ($res['errno'] !== 0 and !$out->started)) {
+            return $this->failure($res);
+        }
+        if (!$out->started) {
+            return ['ok' => false, 'status' => 502, 'errno' => 0, 'type' => 'api_error', 'message' => 'Upstream returned an empty stream'];
+        }
+
+        // Kết thúc stream nếu upstream đóng kết nối mà chưa gửi sự kiện cuối
+        if (!$out->aborted and !$state['done']) {
+            if ($res['errno'] !== 0) {
+                $out->error($clientFormat === 'anthropic' ? 'anthropic' : 'openai', 502, 'api_error', 'Upstream stream interrupted: ' . $res['error']);
+            } elseif ($o2a !== null) {
+                $emitAnthropic($o2a->finish());
+            } elseif ($a2o !== null) {
+                $emitOpenai($a2o->finish());
+                $out->raw("data: [DONE]\n\n");
+            }
+        }
+
+        return ['ok' => true, 'status' => 200, 'ttft' => $state['ttft']];
+    }
+
+    /**
+     * Cộng dồn chi tiêu và số token cho key
+     */
+    private function updateKey(array $key, array $usage, float $charge): void
+    {
+        $day = (int) date('Ymd');
+        $month = (int) date('Ym');
+        $c = number_format($charge, 4, '.', '');
+        $sth = $this->db->prepare('UPDATE ' . $this->table . '_keys SET
+            day_cost=IF(day_key=' . $day . ', day_cost+' . $c . ', ' . $c . '), day_key=' . $day . ',
+            month_cost=IF(month_key=' . $month . ', month_cost+' . $c . ', ' . $c . '), month_key=' . $month . ',
+            total_requests=total_requests+1, total_input=total_input+:inp, total_output=total_output+:outp, total_cost=total_cost+' . $c . ',
+            last_used=:t, last_ip=:ip WHERE id=:id');
+        $sth->bindValue(':inp', $usage['input'] + $usage['cache_read'] + $usage['cache_write'], \PDO::PARAM_INT);
+        $sth->bindValue(':outp', $usage['output'], \PDO::PARAM_INT);
+        $sth->bindValue(':t', time(), \PDO::PARAM_INT);
+        $sth->bindValue(':ip', mb_substr($this->clientIp, 0, 64), \PDO::PARAM_STR);
+        $sth->bindValue(':id', (int) $key['id'], \PDO::PARAM_INT);
+        $sth->execute();
+    }
+
+    private function log(array $d): void
+    {
+        $sth = $this->db->prepare('INSERT INTO ' . $this->table . '_logs (key_id, userid, upstream_id, endpoint, model, upstream_model, is_stream, status_code, attempts,
+            input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost_usd, charged, duration_ms, ttft_ms, client_ip, user_agent, error, add_time)
+            VALUES (:key_id, :userid, :upstream_id, :endpoint, :model, :upstream_model, :is_stream, :status_code, :attempts,
+            :inp, :outp, :cw, :cr, :cost, :charged, :dur, :ttft, :ip, :ua, :err, :t)');
+        foreach (['key_id', 'userid', 'upstream_id', 'is_stream', 'status_code', 'attempts'] as $k) {
+            $sth->bindValue(':' . $k, (int) $d[$k], \PDO::PARAM_INT);
+        }
+        $sth->bindValue(':endpoint', $d['endpoint'], \PDO::PARAM_STR);
+        $sth->bindValue(':model', mb_substr($d['model'], 0, 150), \PDO::PARAM_STR);
+        $sth->bindValue(':upstream_model', mb_substr($d['upstream_model'], 0, 190), \PDO::PARAM_STR);
+        $sth->bindValue(':inp', $d['usage']['input'], \PDO::PARAM_INT);
+        $sth->bindValue(':outp', $d['usage']['output'], \PDO::PARAM_INT);
+        $sth->bindValue(':cw', $d['usage']['cache_write'], \PDO::PARAM_INT);
+        $sth->bindValue(':cr', $d['usage']['cache_read'], \PDO::PARAM_INT);
+        $sth->bindValue(':cost', number_format($d['cost_usd'], 8, '.', ''), \PDO::PARAM_STR);
+        $sth->bindValue(':charged', number_format($d['charged'], 4, '.', ''), \PDO::PARAM_STR);
+        $sth->bindValue(':dur', $d['duration_ms'], \PDO::PARAM_INT);
+        $sth->bindValue(':ttft', $d['ttft_ms'], \PDO::PARAM_INT);
+        $sth->bindValue(':ip', mb_substr($this->clientIp, 0, 64), \PDO::PARAM_STR);
+        $sth->bindValue(':ua', mb_substr($this->userAgent, 0, 190), \PDO::PARAM_STR);
+        $sth->bindValue(':err', mb_substr($d['error'], 0, 250), \PDO::PARAM_STR);
+        $sth->bindValue(':t', time(), \PDO::PARAM_INT);
+        $sth->execute();
+    }
+
+    /**
+     * Dọn bảng đếm, phiên dính hết hạn, log cũ
+     */
+    private function cleanup(): void
+    {
+        try {
+            $now = time();
+            $this->db->exec('DELETE FROM ' . $this->table . '_rate WHERE minute<' . (intdiv($now, 60) - 10));
+            $this->db->exec('DELETE FROM ' . $this->table . '_sticky WHERE expire_time<' . $now);
+            $days = (int) $this->config['log_retention_days'];
+            if ($days > 0) {
+                $this->db->exec('DELETE FROM ' . $this->table . '_logs WHERE add_time<' . ($now - $days * 86400) . ' LIMIT 5000');
+            }
+            (new Topup($this->db, $this->table, $this->config, $this->billing))->expireOld();
+        } catch (\Throwable $e) {
+            // Bỏ qua
+        }
+    }
+}
