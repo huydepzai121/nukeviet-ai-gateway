@@ -129,6 +129,89 @@
         $('#aigw-adjust-user').val($(this).data('aigw-fill-user')).trigger('focus');
     });
 
+    // Nạp tiền thủ công: chọn thành viên qua popup getuserid của module users
+    function depFill(u) {
+        const box = $('#aigw-dep-info');
+        if (!u) {
+            box.addClass('d-none');
+            return;
+        }
+        Object.keys(u).forEach((k) => box.find('[data-f="' + k + '"]').text(u[k]));
+        box.find('[data-f="balance"]').toggleClass('text-danger', !!u.negative);
+        box.removeClass('d-none');
+    }
+    function depLookup() {
+        const input = $('#aigw-dep-user');
+        const q = $.trim(input.val());
+        input.removeClass('is-invalid');
+        if (!q) {
+            depFill(null);
+            return;
+        }
+        post({ action: 'lookup', user: q }, function (res) {
+            if (res.status !== 'success') {
+                depFill(null);
+                input.addClass('is-invalid').parent().find('.invalid-feedback').text(res.mess || '');
+                return;
+            }
+            input.data('found', res.user.username);
+            depFill(res.user);
+        });
+    }
+    $(document).on('click', '#aigw-dep-pick', function () {
+        nv_open_browse($(this).data('url'), 'NVImg', 850, 500, 'resizable=no,scrollbars=no,toolbar=no,location=no,status=no');
+    });
+    // Popup gửi sự kiện change không nổi bọt, nên gắn trực tiếp vào ô nhập
+    $(function () {
+        $('#aigw-dep-user').on('change', depLookup);
+    });
+    $(document).on('keydown', '#aigw-dep-user', function (e) {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            depLookup();
+        }
+    });
+    $(document).on('click', '[data-aigw-dep-quick]', function () {
+        $('#aigw-dep-amount').val($(this).data('aigw-dep-quick')).removeClass('is-invalid').trigger('focus');
+    });
+    $(document).on('submit', '#aigw-dep-form', function (e) {
+        e.preventDefault();
+        const form = $(this);
+        const user = $.trim($('#aigw-dep-user').val());
+        const amountEl = $('#aigw-dep-amount');
+        const amount = parseFloat(amountEl.val());
+        const kind = form.find('input[name="kind"]:checked').val();
+        form.find('.is-invalid').removeClass('is-invalid');
+        if (!user) {
+            $('#aigw-dep-user').addClass('is-invalid').parent().find('.invalid-feedback').text(form.data('choose'));
+            return;
+        }
+        if (!(amount > 0)) {
+            amountEl.addClass('is-invalid').trigger('focus');
+            return;
+        }
+        const shown = amount.toLocaleString() + ' ' + (form.data('currency') || '');
+        const msg = (form.data(kind === 'sub' ? 'confirm-sub' : 'confirm-add') || '%s %s').replace('%s', shown).replace('%s', user);
+        nvConfirm(msg, function () {
+            const btn = form.find('[type="submit"]').prop('disabled', true);
+            post({ action: 'deposit', user: user, amount: amount, kind: kind, note: form.find('[name="note"]').val() }, function (res) {
+                btn.prop('disabled', false);
+                if (res.status !== 'success') {
+                    if (res.input) {
+                        form.find('[name="' + res.input + '"]').addClass('is-invalid').parent().find('.invalid-feedback').text(res.mess || '');
+                    }
+                    nvToast(res.mess || 'Error', 'error');
+                    return;
+                }
+                depFill(res.user);
+                nvToast(res.mess, 'success');
+                setTimeout(() => {
+                    window.location.href = form.attr('action').replace(/&amp;/g, '&') + '&user=' + encodeURIComponent(res.user.username);
+                }, 900);
+            });
+        });
+    });
+
     // Admin tạo key: hiện key một lần
     window.aigwAdminKeyCreated = function (res) {
         const modal = $('#aigw-key-create');

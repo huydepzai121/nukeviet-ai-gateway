@@ -69,8 +69,17 @@ function nv_aigw_find_user(string $q): array
 {
     global $db;
 
-    $sth = $db->prepare('SELECT userid, username, email, first_name, last_name FROM ' . NV_USERS_GLOBALTABLE . ' WHERE username=:q OR email=:q LIMIT 1');
-    $sth->bindValue(':q', $q, PDO::PARAM_STR);
+    $q = trim($q);
+    if ($q === '') {
+        return [];
+    }
+    // Nhận tên đăng nhập, email hoặc #ID
+    $id = preg_match('/^#(\d+)$/', $q, $m) ? (int) $m[1] : 0;
+    $sth = $db->prepare('SELECT userid, username, email, first_name, last_name FROM ' . NV_USERS_GLOBALTABLE . ' WHERE username=:u OR email=:e' . ($id ? ' OR userid=' . $id : '') . ' ORDER BY username=:o DESC LIMIT 1');
+    // Mỗi tham số chỉ dùng một lần vì PDO không cho lặp tên khi prepare thật
+    $sth->bindValue(':u', $q, PDO::PARAM_STR);
+    $sth->bindValue(':e', $q, PDO::PARAM_STR);
+    $sth->bindValue(':o', $q, PDO::PARAM_STR);
     $sth->execute();
 
     return $sth->fetch() ?: [];

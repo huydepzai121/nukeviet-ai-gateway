@@ -501,3 +501,27 @@ $lang_module['sh_back_home'] = 'Về trang chủ';
 $lang_module['sh_menu'] = 'Mở menu';
 $lang_module['sh_user_menu'] = 'Menu tài khoản';
 $lang_module['sh_logout'] = 'Đăng xuất';
+
+// Nạp tiền thủ công
+$lang_module['menu_deposit'] = 'Nạp tiền thủ công';
+$lang_module['dep_user'] = 'Thành viên';
+$lang_module['dep_user_ph'] = 'Tên đăng nhập, email hoặc #ID';
+$lang_module['dep_user_help'] = 'Bấm Chọn để mở danh sách thành viên, hoặc gõ rồi nhấn Enter.';
+$lang_module['dep_pick'] = 'Chọn';
+$lang_module['dep_kind'] = 'Loại giao dịch';
+$lang_module['dep_add'] = 'Nạp tiền';
+$lang_module['dep_sub'] = 'Trừ tiền';
+$lang_module['dep_note_ph'] = 'Ví dụ: chuyển khoản ngày 11/12, mã GD...';
+$lang_module['dep_note_add'] = 'Admin nạp tiền thủ công';
+$lang_module['dep_note_sub'] = 'Admin trừ tiền thủ công';
+$lang_module['dep_submit'] = 'Xác nhận';
+$lang_module['dep_confirm_add'] = 'Nạp %s cho %s?';
+$lang_module['dep_confirm_sub'] = 'Trừ %s của %s?';
+$lang_module['dep_choose_user'] = 'Hãy chọn thành viên trước';
+$lang_module['dep_done'] = 'Đã ghi nhận %2$s cho %1$s';
+$lang_module['dep_failed'] = 'Không ghi nhận được giao dịch, hãy thử lại';
+$lang_module['dep_history'] = 'Lịch sử nạp tay';
+$lang_module['dep_balance_after'] = 'Số dư sau';
+$lang_module['dep_admin'] = 'Người thực hiện';
+$lang_module['dep_empty'] = 'Chưa có giao dịch nạp tay nào';
+$lang_module['dep_short'] = 'Nạp tay';

@@ -501,3 +501,27 @@ $lang_module['sh_back_home'] = 'Back to home';
 $lang_module['sh_menu'] = 'Open menu';
 $lang_module['sh_user_menu'] = 'Account menu';
 $lang_module['sh_logout'] = 'Log out';
+
+// Manual deposit
+$lang_module['menu_deposit'] = 'Manual deposit';
+$lang_module['dep_user'] = 'Member';
+$lang_module['dep_user_ph'] = 'Username, email or #ID';
+$lang_module['dep_user_help'] = 'Click Select to open the member list, or type and press Enter.';
+$lang_module['dep_pick'] = 'Select';
+$lang_module['dep_kind'] = 'Transaction type';
+$lang_module['dep_add'] = 'Add funds';
+$lang_module['dep_sub'] = 'Deduct';
+$lang_module['dep_note_ph'] = 'E.g. bank transfer on Dec 11, reference...';
+$lang_module['dep_note_add'] = 'Manual deposit by admin';
+$lang_module['dep_note_sub'] = 'Manual deduction by admin';
+$lang_module['dep_submit'] = 'Confirm';
+$lang_module['dep_confirm_add'] = 'Add %s to %s?';
+$lang_module['dep_confirm_sub'] = 'Deduct %s from %s?';
+$lang_module['dep_choose_user'] = 'Please select a member first';
+$lang_module['dep_done'] = 'Recorded %2$s for %1$s';
+$lang_module['dep_failed'] = 'The transaction could not be recorded, please try again';
+$lang_module['dep_history'] = 'Manual deposit history';
+$lang_module['dep_balance_after'] = 'Balance after';
+$lang_module['dep_admin'] = 'Done by';
+$lang_module['dep_empty'] = 'No manual deposits yet';
+$lang_module['dep_short'] = 'Deposit';

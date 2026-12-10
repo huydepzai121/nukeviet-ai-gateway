@@ -36,7 +36,7 @@
                             <tbody>
                                 {foreach from=$ROWS item=row}
                                 <tr>
-                                    <td class="ps-3"><a href="#" data-aigw-fill-user="{$row.username|escape:'html'}">{$row.username|default:"#{$row.userid}"|escape:'html'}</a><div class="small text-muted">{$row.email|escape:'html'}</div></td>
+                                    <td class="ps-3"><a href="#" data-aigw-fill-user="{$row.username|escape:'html'}">{$row.username|default:"#{$row.userid}"|escape:'html'}</a> <a href="{$DEPOSIT_URL}&amp;user={$row.username|default:''|escape:'url'}" class="badge text-bg-light border text-decoration-none ms-1" title="{$LANG->getModule('menu_deposit')}"><i class="fa-solid fa-plus"></i> {$LANG->getModule('dep_short')}</a><div class="small text-muted">{$row.email|escape:'html'}</div></td>
                                     <td class="text-end fw-medium{if $row.balance lt 0} text-danger{/if}">{$row.balance|money}</td>
                                     <td class="text-end">{$row.total_topup|money}</td>
                                     <td class="text-end">{$row.total_spent|money}</td>

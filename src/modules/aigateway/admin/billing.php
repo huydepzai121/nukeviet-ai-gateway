@@ -99,6 +99,7 @@ $tpl->assign('TOPUP_ENABLED', $topupSvc->enabled());
 $tpl->assign('WEBHOOK_URL', nv_aigw_webhook_url());
 $tpl->assign('TAB_URL', nv_aigw_admin_url($op) . '&amp;tab=');
 $tpl->assign('CONFIG_URL', nv_aigw_admin_url('config'));
+$tpl->assign('DEPOSIT_URL', nv_aigw_admin_url('deposit'));
 $tpl->assign('GENERATE_PAGE', nv_generate_page($base_url, $num_items, $per_page, $page));
 $contents = $tpl->fetch('billing.tpl');
 

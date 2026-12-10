@@ -34,7 +34,7 @@ Module cổng API AI cho NukeViet 5 (nhánh `nukeviet5.0`). Thành viên site t�
 
 **Giao diện**
 - Trang thành viên: Tổng quan, Lượng dùng, Nạp tiền, Bảng giá, kèm hướng dẫn cấu hình Claude Code, Codex CLI, SDK và cURL.
-- Trang quản trị: Tổng quan (biểu đồ 30 ngày, tình trạng upstream), Nhà cung cấp, Model và giá, Khóa API, Nhật ký, Số dư và nạp tiền, Cấu hình.
+- Trang quản trị: Tổng quan (biểu đồ 30 ngày, tình trạng upstream), Nhà cung cấp, Model và giá, Khóa API, Nhật ký, Số dư và nạp tiền, Nạp tiền thủ công (chọn thành viên qua popup danh sách thành viên của NukeViet, nạp hoặc trừ tiền, xem lịch sử nạp tay), Cấu hình.
 - Song ngữ Việt, Anh.
 
 ## Cấu trúc thư mục
