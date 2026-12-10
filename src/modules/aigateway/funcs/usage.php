@@ -10,6 +10,7 @@ if (!defined('NV_IS_MOD_AIGATEWAY')) {
     exit('Stop!!!');
 }
 
+use NukeViet\Module\aigateway\Shared\Chart;
 use NukeViet\Module\aigateway\Shared\Stats;
 
 $userid = (int) $user_info['userid'];
@@ -73,12 +74,14 @@ $canonicalUrl = getCanonicalUrl($page_url);
 
 $contents = nv_aigw_page('usage.tpl', [
     'FILTER' => $filter,
+    'PERIOD_LABEL' => date('d/m', $from) . ' - ' . date('d/m/Y', $to - 1),
     'TOTALS' => $totals,
     'NUM_ITEMS' => $num_items,
     'LOGS' => $logs,
     'KEYS' => $keys,
     'MODELS' => $models,
     'TOP_MODELS' => Stats::topModels($db, $aigw_table, $from, $userid, 6),
+    'CHART' => Chart::barLine(Stats::daily($db, $aigw_table, 30, $userid), 'charged', 'requests', 'nv_aigw_money_short', $nv_Lang->getModule('cost'), $nv_Lang->getModule('requests')),
     'FORM_ACTION' => NV_BASE_SITEURL . 'index.php',
     'GENERATE_PAGE' => nv_generate_page($base_url, $num_items, $per_page, $page)
 ]);

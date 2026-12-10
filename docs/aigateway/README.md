@@ -44,6 +44,7 @@ Repo này là mã nguồn NukeViet 5 (nhánh `nukeviet5.0`, giữ nguyên lịch
 ```
 src/aigw.php                                 điểm vào API, đặt ở thư mục gốc site
 src/modules/aigateway/                       mã module
+src/themes/aigateway/                        theme riêng cho site (trang chủ, đăng nhập, khu tài khoản kiểu sub2api)
 src/themes/default/modules/aigateway/        giao diện trang thành viên
 src/themes/default/css|js/aigateway.*        CSS, JS trang thành viên
 src/themes/admin_default/modules/aigateway/  giao diện trang quản trị
@@ -58,7 +59,8 @@ Yêu cầu: NukeViet 5 (nhánh `nukeviet5.0`), PHP 8.1 trở lên với cURL và
 
 1. Cài site mới: cài NukeViet từ thư mục `src/` như bình thường, module đã nằm sẵn trong đó. Site có sẵn: chép `src/modules/aigateway`, các file `aigateway` trong `src/themes/default` và `src/themes/admin_default`, cùng `src/aigw.php` vào thư mục gốc site, giữ nguyên đường dẫn.
 2. Vào **Quản trị → Mở rộng → Quản lý module**, tìm "aigateway" trong danh sách module chưa cài và bấm Cài đặt.
-3. Nên đặt bố cục toàn chiều rộng cho module: **Quản trị → Giao diện → Thiết lập layout**, chọn `content` cho các chức năng của module AI Gateway. Mặc định NukeViet dùng layout có cột phải nên bảng biểu sẽ hẹp.
+3. Kích hoạt theme `aigateway` (**Quản trị → Giao diện → Quản lý giao diện**). Theme đã khai báo sẵn bố cục: layout `bare` cho các trang của AI Gateway (module tự vẽ thanh bên và thanh trên), layout `auth` cho đăng nhập, đăng ký, quên mật khẩu của module Thành viên. Nếu site đã cài theme trước đó, vào **Thiết lập layout** chọn lại hai layout này. Đặt AI Gateway làm module trang chủ trong **Cấu hình site → Module trang chủ** để trang chủ là trang giới thiệu dịch vụ. Giao diện quản trị giữ nguyên.
+   Chỉ trang chủ của module là công khai; bảng giá, tài liệu và khu tài khoản đều yêu cầu đăng nhập.
 4. Cấu hình rewrite để base URL là `https://domain/v1`. Mọi đường dẫn `/v1/...` được đưa về `aigw.php`.
 
 Apache: vào **Quản trị → AI Gateway → Cấu hình**, bấm **Ghi rule vào .htaccess**. Module chèn khối sau vào `.htaccess`, nằm ngoài khối `NUKEVIET_*` nên NukeViet không ghi đè khi lưu cấu hình rewrite:
@@ -178,7 +180,7 @@ Kết quả trên NukeViet 5 cài thử: **47/47 bài đạt**.
 
 ## Ảnh chụp màn hình
 
-Trong `docs/aigateway/screenshots/`. Ảnh được chụp bằng trình duyệt nhẹ (QtWebKit) nên không hiện icon Font Awesome và biểu đồ Chart.js; trên trình duyệt thường các phần này hiển thị bình thường. Số liệu trong ảnh là dữ liệu từ lần chạy kiểm thử với upstream giả.
+Trong `docs/aigateway/screenshots/` (`front-*.png` là phía người dùng với theme `aigateway`, `admin-*.png` là trang quản trị). Ảnh được chụp bằng trình duyệt nhẹ (QtWebKit) nên không hiện icon Font Awesome, hiệu ứng làm mờ nền và một số biểu đồ; trên trình duyệt thường các phần này hiển thị bình thường. Số liệu trong ảnh là dữ liệu từ lần chạy kiểm thử với upstream giả.
 
 ## Lưu ý và giới hạn
 

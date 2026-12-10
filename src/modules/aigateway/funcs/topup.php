@@ -17,7 +17,7 @@ $topup = new Topup($db, $aigw_table, $aigw_config, $aigw_billing);
 $mode = $aigw_billing->mode();
 
 if ($mode === 'none') {
-    nv_redirect_location(str_replace('&amp;', '&', $aigw_base_url));
+    nv_redirect_location(str_replace('&amp;', '&', nv_aigw_url('dashboard')));
 }
 
 // AJAX: tạo yêu cầu nạp và hỏi trạng thái

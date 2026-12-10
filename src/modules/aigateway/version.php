@@ -12,8 +12,8 @@ if (!defined('NV_ADMIN') or !defined('NV_MAINFILE')) {
 
 $module_version = [
     'name' => 'AI Gateway',
-    'modfuncs' => 'main,usage,topup,models',
-    'submenu' => 'main,usage,topup,models',
+    'modfuncs' => 'main,dashboard,keys,usage,topup,models,docs',
+    'submenu' => 'dashboard,keys,usage,topup,models,docs',
     'is_sysmod' => 0,
     'virtual' => 0,
     'version' => '5.0.00',

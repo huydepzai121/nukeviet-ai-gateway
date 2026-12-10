@@ -53,6 +53,13 @@ function nv_aigw_money($amount): string
     return Money::format((float) $amount, $aigw_billing->currency());
 }
 
+function nv_aigw_money_short($amount): string
+{
+    global $aigw_billing;
+
+    return Money::short((float) $amount, $aigw_billing->currency());
+}
+
 function nv_aigw_tokens($n): string
 {
     return Money::tokens((float) $n);
@@ -96,6 +103,7 @@ function nv_aigw_tpl(string $file): \NukeViet\Template\NVSmarty
     $tpl->registerPlugin('modifier', 'ddatetime', 'nv_datetime_format');
     $tpl->registerPlugin('modifier', 'floatval', 'nv_aigw_float');
     $tpl->registerPlugin('modifier', 'dtime', 'nv_aigw_dtime');
+    $tpl->registerPlugin('modifier', 'icon', [\NukeViet\Module\aigateway\Shared\Icons::class, 'get']);
     $tpl->assign('LANG', $nv_Lang);
     $tpl->assign('MODULE_NAME', $module_name);
     $tpl->assign('MODULE_FILE', $module_file);

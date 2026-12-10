@@ -46,14 +46,10 @@
             if (!btn) {
                 return;
             }
-            const icon = btn.querySelector('i');
-            if (icon) {
-                const old = icon.className;
-                icon.className = 'fa-solid fa-check';
-                setTimeout(function () {
-                    icon.className = old;
-                }, 1500);
-            }
+            btn.classList.add('is-copied');
+            setTimeout(function () {
+                btn.classList.remove('is-copied');
+            }, 1500);
         };
         if (navigator.clipboard && window.isSecureContext) {
             navigator.clipboard.writeText(text).then(done);
@@ -122,7 +118,7 @@
                     stopped = true;
                     clearInterval(tick);
                     status.classList.add('is-paid');
-                    status.innerHTML = '<i class="fa-solid fa-circle-check"></i> <span>' + (status.dataset.paid || 'OK') + '</span>';
+                    status.textContent = status.dataset.paid || 'OK';
                     document.getElementById('aigw-balance-value').textContent = r.balance;
                     setTimeout(function () {
                         window.location.reload();
@@ -131,7 +127,7 @@
                     stopped = true;
                     clearInterval(tick);
                     status.classList.add('is-expired');
-                    status.innerHTML = '<i class="fa-regular fa-clock"></i> <span>' + (status.dataset.expired || 'Expired') + '</span>';
+                    status.textContent = status.dataset.expired || 'Expired';
                 } else {
                     setTimeout(poll, 5000);
                 }
@@ -142,49 +138,56 @@
         setTimeout(poll, 5000);
     }
 
-    function initChart() {
-        const el = document.getElementById('aigw-chart');
-        if (!el || typeof window.Chart === 'undefined') {
+    // Bảng giá: lọc model theo từ khóa
+    function initModelSearch() {
+        const input = document.getElementById('aigw-model-search');
+        if (!input) {
             return;
         }
-        const data = JSON.parse(document.getElementById('aigw-chart-data').textContent);
-        const lang = JSON.parse(document.getElementById('aigw-chart-lang').textContent);
-        const ctx = el.getContext('2d');
-        const grad = ctx.createLinearGradient(0, 0, 0, 260);
-        grad.addColorStop(0, 'rgba(79,70,229,.85)');
-        grad.addColorStop(1, 'rgba(124,58,237,.35)');
-        new window.Chart(el, {
-            data: {
-                labels: data.map(function (d) { return d.label; }),
-                datasets: [{
-                    type: 'bar',
-                    label: lang.cost,
-                    data: data.map(function (d) { return d.charged; }),
-                    backgroundColor: grad,
-                    borderRadius: 6,
-                    yAxisID: 'y',
-                    order: 2
-                }, {
-                    type: 'line',
-                    label: lang.requests,
-                    data: data.map(function (d) { return d.requests; }),
-                    borderColor: '#06b6d4',
-                    backgroundColor: '#06b6d4',
-                    tension: .35,
-                    pointRadius: 3,
-                    yAxisID: 'y1',
-                    order: 1
-                }]
-            },
-            options: {
-                maintainAspectRatio: false,
-                interaction: { mode: 'index', intersect: false },
-                plugins: { legend: { position: 'bottom', labels: { usePointStyle: true, boxWidth: 8 } } },
-                scales: {
-                    x: { grid: { display: false } },
-                    y: { beginAtZero: true, grid: { color: 'rgba(15,23,42,.06)' } },
-                    y1: { beginAtZero: true, position: 'right', grid: { display: false }, ticks: { precision: 0 } }
+        const empty = document.getElementById('aigw-model-empty');
+        input.addEventListener('input', function () {
+            const q = input.value.trim().toLowerCase();
+            let total = 0;
+            document.querySelectorAll('.aigw-model-group').forEach(function (group) {
+                let shown = 0;
+                group.querySelectorAll('[data-model-row]').forEach(function (row) {
+                    const ok = q === '' || row.dataset.modelRow.indexOf(q) !== -1 || group.dataset.vendor.toLowerCase().indexOf(q) !== -1;
+                    row.classList.toggle('d-none', !ok);
+                    if (ok) {
+                        shown++;
+                    }
+                });
+                group.classList.toggle('d-none', shown === 0);
+                total += shown;
+            });
+            if (empty) {
+                empty.classList.toggle('d-none', total > 0);
+            }
+        });
+    }
+
+    // Tài liệu: đánh dấu mục đang xem trong mục lục
+    function initToc() {
+        const links = document.querySelectorAll('.aigw-toc a[href^="#"]');
+        if (!links.length || !('IntersectionObserver' in window)) {
+            return;
+        }
+        const map = {};
+        links.forEach(function (a) {
+            map[a.getAttribute('href').substring(1)] = a;
+        });
+        const io = new IntersectionObserver(function (entries) {
+            entries.forEach(function (en) {
+                if (en.isIntersecting && map[en.target.id]) {
+                    links.forEach(function (a) { a.classList.remove('active'); });
+                    map[en.target.id].classList.add('active');
                 }
+            });
+        }, { rootMargin: '-90px 0px -60% 0px' });
+        Object.keys(map).forEach(function (id) {
+            const el = document.getElementById(id);
+            if (el) {
+                io.observe(el);
             }
         });
     }
@@ -201,7 +204,12 @@
         }
         const codeBtn = e.target.closest('[data-copy-code]');
         if (codeBtn) {
-            copyText(codeBtn.parentNode.querySelector('pre').textContent, codeBtn);
+            copyText(codeBtn.closest('.aigw-code').querySelector('pre').textContent, codeBtn);
+            return;
+        }
+        const textBtn = e.target.closest('[data-copy-text]');
+        if (textBtn) {
+            copyText(textBtn.dataset.copyText, textBtn);
             return;
         }
         if (e.target.closest('[data-aigw-reload]')) {
@@ -274,9 +282,35 @@
         });
     });
 
-    if (document.readyState === 'complete') {
-        initChart();
+    // Mở và đóng thanh bên trên màn hình nhỏ
+    function initSidebar() {
+        var app = document.getElementById('aigw-app');
+        if (!app || !app.classList.contains('aigw-shell')) {
+            return;
+        }
+        document.addEventListener('click', function (e) {
+            if (e.target.closest('[data-aigw-side-toggle]')) {
+                app.classList.toggle('side-open');
+            } else if (e.target.closest('[data-aigw-side-close]')) {
+                app.classList.remove('side-open');
+            }
+        });
+        document.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape') {
+                app.classList.remove('side-open');
+            }
+        });
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', function () {
+            initSidebar();
+            initModelSearch();
+            initToc();
+        });
     } else {
-        window.addEventListener('load', initChart);
+        initSidebar();
+        initModelSearch();
+        initToc();
     }
 })();

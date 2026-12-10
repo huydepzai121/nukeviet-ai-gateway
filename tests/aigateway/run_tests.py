@@ -162,7 +162,7 @@ def main():
     print('== Đăng nhập và tạo khóa')
     if not check('đăng nhập web', web_login()):
         sys.exit(1)
-    r = front_post('', {'action': 'create', 'title': 'Test key ' + time.strftime('%H%M%S')})
+    r = front_post('keys', {'action': 'create', 'title': 'Test key ' + time.strftime('%H%M%S')})
     check('tạo khóa qua trang thành viên', r.get('status') == 'success' and r.get('key', '').startswith('sk-'), r)
     key = r['key']
     key_id = int(r['id'])

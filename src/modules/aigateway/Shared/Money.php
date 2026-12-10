@@ -31,6 +31,24 @@ class Money
         return number_format($amount, 2, ',', '.') . ' ' . $currency;
     }
 
+    /**
+     * Số tiền rút gọn cho nhãn biểu đồ (250K, 1,2M)
+     */
+    public static function short(float $amount, string $currency = 'VND'): string
+    {
+        if ($currency === 'USD') {
+            return '$' . ($amount >= 1000 ? round($amount / 1000, 1) . 'K' : rtrim(rtrim(number_format($amount, 2, '.', ''), '0'), '.'));
+        }
+        if ($amount >= 1000000) {
+            return str_replace('.', ',', (string) round($amount / 1000000, 1)) . 'M';
+        }
+        if ($amount >= 1000) {
+            return str_replace('.', ',', (string) round($amount / 1000, 1)) . 'K';
+        }
+
+        return (string) round($amount, 2);
+    }
+
     public static function tokens(int|float $n): string
     {
         $n = (float) $n;

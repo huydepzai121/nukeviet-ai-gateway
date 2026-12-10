@@ -11,20 +11,60 @@ if (!defined('NV_IS_MOD_AIGATEWAY')) {
 }
 
 /**
- * Bọc nội dung trang bằng khung chung của module (thanh điều hướng, CSS, JS)
+ * Dựng nội dung trang với các biến dùng chung (menu, liên kết, thông tin thành viên)
  */
 function nv_aigw_page(string $file, array $vars): string
 {
-    global $global_config, $module_file, $aigw_billing;
+    global $global_config, $aigw_billing, $user_info, $aigw_config;
 
     $tpl = nv_aigw_tpl($file);
-    foreach ($vars as $k => $v) {
-        $tpl->assign($k, $v);
+    $is_user = defined('NV_IS_USER');
+    $users_url = NV_BASE_SITEURL . 'index.php?' . NV_LANG_VARIABLE . '=' . NV_LANG_DATA . '&amp;' . NV_NAME_VARIABLE . '=users';
+    $urls = [
+        'home' => nv_aigw_url('main'),
+        'dashboard' => nv_aigw_url('dashboard'),
+        'keys' => nv_aigw_url('keys'),
+        'usage' => nv_aigw_url('usage'),
+        'topup' => nv_aigw_url('topup'),
+        'models' => nv_aigw_url('models'),
+        'docs' => nv_aigw_url('docs'),
+        'login' => $users_url . '&amp;' . NV_OP_VARIABLE . '=login&amp;nv_redirect=' . nv_redirect_encrypt(NV_MY_DOMAIN . str_replace('&amp;', '&', nv_aigw_url('dashboard'))),
+        'register' => $users_url . '&amp;' . NV_OP_VARIABLE . '=register',
+        'account' => $users_url,
+        'logout' => $users_url . '&amp;' . NV_OP_VARIABLE . '=logout',
+        'site' => NV_BASE_SITEURL
+    ];
+    // Nút chính: đã đăng nhập thì vào bảng điều khiển, chưa thì đăng ký
+    $urls['start'] = $is_user ? $urls['dashboard'] : $urls['register'];
+
+    $nav = nv_aigw_nav();
+    $current = ['title' => '', 'desc' => ''];
+    foreach ($nav as $item) {
+        if ($item['active']) {
+            $current = ['title' => $item['title'], 'desc' => $item['desc']];
+        }
     }
-    $tpl->assign('NAV', nv_aigw_nav());
+    $tpl->assign('NAV', $nav);
+    $tpl->assign('CURRENT', $current);
+    $tpl->assign('SITE_DESC', $global_config['site_description'] ?? '');
+    $tpl->assign('URLS', $urls);
+    $tpl->assign('IS_USER', $is_user);
     $tpl->assign('BILLING_MODE', $aigw_billing->mode());
     $tpl->assign('ASSETS_URL', NV_STATIC_URL . 'themes/' . $global_config['module_theme'] . '/');
     $tpl->assign('GATEWAY_URL', nv_aigw_gateway_url());
+    $tpl->assign('SITE_NAME', $global_config['site_name']);
+    if ($is_user) {
+        $name = trim(($user_info['first_name'] ?? '') . ' ' . ($user_info['last_name'] ?? ''));
+        $tpl->assign('ME', [
+            'username' => $user_info['username'],
+            'name' => $name !== '' ? $name : $user_info['username'],
+            'initial' => nv_strtoupper(nv_substr($name !== '' ? $name : $user_info['username'], 0, 1)),
+            'balance' => $aigw_billing->info((int) $user_info['userid'])
+        ]);
+    }
+    foreach ($vars as $k => $v) {
+        $tpl->assign($k, $v);
+    }
 
     return $tpl->fetch($file);
 }
