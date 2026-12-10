@@ -96,6 +96,10 @@ Muốn dùng tên miền riêng, ví dụ `https://aigateway.local/v1`: trỏ t�
 
 Với stream, nên tắt buffering ở proxy (`proxy_buffering off`, `fastcgi_buffering off`) và nâng timeout lên vài phút.
 
+## Cập nhật phiên bản
+
+Sau mỗi lần kéo code mới (`git pull`, build lại Docker hoặc chép file đè), vào **Quản trị → Công cụ web → Dọn dẹp hệ thống → Làm sạch cache** (hoặc xóa tay các file trong `data/cache`). NukeViet biên dịch template Smarty và không tự kiểm tra file đã đổi, nên nếu bỏ qua bước này trang vẫn dùng template cũ (ví dụ nút hiện `dep_pick` thay vì nhãn, ô chọn thành viên không bấm được). Thao tác này cũng tăng mã phiên bản `?t=` của file JS/CSS, nên trình duyệt (cache tĩnh 30 ngày) tải lại bản mới thay vì dùng `aigateway.js` cũ. Nếu vừa cập nhật mà vẫn thấy giao diện cũ, bấm Ctrl+F5.
+
 ## Cấu hình
 
 1. **Cấu hình**: chọn chế độ tính tiền, đơn vị tiền và tỷ giá USD, hệ số lợi nhuận, nhóm thành viên được dùng, giới hạn mặc định cho khóa mới, số lần thử và thời gian tạm nghỉ upstream lỗi.
