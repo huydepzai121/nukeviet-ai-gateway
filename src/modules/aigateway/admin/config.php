@@ -33,7 +33,10 @@ if ($nv_Request->get_title('action', 'post', '') === 'rewrite') {
     nv_jsonOutput(['status' => 'success', 'mess' => $nv_Lang->getModule('rewrite_written'), 'refresh' => 1]);
 }
 
-if ($nv_Request->isset_request('saveconfig', 'post')) {
+// Form cấu hình gửi bằng AJAX POST; thao tác ghi rewrite (action=rewrite) đã xử lý ở trên.
+// Mọi POST còn lại là lưu cấu hình, không phụ thuộc cờ ẩn "saveconfig" để luôn trả JSON.
+$is_post = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST';
+if ($is_post || $nv_Request->isset_request('saveconfig', 'post')) {
     nv_aigw_admin_check();
     $groups = array_map('intval', $nv_Request->get_typed_array('allowed_groups', 'post', 'int', []));
     $mode = $nv_Request->get_title('billing_mode', 'post', 'balance');

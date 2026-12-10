@@ -88,8 +88,13 @@ if ($nv_Request->isset_request('action', 'post')) {
     nv_jsonOutput(['status' => 'error', 'mess' => 'Unknown action']);
 }
 
+// Form lưu qua AJAX (POST). Các thao tác trên danh sách (toggle/test/reset/delete) đã xử lý ở trên theo "action",
+// nên mọi POST còn lại tới trang này là lưu form: không phụ thuộc cờ ẩn "save" hay ?add=1 trên URL,
+// tránh trả về trang HTML danh sách khiến JS báo lỗi không phải JSON.
+$is_post = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST';
+
 $id = $nv_Request->get_absint('id', 'get,post', 0);
-$is_form = ($id > 0 || $nv_Request->isset_request('add', 'get') || $nv_Request->isset_request('save', 'post'));
+$is_form = ($id > 0 || $nv_Request->isset_request('add', 'get') || $nv_Request->isset_request('save', 'post') || $is_post);
 
 if ($is_form) {
     $row = [];
@@ -100,7 +105,7 @@ if ($is_form) {
         }
     }
 
-    if ($nv_Request->isset_request('save', 'post')) {
+    if ($is_post || $nv_Request->isset_request('save', 'post')) {
         nv_aigw_admin_check();
         $data = [
             'title' => nv_substr($nv_Request->get_title('title', 'post', ''), 0, 190),

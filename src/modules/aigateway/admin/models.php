@@ -12,7 +12,8 @@ if (!defined('NV_IS_FILE_ADMIN')) {
 
 use NukeViet\Module\aigateway\Shared\Pricing;
 
-if ($nv_Request->isset_request('action', 'post')) {
+// Mọi POST tới trang này là thao tác AJAX: thiếu "action" vẫn trả JSON lỗi thay vì trang HTML
+if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST' || $nv_Request->isset_request('action', 'post')) {
     nv_aigw_admin_check();
     $action = $nv_Request->get_title('action', 'post', '');
     $id = $nv_Request->get_absint('id', 'post', 0);

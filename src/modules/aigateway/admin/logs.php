@@ -10,7 +10,8 @@ if (!defined('NV_IS_FILE_ADMIN')) {
     exit('Stop!!!');
 }
 
-if ($nv_Request->isset_request('action', 'post')) {
+// Mọi POST tới trang này là thao tác AJAX: thiếu "action" vẫn trả JSON lỗi thay vì trang HTML
+if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST' || $nv_Request->isset_request('action', 'post')) {
     nv_aigw_admin_check();
     if ($nv_Request->get_title('action', 'post', '') === 'purge') {
         $days = max(1, (int) $aigw_config['log_retention_days']);
