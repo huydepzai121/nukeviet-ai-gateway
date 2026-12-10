@@ -79,7 +79,6 @@
                 </div>
             </div>
         </div>
-    </div>
 
     <div class="modal fade" id="aigw-create-key" tabindex="-1" aria-labelledby="aigw-create-key-title" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">

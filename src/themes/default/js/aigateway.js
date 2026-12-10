@@ -37,7 +37,14 @@
             credentials: 'same-origin',
             headers: { 'X-Requested-With': 'XMLHttpRequest' }
         }).then(function (r) {
-            return r.json();
+            return r.text().then(function (txt) {
+                try {
+                    return JSON.parse(txt);
+                } catch (err) {
+                    // Máy chủ trả về trang HTML hoặc lỗi PHP thay vì JSON
+                    return { status: 'error', mess: 'HTTP ' + r.status + ': ' + (txt.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().substring(0, 200) || 'empty response') };
+                }
+            });
         });
     }
 
@@ -245,6 +252,27 @@
         }
     });
 
+    // Đóng hộp tạo khóa xong mới mở hộp hiện khóa, tránh hai modal chồng nhau khi đang chuyển cảnh
+    function showNewKey(key) {
+        const createEl = document.getElementById('aigw-create-key');
+        const newEl = document.getElementById('aigw-new-key');
+        document.getElementById('aigw-new-key-value').value = key;
+        if (!window.bootstrap || !window.bootstrap.Modal || !newEl) {
+            window.prompt('API key', key);
+            window.location.reload();
+            return;
+        }
+        const openNew = function () {
+            window.bootstrap.Modal.getOrCreateInstance(newEl).show();
+        };
+        if (createEl && createEl.classList.contains('show')) {
+            createEl.addEventListener('hidden.bs.modal', openNew, { once: true });
+            window.bootstrap.Modal.getOrCreateInstance(createEl).hide();
+        } else {
+            openNew();
+        }
+    }
+
     document.addEventListener('submit', function (e) {
         const form = e.target.closest('[data-aigw-form]');
         if (!form) {
@@ -269,10 +297,7 @@
                 return;
             }
             if (form.dataset.aigwForm === 'create') {
-                const m1 = window.bootstrap.Modal.getOrCreateInstance(document.getElementById('aigw-create-key'));
-                m1.hide();
-                document.getElementById('aigw-new-key-value').value = r.key;
-                window.bootstrap.Modal.getOrCreateInstance(document.getElementById('aigw-new-key')).show();
+                showNewKey(r.key);
             } else if (form.dataset.aigwForm === 'topup') {
                 startTopup(r);
             }
