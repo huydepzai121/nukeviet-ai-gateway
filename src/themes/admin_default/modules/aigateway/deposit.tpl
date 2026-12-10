@@ -1,3 +1,6 @@
+<script src="{$smarty.const.ASSETS_STATIC_URL}/js/select2/select2.min.js"></script>
+<script src="{$smarty.const.ASSETS_STATIC_URL}/js/select2/i18n/{$smarty.const.NV_LANG_INTERFACE}.js"></script>
+
 <div class="aigw-admin" data-checkss="{$CHECKSS}" data-action="{$FORM_ACTION}">
     {if $BILLING_MODE eq 'none'}
     <div class="alert alert-warning"><i class="fa-solid fa-triangle-exclamation"></i> {$LANG->getModule('billing_none_note')} <a href="{$CONFIG_URL}">{$LANG->getModule('menu_config')}</a></div>
@@ -10,11 +13,10 @@
                     <form id="aigw-dep-form" method="post" action="{$FORM_ACTION}" novalidate data-confirm-add="{$LANG->getModule('dep_confirm_add')|escape:'html'}" data-confirm-sub="{$LANG->getModule('dep_confirm_sub')|escape:'html'}" data-choose="{$LANG->getModule('dep_choose_user')|escape:'html'}" data-currency="{$CURRENCY|escape:'html'}">
                         <div class="mb-3">
                             <label class="form-label" for="aigw-dep-user">{$LANG->getModule('dep_user')}</label>
-                            <div class="input-group">
-                                <input type="text" class="form-control" name="user" id="aigw-dep-user" value="{$PRESET.username|default:''|escape:'html'}" placeholder="{$LANG->getModule('dep_user_ph')}" autocomplete="off">
-                                <button type="button" class="btn btn-outline-primary" id="aigw-dep-pick" data-url="{$PICK_URL}" title="{$LANG->getModule('dep_pick')}"><i class="fa-solid fa-users"></i> {$LANG->getModule('dep_pick')}</button>
-                                <div class="invalid-feedback"></div>
-                            </div>
+                            <select class="form-select" name="user" id="aigw-dep-user" data-placeholder="{$LANG->getModule('dep_user_ph')}">
+                                {if !empty($PRESET)}<option value="{$PRESET.userid}" selected>{$PRESET.username|escape:'html'}</option>{/if}
+                            </select>
+                            <div class="invalid-feedback d-block" id="aigw-dep-user-err"></div>
                             <div class="form-text">{$LANG->getModule('dep_user_help')}</div>
                         </div>
 

@@ -12,7 +12,7 @@ if (!defined('NV_IS_FILE_ADMIN')) {
 
 /**
  * Nạp tiền thủ công cho từng thành viên.
- * Chọn thành viên bằng popup danh sách thành viên của NukeViet (users&op=getuserid), giống cách module News chọn người đăng.
+ * Chọn thành viên bằng ô tìm kiếm select2 (danh sách thả xuống, tìm qua AJAX), giống trang Tác giả của module News.
  */
 
 $userInfo = function (array $user) use ($aigw_billing): array {
@@ -35,6 +35,37 @@ $userInfo = function (array $user) use ($aigw_billing): array {
 if ($nv_Request->isset_request('action', 'post')) {
     nv_aigw_admin_check();
     $action = $nv_Request->get_title('action', 'post', '');
+
+    // Tìm thành viên cho ô chọn select2, cùng cách trang Tác giả của module News
+    if ($action === 'search') {
+        $q = nv_substr(str_replace('+', ' ', $nv_Request->get_title('q', 'post', '')), 0, 100);
+        $pageNum = max(1, $nv_Request->get_int('page', 'post', 1));
+        $perPage = 30;
+        $where = '';
+        $bind = [];
+        if ($q !== '') {
+            $kw = '%' . $db->dblikeescape($q) . '%';
+            $where = ' WHERE (u.username LIKE :k1 OR u.email LIKE :k2 OR u.first_name LIKE :k3 OR u.last_name LIKE :k4' . (ctype_digit(ltrim($q, '#')) ? ' OR u.userid=' . (int) ltrim($q, '#') : '') . ')';
+            $bind = [':k1' => $kw, ':k2' => $kw, ':k3' => $kw, ':k4' => $kw];
+        }
+        $sth = $db->prepare('SELECT COUNT(*) FROM ' . NV_USERS_GLOBALTABLE . ' u' . $where);
+        $sth->execute($bind);
+        $total = (int) $sth->fetchColumn();
+        $sth = $db->prepare('SELECT u.userid, u.username, u.email, u.first_name, u.last_name, b.balance FROM ' . NV_USERS_GLOBALTABLE . ' u LEFT JOIN ' . $aigw_table . '_balance b ON b.userid=u.userid' . $where . ' ORDER BY ' . ($q !== '' ? 'u.username ASC' : 'u.userid DESC') . ' LIMIT ' . $perPage . ' OFFSET ' . (($pageNum - 1) * $perPage));
+        $sth->execute($bind);
+        $results = [];
+        while ($r = $sth->fetch()) {
+            $full = trim(nv_show_name_user($r['first_name'], $r['last_name'], ''));
+            $results[] = [
+                'id' => (int) $r['userid'],
+                'text' => $r['username'],
+                'email' => $r['email'],
+                'full_name' => $full,
+                'balance' => $aigw_billing->mode() === 'wallet' ? '' : nv_aigw_money((float) $r['balance'])
+            ];
+        }
+        nv_jsonOutput(['results' => $results, 'pagination' => ['more' => ($pageNum * $perPage) < $total]]);
+    }
 
     if ($action === 'lookup') {
         $user = nv_aigw_find_user($nv_Request->get_title('user', 'post', ''));
@@ -108,7 +139,6 @@ $tpl->assign('PRESET', $preset);
 $tpl->assign('ROWS', $rows);
 $tpl->assign('NUM_ITEMS', $num_items);
 $tpl->assign('QUICK', [50000, 100000, 200000, 500000, 1000000]);
-$tpl->assign('PICK_URL', NV_BASE_ADMINURL . 'index.php?' . NV_LANG_VARIABLE . '=' . NV_LANG_DATA . '&' . NV_NAME_VARIABLE . '=users&' . NV_OP_VARIABLE . '=getuserid&area=aigw-dep-user&return=username');
 $tpl->assign('BILLING_URL', nv_aigw_admin_url('billing'));
 $tpl->assign('CONFIG_URL', nv_aigw_admin_url('config'));
 $tpl->assign('GENERATE_PAGE', nv_generate_page($base_url, $num_items, $per_page, $page));

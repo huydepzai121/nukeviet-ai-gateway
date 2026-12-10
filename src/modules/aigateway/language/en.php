@@ -505,9 +505,8 @@ $lang_module['sh_logout'] = 'Log out';
 // Manual deposit
 $lang_module['menu_deposit'] = 'Manual deposit';
 $lang_module['dep_user'] = 'Member';
-$lang_module['dep_user_ph'] = 'Username, email or #ID';
-$lang_module['dep_user_help'] = 'Click Select to open the member list, or type and press Enter.';
-$lang_module['dep_pick'] = 'Select';
+$lang_module['dep_user_ph'] = 'Select a member';
+$lang_module['dep_user_help'] = 'Click the box to open the member list, type a username, email or ID to filter.';
 $lang_module['dep_kind'] = 'Transaction type';
 $lang_module['dep_add'] = 'Add funds';
 $lang_module['dep_sub'] = 'Deduct';

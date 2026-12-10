@@ -505,9 +505,8 @@ $lang_module['sh_logout'] = 'Đăng xuất';
 // Nạp tiền thủ công
 $lang_module['menu_deposit'] = 'Nạp tiền thủ công';
 $lang_module['dep_user'] = 'Thành viên';
-$lang_module['dep_user_ph'] = 'Tên đăng nhập, email hoặc #ID';
-$lang_module['dep_user_help'] = 'Bấm Chọn để mở danh sách thành viên, hoặc gõ rồi nhấn Enter.';
-$lang_module['dep_pick'] = 'Chọn';
+$lang_module['dep_user_ph'] = 'Chọn thành viên';
+$lang_module['dep_user_help'] = 'Bấm vào ô để mở danh sách thành viên, gõ tên, email hoặc ID để lọc.';
 $lang_module['dep_kind'] = 'Loại giao dịch';
 $lang_module['dep_add'] = 'Nạp tiền';
 $lang_module['dep_sub'] = 'Trừ tiền';

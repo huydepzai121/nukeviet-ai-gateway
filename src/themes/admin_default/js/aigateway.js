@@ -129,7 +129,7 @@
         $('#aigw-adjust-user').val($(this).data('aigw-fill-user')).trigger('focus');
     });
 
-    // Nạp tiền thủ công: chọn thành viên qua popup getuserid của module users
+    // Nạp tiền thủ công: chọn thành viên bằng select2 tìm qua AJAX, cùng cách trang Tác giả của module News
     function depFill(u) {
         const box = $('#aigw-dep-info');
         if (!u) {
@@ -140,50 +140,78 @@
         box.find('[data-f="balance"]').toggleClass('text-danger', !!u.negative);
         box.removeClass('d-none');
     }
+    function depError(msg) {
+        $('#aigw-dep-user-err').text(msg || '');
+    }
     function depLookup() {
-        const input = $('#aigw-dep-user');
-        const q = $.trim(input.val());
-        input.removeClass('is-invalid');
-        if (!q) {
+        const id = $('#aigw-dep-user').val();
+        depError('');
+        if (!id) {
             depFill(null);
             return;
         }
-        post({ action: 'lookup', user: q }, function (res) {
+        post({ action: 'lookup', user: '#' + id }, function (res) {
             if (res.status !== 'success') {
                 depFill(null);
-                input.addClass('is-invalid').parent().find('.invalid-feedback').text(res.mess || '');
+                depError(res.mess);
                 return;
             }
-            input.data('found', res.user.username);
             depFill(res.user);
         });
     }
-    $(document).on('click', '#aigw-dep-pick', function () {
-        nv_open_browse($(this).data('url'), 'NVImg', 850, 500, 'resizable=no,scrollbars=no,toolbar=no,location=no,status=no');
-    });
-    // Popup gửi sự kiện change không nổi bọt, nên gắn trực tiếp vào ô nhập
-    $(function () {
-        $('#aigw-dep-user').on('change', depLookup);
-    });
-    $(document).on('keydown', '#aigw-dep-user', function (e) {
-        if (e.key === 'Enter') {
-            e.preventDefault();
-            depLookup();
+    function depInit() {
+        const sel = $('#aigw-dep-user');
+        if (!sel.length || typeof $.fn.select2 !== 'function') {
+            return;
         }
-    });
+        sel.select2({
+            language: typeof nv_lang_interface !== 'undefined' ? nv_lang_interface : 'vi',
+            dir: $('html').attr('dir'),
+            width: '100%',
+            allowClear: true,
+            placeholder: sel.data('placeholder'),
+            minimumInputLength: 0,
+            ajax: {
+                url: formAction(),
+                dataType: 'json',
+                delay: 250,
+                type: 'POST',
+                data: (params) => ({ action: 'search', checkss: checkss(), q: params.term || '', page: params.page || 1 }),
+                processResults: (data) => ({ results: data.results || [], pagination: { more: !!(data.pagination && data.pagination.more) } }),
+                cache: false
+            },
+            templateResult: function (u) {
+                if (u.loading || !u.id) {
+                    return u.text;
+                }
+                const row = $('<div class="d-flex justify-content-between gap-2"><div class="min-w-0"><div class="fw-medium"></div><div class="small text-muted text-truncate"></div></div><div class="small text-nowrap"></div></div>');
+                row.find('.fw-medium').text(u.text + ' #' + u.id);
+                row.find('.text-muted').text([u.full_name, u.email].filter(Boolean).join(' · '));
+                row.find('.text-nowrap').text(u.balance || '');
+                return row;
+            },
+            templateSelection: (u) => u.text || ''
+        });
+        sel.on('change', depLookup);
+    }
+    $(depInit);
     $(document).on('click', '[data-aigw-dep-quick]', function () {
         $('#aigw-dep-amount').val($(this).data('aigw-dep-quick')).removeClass('is-invalid').trigger('focus');
     });
     $(document).on('submit', '#aigw-dep-form', function (e) {
         e.preventDefault();
         const form = $(this);
-        const user = $.trim($('#aigw-dep-user').val());
+        const sel = $('#aigw-dep-user');
+        const id = sel.val();
+        const name = sel.find('option:selected').text() || ('#' + id);
         const amountEl = $('#aigw-dep-amount');
         const amount = parseFloat(amountEl.val());
         const kind = form.find('input[name="kind"]:checked').val();
-        form.find('.is-invalid').removeClass('is-invalid');
-        if (!user) {
-            $('#aigw-dep-user').addClass('is-invalid').parent().find('.invalid-feedback').text(form.data('choose'));
+        amountEl.removeClass('is-invalid');
+        depError('');
+        if (!id) {
+            depError(form.data('choose'));
+            sel.select2 && sel.select2('open');
             return;
         }
         if (!(amount > 0)) {
@@ -191,14 +219,16 @@
             return;
         }
         const shown = amount.toLocaleString() + ' ' + (form.data('currency') || '');
-        const msg = (form.data(kind === 'sub' ? 'confirm-sub' : 'confirm-add') || '%s %s').replace('%s', shown).replace('%s', user);
+        const msg = (form.data(kind === 'sub' ? 'confirm-sub' : 'confirm-add') || '%s %s').replace('%s', shown).replace('%s', name);
         nvConfirm(msg, function () {
             const btn = form.find('[type="submit"]').prop('disabled', true);
-            post({ action: 'deposit', user: user, amount: amount, kind: kind, note: form.find('[name="note"]').val() }, function (res) {
+            post({ action: 'deposit', user: '#' + id, amount: amount, kind: kind, note: form.find('[name="note"]').val() }, function (res) {
                 btn.prop('disabled', false);
                 if (res.status !== 'success') {
-                    if (res.input) {
-                        form.find('[name="' + res.input + '"]').addClass('is-invalid').parent().find('.invalid-feedback').text(res.mess || '');
+                    if (res.input === 'amount') {
+                        amountEl.addClass('is-invalid').parent().find('.invalid-feedback').text(res.mess || '');
+                    } else if (res.input === 'user') {
+                        depError(res.mess);
                     }
                     nvToast(res.mess || 'Error', 'error');
                     return;
