@@ -13,9 +13,33 @@
                         </div>
                         <div class="mb-3">
                             <label class="form-label" for="cfg-url">{$LANG->getModule('cfg_gateway_url')}</label>
-                            <input type="url" class="form-control font-monospace" id="cfg-url" name="gateway_url" value="{$CONFIG.gateway_url|escape:'html'}" placeholder="{$GATEWAY_URL|escape:'html'}">
+                            <input type="url" class="form-control font-monospace" id="cfg-url" name="gateway_url" value="{$CONFIG.gateway_url|escape:'html'}" placeholder="{$smarty.const.NV_MY_DOMAIN}">
                             <div class="invalid-feedback"></div>
                             <div class="form-text">{$LANG->getModule('cfg_gateway_url_help')}</div>
+                        </div>
+                        <div class="mb-3 p-3 rounded border bg-body-tertiary">
+                            <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+                                <span class="small text-body-secondary">{$LANG->getModule('base_url_all')}:</span>
+                                <code>{$GATEWAY_URL|escape:'html'}</code>
+                                {if $REWRITE_WORKS}
+                                <span class="badge text-bg-success">{$LANG->getModule('rewrite_ok')}</span>
+                                {else}
+                                <span class="badge text-bg-danger">{$LANG->getModule('rewrite_fail')}</span>
+                                {/if}
+                            </div>
+                            {if not $REWRITE_WORKS}
+                            <div class="small mb-2">{$LANG->getModule('rewrite_help')}</div>
+                            {if $REWRITE_APACHE === false}
+                            <button type="button" class="btn btn-sm btn-primary mb-2" data-aigw-action="rewrite"><i class="fa-solid fa-wand-magic-sparkles" data-icon="fa-wand-magic-sparkles"></i> {$LANG->getModule('rewrite_write')}</button>
+                            {/if}
+                            {if $REWRITE_APACHE === null}
+                            <div class="small text-body-secondary mb-1">Nginx:</div>
+                            <pre class="small bg-body border rounded p-2 mb-0"><code>{$NGINX_RULE|escape:'html'}</code></pre>
+                            {else}
+                            <div class="small text-body-secondary mb-1">.htaccess:</div>
+                            <pre class="small bg-body border rounded p-2 mb-0"><code>{$APACHE_RULE|escape:'html'}</code></pre>
+                            {/if}
+                            {/if}
                         </div>
                         <div class="mb-3">
                             <label class="form-label">{$LANG->getModule('cfg_allowed_groups')}</label>

@@ -166,20 +166,11 @@
             <h2 class="aigw-card-title"><i class="fa-solid fa-plug"></i> {$LANG->getModule('quickstart')}</h2>
         </div>
         <div class="card-body">
-            <div class="row g-3 mb-3">
-                <div class="col-md-6">
-                    <label class="form-label small text-body-secondary mb-1">{$LANG->getModule('base_url_anthropic')}</label>
-                    <div class="input-group">
-                        <input type="text" class="form-control font-monospace" readonly value="{$GATEWAY_URL}" id="aigw-base-a">
-                        <button class="btn btn-outline-secondary" type="button" data-copy="#aigw-base-a"><i class="fa-regular fa-copy"></i></button>
-                    </div>
-                </div>
-                <div class="col-md-6">
-                    <label class="form-label small text-body-secondary mb-1">{$LANG->getModule('base_url_openai')}</label>
-                    <div class="input-group">
-                        <input type="text" class="form-control font-monospace" readonly value="{$GATEWAY_URL}/v1" id="aigw-base-o">
-                        <button class="btn btn-outline-secondary" type="button" data-copy="#aigw-base-o"><i class="fa-regular fa-copy"></i></button>
-                    </div>
+            <div class="mb-3">
+                <label class="form-label small text-body-secondary mb-1">{$LANG->getModule('base_url_all')}</label>
+                <div class="input-group">
+                    <input type="text" class="form-control font-monospace" readonly value="{$GATEWAY_URL}" id="aigw-base">
+                    <button class="btn btn-outline-secondary" type="button" data-copy="#aigw-base"><i class="fa-regular fa-copy"></i></button>
                 </div>
             </div>
             <ul class="nav nav-pills aigw-pills mb-3" role="tablist">
@@ -204,7 +195,7 @@ model_provider = "aigw"
 
 [model_providers.aigw]
 name = "AI Gateway"
-base_url = "{$GATEWAY_URL}/v1"
+base_url = "{$GATEWAY_URL}"
 env_key = "AIGW_API_KEY"
 wire_api = "responses"
 
@@ -215,7 +206,7 @@ wire_api = "responses"
                     <p class="small text-body-secondary">{$LANG->getModule('qs_openai')}</p>
 <div class="aigw-code"><button type="button" class="aigw-code-copy" data-copy-code><i class="fa-regular fa-copy"></i></button><pre><code>from openai import OpenAI
 
-client = OpenAI(base_url="{$GATEWAY_URL}/v1", api_key="sk-aigw-...")
+client = OpenAI(base_url="{$GATEWAY_URL}", api_key="sk-aigw-...")
 resp = client.chat.completions.create(
     model="claude-sonnet-4-5",
     messages=[{literal}{"role": "user", "content": "Xin chào"}{/literal}],
@@ -236,7 +227,7 @@ print(msg.content[0].text)</code></pre></div>
                 </div>
                 <div class="tab-pane fade" id="qs-curl" role="tabpanel">
                     <p class="small text-body-secondary">{$LANG->getModule('qs_curl')}</p>
-<div class="aigw-code"><button type="button" class="aigw-code-copy" data-copy-code><i class="fa-regular fa-copy"></i></button><pre><code>curl {$GATEWAY_URL}/v1/chat/completions \
+<div class="aigw-code"><button type="button" class="aigw-code-copy" data-copy-code><i class="fa-regular fa-copy"></i></button><pre><code>curl {$GATEWAY_URL}/chat/completions \
   -H "Authorization: Bearer sk-aigw-..." \
   -H "Content-Type: application/json" \
   -d '{literal}{"model": "claude-haiku-4-5", "stream": true, "messages": [{"role": "user", "content": "Xin chào"}]}{/literal}'</code></pre></div>

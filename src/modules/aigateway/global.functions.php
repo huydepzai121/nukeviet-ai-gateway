@@ -20,17 +20,27 @@ $aigw_config = Settings::load($db, $aigw_table);
 $aigw_billing = new Billing($db, $aigw_table, $aigw_config, $db_config['prefix']);
 
 /**
- * Địa chỉ gốc của gateway cho client (Base URL)
+ * Base URL cho client, dạng https://domain/v1, dùng chung cho chuẩn OpenAI và Anthropic
+ *
+ * Client Anthropic tự thêm /v1/messages vào sau base URL, gateway gộp đoạn /v1/v1 lại nên vẫn chạy đúng.
+ * Cần rule rewrite đưa /v1/* về aigw.php (xem trang Cấu hình của module).
  */
 function nv_aigw_gateway_url(): string
 {
     global $aigw_config;
 
-    if (!empty($aigw_config['gateway_url'])) {
-        return rtrim($aigw_config['gateway_url'], '/');
-    }
+    $root = !empty($aigw_config['gateway_url']) ? (string) $aigw_config['gateway_url'] : NV_MY_DOMAIN . NV_BASE_SITEURL;
+    $root = preg_replace('#/v1/?$#', '', rtrim($root, '/'));
 
-    return NV_MY_DOMAIN . NV_BASE_SITEURL . 'aigw.php';
+    return $root . '/v1';
+}
+
+/**
+ * Địa chỉ webhook SePay
+ */
+function nv_aigw_webhook_url(): string
+{
+    return nv_aigw_gateway_url() . '/webhook/sepay';
 }
 
 /**

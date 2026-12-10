@@ -80,6 +80,15 @@ class Kernel
         Output::prepare();
         Output::cors();
         $path = trim($path, '/');
+        // Base URL là https://domain/v1 nên client Anthropic gọi /v1/v1/messages: gộp lại thành một /v1
+        while (str_starts_with($path, 'v1/v1/') or $path === 'v1/v1') {
+            $path = substr($path, 3);
+        }
+        if ($path === 'v1' or $path === 'v1/status') {
+            $path = 'status';
+        } elseif ($path === 'v1/webhook/sepay') {
+            $path = 'webhook/sepay';
+        }
         $format = str_contains($path, 'messages') ? 'anthropic' : 'openai';
 
         try {

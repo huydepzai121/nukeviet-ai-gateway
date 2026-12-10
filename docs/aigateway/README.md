@@ -6,7 +6,7 @@ Module cổng API AI cho NukeViet 5 (nhánh `nukeviet5.0`). Thành viên site t�
 
 ## Tính năng
 
-**Cổng API** (`/aigw.php`)
+**Cổng API** (base URL `https://domain/v1`, dùng chung cho chuẩn OpenAI và Anthropic)
 - `POST /v1/messages`, `POST /v1/messages/count_tokens` theo chuẩn Anthropic.
 - `POST /v1/chat/completions`, `POST /v1/responses`, `GET /v1/models` theo chuẩn OpenAI.
 - Hỗ trợ stream (SSE) và chuyển đổi qua lại giữa hai chuẩn, kể cả tool calling: client Anthropic gọi được upstream OpenAI và ngược lại.
@@ -59,28 +59,38 @@ Yêu cầu: NukeViet 5 (nhánh `nukeviet5.0`), PHP 8.1 trở lên với cURL và
 1. Cài site mới: cài NukeViet từ thư mục `src/` như bình thường, module đã nằm sẵn trong đó. Site có sẵn: chép `src/modules/aigateway`, các file `aigateway` trong `src/themes/default` và `src/themes/admin_default`, cùng `src/aigw.php` vào thư mục gốc site, giữ nguyên đường dẫn.
 2. Vào **Quản trị → Mở rộng → Quản lý module**, tìm "aigateway" trong danh sách module chưa cài và bấm Cài đặt.
 3. Nên đặt bố cục toàn chiều rộng cho module: **Quản trị → Giao diện → Thiết lập layout**, chọn `content` cho các chức năng của module AI Gateway. Mặc định NukeViet dùng layout có cột phải nên bảng biểu sẽ hẹp.
-4. (Tùy chọn) Thêm rewrite để có đường dẫn gọn `https://site/aigw/v1/...`. Không thêm thì vẫn dùng được `https://site/aigw.php/v1/...`.
+4. Cấu hình rewrite để base URL là `https://domain/v1`. Mọi đường dẫn `/v1/...` được đưa về `aigw.php`.
 
-Apache, thêm vào `.htaccess` trước các rule của NukeViet:
+Apache: vào **Quản trị → AI Gateway → Cấu hình**, bấm **Ghi rule vào .htaccess**. Module chèn khối sau vào `.htaccess`, nằm ngoài khối `NUKEVIET_*` nên NukeViet không ghi đè khi lưu cấu hình rewrite:
 
 ```apache
-RewriteRule ^aigw/(.*)$ aigw.php?_p=$1 [L,QSA]
+#AIGATEWAY_START (module AI Gateway: base URL https://domain/v1)
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteBase /
+  RewriteRule ^v1(/.*)?$ aigw.php?_p=v1$1 [L,QSA]
+</IfModule>
+#AIGATEWAY_END
 ```
 
-Nginx:
+Nginx (trang Cấu hình cũng hiện sẵn đoạn này):
 
 ```nginx
-location ^~ /aigw/ {
-    rewrite ^/aigw/(.*)$ /aigw.php?_p=$1 last;
+location ^~ /v1/ {
+    rewrite ^/v1/(.*)$ /aigw.php?_p=v1/$1 last;
 }
 location = /aigw.php {
     include fastcgi_params;
     fastcgi_param SCRIPT_FILENAME $document_root/aigw.php;
-    fastcgi_pass unix:/run/php/php8.3-fpm.sock;   # đổi theo máy của bạn
-    fastcgi_buffering off;                       # cần cho stream SSE
+    fastcgi_pass unix:/run/php/php-fpm.sock;   # đổi theo máy của bạn
+    fastcgi_buffering off;                     # cần cho stream SSE
     fastcgi_read_timeout 600s;
 }
 ```
+
+Trang Cấu hình tự gọi thử base URL và báo **Đang hoạt động** khi rule đã chạy. Chưa có rule thì đường dẫn dự phòng `https://domain/aigw.php/v1` vẫn dùng được.
+
+Muốn dùng tên miền riêng, ví dụ `https://aigateway.local/v1`: trỏ tên miền về cùng thư mục site, thêm tên miền vào danh sách tên miền của site (Quản trị → Cấu hình → Cấu hình chung), rồi nhập `https://aigateway.local` vào ô **Tên miền gateway** của module.
 
 Với stream, nên tắt buffering ở proxy (`proxy_buffering off`, `fastcgi_buffering off`) và nâng timeout lên vài phút.
 
@@ -92,7 +102,7 @@ Với stream, nên tắt buffering ở proxy (`proxy_buffering off`, `fastcgi_bu
 4. **Nạp tiền** (chế độ `balance`): nhập ngân hàng, số tài khoản, tên chủ tài khoản, số tiền tối thiểu, tối đa. Trên SePay, tạo webhook trỏ tới:
 
    ```
-   https://site/aigw.php/webhook/sepay
+   https://domain/v1/webhook/sepay
    ```
 
    Kiểu xác thực "API Key", rồi dán cùng khóa đó vào ô "SePay API key" trong trang Cấu hình. SePay gửi header `Authorization: Apikey <khóa>`; module so khớp nội dung chuyển khoản (tiền tố mặc định `AIGW`) và số tiền.
@@ -100,12 +110,12 @@ Với stream, nên tắt buffering ở proxy (`proxy_buffering off`, `fastcgi_bu
 
 ## Kết nối từ client
 
-Thành viên tạo khóa ở trang AI Gateway (dạng `sk-aigw-...`), sau đó:
+Thành viên tạo khóa ở trang AI Gateway (dạng `sk-aigw-...`). Base URL cho mọi client là `https://domain/v1`. Client Anthropic tự thêm `/v1/messages` nên sẽ gọi `/v1/v1/messages`; gateway gộp lại thành một `/v1` nên vẫn chạy đúng.
 
 Claude Code:
 
 ```bash
-export ANTHROPIC_BASE_URL="https://site/aigw.php"
+export ANTHROPIC_BASE_URL="https://domain/v1"
 export ANTHROPIC_AUTH_TOKEN="sk-aigw-..."
 claude
 ```
@@ -118,7 +128,7 @@ model = "gpt-5"
 
 [model_providers.aigw]
 name = "AI Gateway"
-base_url = "https://site/aigw.php/v1"
+base_url = "https://domain/v1"
 env_key = "AIGW_API_KEY"
 wire_api = "responses"
 ```
@@ -127,7 +137,7 @@ OpenAI SDK (Python):
 
 ```python
 from openai import OpenAI
-client = OpenAI(base_url="https://site/aigw.php/v1", api_key="sk-aigw-...")
+client = OpenAI(base_url="https://domain/v1", api_key="sk-aigw-...")
 print(client.chat.completions.create(model="gpt-5", messages=[{"role": "user", "content": "Xin chào"}]).choices[0].message.content)
 ```
 
@@ -135,7 +145,7 @@ Anthropic SDK (Python):
 
 ```python
 import anthropic
-client = anthropic.Anthropic(base_url="https://site/aigw.php", api_key="sk-aigw-...")
+client = anthropic.Anthropic(base_url="https://domain/v1", api_key="sk-aigw-...")
 print(client.messages.create(model="claude-sonnet-4-5", max_tokens=256, messages=[{"role": "user", "content": "Xin chào"}]).content[0].text)
 ```
 
@@ -164,7 +174,7 @@ Trước khi chạy, thêm các upstream sau trong trang Nhà cung cấp (khóa 
 
 Rồi khai báo giá cho các model `mock-gpt`, `mock-claude`, `mock-slow`, `gpt-4o-mini`, `claude-3-5-sonnet`, `claude-3-haiku`, bật chế độ `balance`, nhập SePay API key `test-sepay-secret` và một tài khoản ngân hàng giả. Bộ kiểm thử kiểm tra: xác thực khóa, ma trận 3 chuẩn client × 3 loại upstream có và không stream, tool calling 4 chiều, count_tokens, đổi tên model, ký SigV4, chuyển upstream khi lỗi 503 và lỗi đầu luồng, tính phí chính xác, giới hạn rpm, đồng thời, model được phép, hạn mức ngày, khóa và mở khóa, webhook SePay (sai khóa, đúng khóa, gửi lặp).
 
-Kết quả trên NukeViet 5 cài thử: **45/45 bài đạt**.
+Kết quả trên NukeViet 5 cài thử: **47/47 bài đạt**.
 
 ## Ảnh chụp màn hình
 

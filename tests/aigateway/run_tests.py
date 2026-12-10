@@ -26,7 +26,9 @@ P.add_argument('--mock-log', default='/tmp/mock.jsonl')
 P.add_argument('--module', default='aigateway')
 ARGS = P.parse_args()
 SITE = ARGS.site.rstrip('/')
-GW = SITE + '/aigw.php'
+# Base URL mà thành viên dán vào client: https://domain/v1 (cần rule rewrite /v1 -> aigw.php)
+BASE = SITE + '/v1'
+GW = SITE
 RESULTS = []
 
 
@@ -185,11 +187,11 @@ def main():
     code = t['code']
     hook = {'id': int(time.time()), 'gateway': 'MBBank', 'transactionDate': time.strftime('%Y-%m-%d %H:%M:%S'), 'accountNumber': '0000123456789',
             'code': None, 'content': 'CT DEN ' + code + ' FT123', 'transferType': 'in', 'transferAmount': 100000, 'accumulated': 0, 'referenceCode': 'FT' + str(int(time.time()))}
-    r = requests.post(GW + '/webhook/sepay', json=hook, headers={'Authorization': 'Apikey sai-khoa'})
+    r = requests.post(BASE + '/webhook/sepay', json=hook, headers={'Authorization': 'Apikey sai-khoa'})
     check('webhook sai khóa -> 401', r.status_code == 401, r.text)
-    r = requests.post(GW + '/webhook/sepay', json=hook, headers={'Authorization': 'Apikey ' + ARGS.sepay_key})
+    r = requests.post(BASE + '/webhook/sepay', json=hook, headers={'Authorization': 'Apikey ' + ARGS.sepay_key})
     check('webhook đúng -> cộng tiền', r.status_code == 200 and r.json().get('success') is True, r.text)
-    r = requests.post(GW + '/webhook/sepay', json=hook, headers={'Authorization': 'Apikey ' + ARGS.sepay_key})
+    r = requests.post(BASE + '/webhook/sepay', json=hook, headers={'Authorization': 'Apikey ' + ARGS.sepay_key})
     bal1 = admin_balance()
     check('webhook gửi lại không cộng hai lần', abs(bal1 - bal0 - 100000) < 0.01, (bal0, bal1, r.text))
     st = front_post('topup', {'action': 'check', 'code': code})
@@ -281,6 +283,12 @@ def main():
     print('== count_tokens, model không có, model mapping')
     r = gw('/v1/messages/count_tokens', {'model': 'mock-claude', 'messages': [{'role': 'user', 'content': 'xin chào'}]}, headers={'x-api-key': key, 'anthropic-version': '2023-06-01'})
     check('count_tokens', r.status_code == 200 and r.json().get('input_tokens', 0) > 0, r.text)
+    # Client Anthropic với base URL https://domain/v1 sẽ gọi /v1/v1/messages
+    r = requests.post(BASE + '/v1/messages', data=json.dumps({'model': 'mock-claude', 'max_tokens': 50, 'messages': [{'role': 'user', 'content': 'xin chào'}]}),
+                      headers={'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01'}, timeout=60)
+    check('base URL /v1 cho client Anthropic (/v1/v1/messages)', r.status_code == 200 and r.json().get('type') == 'message', r.text)
+    r = requests.get(SITE + '/aigw.php/v1/models', headers={'Authorization': 'Bearer ' + key}, timeout=30)
+    check('đường dẫn dự phòng /aigw.php/v1 vẫn chạy', r.status_code == 200 and r.json().get('object') == 'list', r.text)
     r = gw('/v1/chat/completions', {'model': 'khong-co-model-nay', 'messages': [{'role': 'user', 'content': 'x'}]}, key=key)
     check('model không có trong bảng giá -> 404', r.status_code == 404, r.text)
     since = time.time()

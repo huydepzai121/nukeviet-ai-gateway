@@ -20,6 +20,19 @@ $banks = [
     'EIB' => 'Eximbank', 'LPB' => 'LPBank', 'NAB' => 'Nam A Bank', 'BAB' => 'Bac A Bank', 'KLB' => 'KienlongBank', 'CAKE' => 'CAKE'
 ];
 
+// Ghi rule rewrite cho base URL https://domain/v1 (chỉ với Apache)
+if ($nv_Request->get_title('action', 'post', '') === 'rewrite') {
+    nv_aigw_admin_check();
+    if (nv_aigw_apache_rule_exists() === null) {
+        nv_jsonOutput(['status' => 'error', 'mess' => $nv_Lang->getModule('rewrite_not_apache')]);
+    }
+    if (!nv_aigw_apache_rule_write()) {
+        nv_jsonOutput(['status' => 'error', 'mess' => $nv_Lang->getModule('rewrite_write_error')]);
+    }
+    nv_insert_logs(NV_LANG_DATA, $module_name, 'Write rewrite rule', '.htaccess', $admin_info['userid']);
+    nv_jsonOutput(['status' => 'success', 'mess' => $nv_Lang->getModule('rewrite_written'), 'refresh' => 1]);
+}
+
 if ($nv_Request->isset_request('saveconfig', 'post')) {
     nv_aigw_admin_check();
     $groups = array_map('intval', $nv_Request->get_typed_array('allowed_groups', 'post', 'int', []));
@@ -99,7 +112,11 @@ $tpl->assign('GROUPS', $groups);
 $tpl->assign('BANKS', $banks);
 $tpl->assign('HAS_SEPAY', $aigw_config['sepay_api_key'] !== '');
 $tpl->assign('WALLET_READY', $aigw_billing->walletReady());
-$tpl->assign('WEBHOOK_URL', nv_aigw_gateway_url() . '/webhook/sepay');
+$tpl->assign('WEBHOOK_URL', nv_aigw_webhook_url());
+$tpl->assign('REWRITE_APACHE', nv_aigw_apache_rule_exists());
+$tpl->assign('REWRITE_WORKS', nv_aigw_base_url_works());
+$tpl->assign('NGINX_RULE', nv_aigw_nginx_rule());
+$tpl->assign('APACHE_RULE', nv_aigw_apache_rule());
 $contents = $tpl->fetch('config.tpl');
 
 include NV_ROOTDIR . '/includes/header.php';

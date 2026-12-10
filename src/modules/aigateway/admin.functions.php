@@ -75,3 +75,94 @@ function nv_aigw_find_user(string $q): array
 
     return $sth->fetch() ?: [];
 }
+
+/**
+ * Khối rule Apache đưa /v1/* về aigw.php, đặt ngoài khối NUKEVIET_* nên hệ thống không ghi đè khi lưu cấu hình rewrite
+ */
+function nv_aigw_apache_rule(): string
+{
+    return "#AIGATEWAY_START (module AI Gateway: base URL https://domain/v1)\n"
+        . "<IfModule mod_rewrite.c>\n"
+        . "  RewriteEngine On\n"
+        . '  RewriteBase ' . NV_BASE_SITEURL . "\n"
+        . "  RewriteRule ^v1(/.*)?$ aigw.php?_p=v1$1 [L,QSA]\n"
+        . "</IfModule>\n"
+        . "#AIGATEWAY_END\n";
+}
+
+/**
+ * Cấu hình mẫu cho Nginx
+ */
+function nv_aigw_nginx_rule(): string
+{
+    $base = NV_BASE_SITEURL;
+
+    return "location ^~ {$base}v1/ {\n"
+        . "    rewrite ^{$base}v1/(.*)\$ {$base}aigw.php?_p=v1/\$1 last;\n"
+        . "}\n"
+        . "location = {$base}aigw.php {\n"
+        . "    include fastcgi_params;\n"
+        . "    fastcgi_param SCRIPT_FILENAME \$document_root{$base}aigw.php;\n"
+        . "    fastcgi_pass unix:/run/php/php-fpm.sock;\n"
+        . "    fastcgi_buffering off;\n"
+        . "    fastcgi_read_timeout 600s;\n"
+        . "}\n";
+}
+
+/**
+ * Trạng thái rule rewrite trong .htaccess: null nếu máy chủ không phải Apache
+ */
+function nv_aigw_apache_rule_exists(): ?bool
+{
+    global $sys_info;
+
+    if (($sys_info['supports_rewrite'] ?? '') !== 'rewrite_mode_apache') {
+        return null;
+    }
+    $file = NV_ROOTDIR . '/.htaccess';
+
+    return file_exists($file) and str_contains((string) file_get_contents($file), '#AIGATEWAY_START');
+}
+
+/**
+ * Ghi khối rule vào .htaccess, đặt trước khối rewrite của NukeViet để chạy trước rule chung
+ */
+function nv_aigw_apache_rule_write(): bool
+{
+    $file = NV_ROOTDIR . '/.htaccess';
+    $content = file_exists($file) ? (string) file_get_contents($file) : '';
+    $content = preg_replace('/\n*#AIGATEWAY_START.*?#AIGATEWAY_END\n?/s', "\n", $content);
+    $block = nv_aigw_apache_rule();
+    $marker = "##################################################################################\n#NUKEVIET_REWRITE_START";
+    $pos = strpos($content, $marker);
+    if ($pos === false) {
+        $content = rtrim($content) . "\n\n" . $block;
+    } else {
+        $content = rtrim(substr($content, 0, $pos)) . "\n\n" . $block . "\n" . substr($content, $pos);
+    }
+
+    return file_put_contents($file, $content, LOCK_EX) !== false;
+}
+
+/**
+ * Gọi thử base URL từ máy chủ để xem rule rewrite đã chạy chưa
+ */
+function nv_aigw_base_url_works(): bool
+{
+    if (!function_exists('curl_init')) {
+        return false;
+    }
+    $ch = curl_init(nv_aigw_gateway_url() . '/status');
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT => 4,
+        CURLOPT_CONNECTTIMEOUT => 3,
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_SSL_VERIFYPEER => false
+    ]);
+    $body = (string) curl_exec($ch);
+    $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    return $code === 200 and str_contains($body, 'nukeviet-ai-gateway');
+}
