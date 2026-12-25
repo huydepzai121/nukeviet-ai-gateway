@@ -19,7 +19,7 @@ MOCK = 'http://127.0.0.1:9100'
 MODELS = {
     'tcombo-a': ('', 1), 'tcombo-b': ('', 2), 'tcombo-c': ('', 4),
     'tcombo-500': ('/fail500', 1), 'tcombo-503': ('/fail503', 1), 'tcombo-429': ('/fail429', 1), 'tcombo-empty': ('/empty', 1), 'tcombo-400': ('/bad400', 1),
-    'gpt-4o-tcombo': ('', 1), 'deepseek-chat-tcombo': ('', 1)
+    'gpt-4o-tcombo': ('', 1), 'deepseek-chat-tcombo': ('', 1), 'tcombo-router': ('', 1), 'tcombo-router-hong': ('/fail503', 1)
 }
 ADMIN = t.SITE + '/admin/index.php?language=vi&nv=' + t.ARGS.module + '&op='
 IMG = [{'role': 'user', 'content': [{'type': 'text', 'text': 'Ảnh gì đây'}, {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,iVBORw0KGgo='}}]}]
@@ -168,6 +168,7 @@ def run():
     r, got = call('tcombo-loop1')
     t.check('combo trỏ vòng trả lỗi, không treo', r.status_code == 400 and got == [], (r.status_code, r.txt, got))
 
+    smart()
     print('== Fusion và tính tiền')
     for stream in (False, True):
         s = ' (stream)' if stream else ''
@@ -196,6 +197,49 @@ def run():
     t.check('khách Anthropic: chuyển model, luồng chỉ có một message_start', t.TEXT in txt and info['events'].count('message_start') == 1, (txt, info))
     r = t.gw('/v1/responses', {'model': 'tcombo-fb503', 'input': 'Chào bạn', 'stream': True}, key=KEY, stream=True)
     t.check('khách Responses gọi combo', t.TEXT in t.responses_text(r, True)[0], r.status_code)
+
+
+def smart():
+    print('== Smart Router')
+    abc = ['tcombo-a', 'tcombo-b', 'tcombo-c']
+    t.check('model định tuyến không có nhà cung cấp bị từ chối', save_combo('tcombo-sx', abc, 'smart', router_model='khong-co').get('input') == 'router_model')
+    ok = [save_combo('tcombo-s-' + p, abc, 'smart', router_model='tcombo-router', smart_policy=p, smart_threshold=50).get('status') for p in ('smart', 'strict', 'per-turn', 'custom')]
+    ok.append(save_combo('tcombo-s-hong', abc, 'smart', router_model='tcombo-router-hong').get('status'))
+    ok.append(save_combo('tcombo-s-loi', ['tcombo-a', 'tcombo-500'], 'smart', router_model='tcombo-router').get('status'))
+    t.check('tạo combo smart theo 4 cách giữ phiên', ok == ['success'] * 6, ok)
+
+    def ask(combo, text, session=None):
+        more = {'prompt_cache_key': session + str(t.time.time_ns() // 10**12)} if session else {}
+        r, got = call(combo, [{'role': 'user', 'content': text}], **more)
+        return [g for g in got if g != 'tcombo-router' and g != 'tcombo-router-hong'], len([g for g in got if g and g.startswith('tcombo-router')]), r
+
+    reset()
+    got, asked, _ = ask('tcombo-s-smart', 'dùng tcombo-b 0.9')
+    t.check('chọn model theo câu hỏi', got == ['tcombo-b'] and asked == 1, got)
+    got, _, _ = ask('tcombo-s-smart', 'dùng tcombo-b 0.7')
+    t.check('không đủ chắc chắn thì theo thứ tự khai báo', got == ['tcombo-a'], got)
+    got, _, _ = ask('tcombo-s-custom', 'dùng tcombo-b 0.7')
+    t.check('tự đặt ngưỡng 50%', got == ['tcombo-b'], got)
+    seq = [ask('tcombo-s-smart', 'dùng ' + x, 'p1')[0][0] for x in ('tcombo-b 0.9', 'tcombo-c 0.6', 'tcombo-c 0.85', 'tcombo-a 0.2')]
+    t.check('giữ model trong phiên, chỉ đổi khi chắc chắn', seq == ['tcombo-b', 'tcombo-b', 'tcombo-c', 'tcombo-c'], seq)
+    seq = [ask('tcombo-s-strict', 'dùng ' + x, 'p2')[:2] for x in ('tcombo-b 0.9', 'tcombo-c 0.99')]
+    t.check('khóa phiên: lượt sau không hỏi lại', seq == [(['tcombo-b'], 1), (['tcombo-b'], 0)], seq)
+    seq = [ask('tcombo-s-per-turn', 'dùng ' + x, 'p3')[0][0] for x in ('tcombo-b 0.9', 'tcombo-c 0.99', 'x')]
+    t.check('chọn lại mỗi lượt', seq == ['tcombo-b', 'tcombo-c', 'tcombo-a'], seq)
+    got, asked, r = ask('tcombo-s-hong', 'dùng tcombo-b 0.9')
+    t.check('model định tuyến hỏng thì chạy theo thứ tự', r.status_code == 200 and got == ['tcombo-a'] and asked == 1, got)
+    reset()
+    first = ask('tcombo-s-loi', 'dùng tcombo-500 0.9', 'p4')[0]
+    after = ask('tcombo-s-loi', 'x', 'p4')[0]
+    t.check('model đã chọn mà lỗi thì sang model khác và gỡ khỏi phiên', first == ['tcombo-500', 'tcombo-a'] and after == ['tcombo-a'], (first, after))
+    b0 = t.admin_balance()
+    r = t.gw('/v1/systemone', {'model': 'tcombo-router', 'state': 'dùng x 0.5', 'questions': {'route': {'type': 'choice', 'criteria': {'x': None}}}}, key=KEY)
+    time.sleep(0.3)
+    t.check('/v1/systemone trả nguyên câu trả lời', r.status_code == 200 and r.json()['answers']['route']['choice'] == 'x', r.text)
+    cost, expect = b0 - t.admin_balance(), price('tcombo-router', 100, 10, 0)
+    t.check('/v1/systemone tính tiền (%.2f)' % expect, abs(cost - expect) < 0.05, cost)
+    r = t.gw('/v1/systemone', {'model': 'tcombo-router', 'state': 'x'}, key=KEY)
+    t.check('/v1/systemone thiếu questions trả 400', r.status_code == 400 and 'questions' in r.text, r.text)
 
 
 if __name__ == '__main__':

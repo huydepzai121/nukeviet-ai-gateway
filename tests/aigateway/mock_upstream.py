@@ -3,7 +3,7 @@
 Upstream giả để thử AI Gateway, không gọi nhà cung cấp thật.
 
 Hỗ trợ:
-  OpenAI:    GET /v1/models, POST /v1/chat/completions, POST /v1/responses
+  OpenAI:    GET /v1/models, POST /v1/chat/completions, POST /v1/responses, POST /v1/systemone
   Anthropic: POST /v1/messages, POST /v1/messages/count_tokens
   Bedrock:   POST /model/{id}/invoke, POST /model/{id}/invoke-with-response-stream (AWS event stream)
 
@@ -22,6 +22,7 @@ import argparse
 import base64
 import binascii
 import json
+import re
 import struct
 import sys
 import time
@@ -126,6 +127,13 @@ class H(BaseHTTPRequestHandler):
             return self.openai_chat(body, mode)
         if path.endswith('/responses'):
             return self.openai_responses(body, mode)
+        if path.endswith('/systemone'):
+            # Câu hỏi có "dùng <model> <độ tin cậy>" thì chọn đúng model đó
+            m = re.search(r'dùng (\S+) ([\d.]+)', str(body.get('state')))
+            names = list((((body.get('questions') or {}).get('route') or {}).get('criteria') or {}).keys())
+            route = {'type': 'choice', 'choice': m.group(1) if m else 'khong-ro', 'confidence': float(m.group(2)) if m else 0.1,
+                     'probabilities': {n: i / 100 for i, n in enumerate(names)}}
+            return self.send_json(200, {'answers': {'route': route}, 'usage': {'input_tokens': 100, 'output_tokens': 10}})
         if path.endswith('/messages/count_tokens'):
             return self.send_json(200, {'input_tokens': 42})
         if path.endswith('/messages'):

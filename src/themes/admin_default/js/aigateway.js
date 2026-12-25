@@ -108,6 +108,17 @@
         this.value = '';
     });
 
+    // Chỉ hiện ô nhập liên quan tới lựa chọn, dạng data-aigw-when="#ô-chọn=giá-trị"
+    const syncWhen = function () {
+        $('[data-aigw-when]').each(function () {
+            const [sel, value] = $(this).data('aigw-when').split('=');
+            $(this).toggleClass('d-none', $(sel).val() !== value);
+        });
+    };
+    $(document).on('change', 'select', syncWhen);
+    $(document).on('show.bs.modal', syncWhen);
+    syncWhen();
+
     // Lọc nhanh bảng
     $(document).on('input', '[data-aigw-filter]', function () {
         const q = this.value.toLowerCase().trim();

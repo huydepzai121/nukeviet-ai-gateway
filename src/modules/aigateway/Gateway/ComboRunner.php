@@ -41,6 +41,9 @@ class ComboRunner
     private $single;
     /** @var callable function(array $req, string $raw, string[] $models): array */
     private $panel;
+    /** @var callable|null function(array $req, string[] $models, string $routerModel): ?array */
+    private $choose = null;
+    private ?string $session = null;
 
     public function __construct($db, string $table, array $combos, int $stickyLimit, callable $single, callable $panel)
     {
@@ -50,6 +53,19 @@ class ComboRunner
         $this->stickyLimit = max(1, $stickyLimit);
         $this->single = $single;
         $this->panel = $panel;
+    }
+
+    /**
+     * Bật Smart Router
+     *
+     * @param string|null $session Mã phiên hội thoại đã gắn với khóa API, null thì không giữ model giữa các lượt
+     */
+    public function withSmart(?string $session, callable $choose): self
+    {
+        $this->session = $session;
+        $this->choose = $choose;
+
+        return $this;
     }
 
     /**
@@ -82,6 +98,16 @@ class ComboRunner
             $start = intdiv(Combos::nextTurn($this->db, $this->table, (int) $combo['id']), $this->stickyLimit) % count($members);
             $order = array_merge(array_slice($members, $start), array_slice($members, 0, $start));
         }
+        // Model đang gắn với phiên mà lỗi thì gỡ ra để lượt sau chọn lại
+        $forget = null;
+        if ($combo['strategy'] === 'smart') {
+            [$order, $pinned, $hash] = $this->smartOrder($combo, $members, $req);
+            if ($pinned !== '') {
+                $forget = function (string $model) use ($pinned, $hash) {
+                    $model === $pinned && Combos::clearSession($this->db, $this->table, $hash);
+                };
+            }
+        }
 
         // Đưa model đọc được ảnh, PDF, âm thanh... lên trước nếu request có loại dữ liệu đó
         $capable = [];
@@ -96,6 +122,8 @@ class ComboRunner
         $attempts = [];
         foreach (array_merge($capable, $unsupported) as $i => $model) {
             $attempts[] = [
+                'model' => $model,
+                'forget' => $forget,
                 'run' => fn (array $q, string $r, ?callable $defer) => $this->runMember($model, $q, $r, $path, $defer),
                 'last_resort' => $i >= count($capable)
             ];
@@ -124,6 +152,7 @@ class ComboRunner
             if ($res['ok']) {
                 // Trả 200 nhưng không có nội dung: thử model tiếp theo, trừ khi bị bộ lọc nội dung chặn
                 if (!$isLast and (!empty($res['zero']) or (!empty($res['empty']) and ($res['finish'] ?? '') !== 'content_filter'))) {
+                    isset($attempts[$i]['forget']) && $attempts[$i]['forget']($attempts[$i]['model']);
                     $lastError = 'Empty generation';
                     $lastStatus = $lastStatus ?: 502;
                     continue;
@@ -131,6 +160,7 @@ class ComboRunner
 
                 return $res;
             }
+            isset($attempts[$i]['forget']) && $attempts[$i]['forget']($attempts[$i]['model']);
             $rule = ErrorRules::check((int) $res['status'], (string) $res['message']);
             $lastError = (string) $res['message'];
             $lastStatus = $lastStatus ?: ((int) $res['status'] ?: 502);
@@ -152,6 +182,40 @@ class ComboRunner
         }
 
         return self::fail($lastStatus ?: 503, $lastError ?: 'All combo models unavailable', $retryAt);
+    }
+
+    /**
+     * Thứ tự model theo Smart Router. Không hỏi được model định tuyến thì giữ thứ tự khai báo
+     *
+     * @return array [thứ tự model, model đang gắn với phiên (rỗng nếu không có), mã băm của phiên]
+     */
+    private function smartOrder(array $combo, array $members, array $req): array
+    {
+        $policy = (string) $combo['smart_policy'];
+        $threshold = ($policy === 'custom' and (int) $combo['smart_threshold'] > 0) ? (int) $combo['smart_threshold'] / 100 : 0.8;
+        $hash = ($policy !== 'per-turn' and $this->session !== null) ? sha1($combo['name'] . '|' . $this->session) : '';
+        $pinned = $hash !== '' ? Combos::sessionModel($this->db, $this->table, $hash) : '';
+        if (!in_array($pinned, $members, true)) {
+            $pinned = '';
+        }
+        $keep = $pinned === '' ? $members : array_merge([$pinned], array_values(array_diff($members, [$pinned])));
+        $answer = (($pinned !== '' and $policy === 'strict') or $this->choose === null) ? null : ($this->choose)($req, $members, (string) $combo['router_model']);
+        $choice = $answer['choice'] ?? '';
+        $sure = ($answer !== null and in_array($choice, $members, true));
+        if ($sure and $pinned !== '') {
+            $sure = ($choice !== $pinned and $answer['confidence'] !== null and $answer['confidence'] >= $threshold);
+        } elseif ($sure) {
+            $sure = ($answer['confidence'] === null or $answer['confidence'] >= $threshold);
+        }
+        if ($sure) {
+            $keep = SystemOne::order($members, $answer);
+            $pinned = $hash !== '' ? $choice : '';
+        }
+        if ($pinned !== '') {
+            Combos::setSessionModel($this->db, $this->table, $hash, $pinned);
+        }
+
+        return [$keep, $pinned, $hash];
     }
 
     private function runMember(string $model, array $req, string $raw, array $path, ?callable $defer): array

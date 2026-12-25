@@ -9,11 +9,12 @@ Module cổng API AI cho NukeViet 5 (nhánh `nukeviet5.0`). Thành viên site t�
 **Cổng API** (base URL `https://domain/v1`, dùng chung cho chuẩn OpenAI và Anthropic)
 - `POST /v1/messages`, `POST /v1/messages/count_tokens` theo chuẩn Anthropic.
 - `POST /v1/chat/completions`, `POST /v1/responses`, `GET /v1/models` theo chuẩn OpenAI.
+- `POST /v1/systemone` cho model ra quyết định (Jev, Clef, Drex), chuyển thẳng câu hỏi và câu trả lời.
 - Hỗ trợ stream (SSE) và chuyển đổi qua lại giữa hai chuẩn, kể cả tool calling: client Anthropic gọi được upstream OpenAI và ngược lại.
 - Nhà cung cấp: Anthropic, OpenAI, Google Gemini (qua endpoint tương thích OpenAI), AWS Bedrock (ký SigV4 hoặc API key Bedrock, đọc luồng eventstream), và mọi base URL tương thích OpenAI hoặc Anthropic.
 - Nhiều upstream, có ưu tiên và trọng số, giới hạn số luồng song song cho từng upstream.
 - Tự chuyển sang upstream khác khi gặp lỗi 429/5xx/401 hoặc lỗi ngay đầu luồng, tạm nghỉ upstream lỗi trong một khoảng thời gian.
-- Combo model: một tên model đại diện cho nhiều model, chạy kiểu dự phòng, xoay vòng hoặc Fusion (xem phần Combo model).
+- Combo model: một tên model đại diện cho nhiều model, chạy kiểu dự phòng, xoay vòng, Fusion hoặc Smart Router (xem phần Combo model).
 - Bị giới hạn tốc độ hoặc hết hạn mức thì upstream nghỉ tăng dần 2, 4, 8 giây, tối đa 5 phút.
 - Sticky session: cùng một phiên hội thoại ưu tiên quay về cùng upstream để tận dụng prompt cache.
 - Đổi tên model (ví dụ `claude-3-5-sonnet=anthropic.claude-3-5-sonnet-20241022-v2:0` cho Bedrock), hỗ trợ ký tự đại diện `*` và `gpt-4o*`.
@@ -107,6 +108,7 @@ Một số phiên bản có thay đổi bảng dữ liệu. Chạy file SQL tư�
 | Lên phiên bản | File SQL | Nội dung |
 |---|---|---|
 | 5.0.01 | `docs/aigateway/upgrade-5.0.01.sql` | Bảng combo, cột mức nghỉ của upstream, cột combo trong nhật ký, cấu hình số lượt xoay vòng |
+| 5.0.02 | `docs/aigateway/upgrade-5.0.02.sql` | Cột Smart Router của combo, bảng phiên hội thoại của combo |
 
 Trong file, đổi `nv5_aigateway` nếu site dùng tiền tố bảng hoặc tên module khác.
 
@@ -131,6 +133,18 @@ Vào **AI Gateway → Combo model** để gom nhiều model dưới một tên. 
 - **Dự phòng**: thử từ trên xuống, model lỗi thì sang model sau.
 - **Xoay vòng**: mỗi request bắt đầu từ model kế tiếp, model lỗi vẫn được dự phòng bằng các model còn lại. Số lượt giữ ở mỗi model đặt trong Cấu hình.
 - **Fusion**: hỏi mọi model cùng lúc (không stream, không công cụ), rồi model giám khảo đọc các câu trả lời và viết câu cuối cho khách. Đủ 2 câu trả lời thì chỉ chờ thêm model chậm tối đa 8 giây. Chỉ một model trả lời được thì model đó trả lời luôn, không cần giám khảo.
+- **Smart Router**: hỏi một model định tuyến (loại System One) xem câu hỏi này hợp với model nào trong combo, rồi gọi model đó trước. Model định tuyến lỗi hoặc quá 8 giây thì chạy theo thứ tự khai báo.
+
+Cách Smart Router giữ model trong một phiên hội thoại (để tận dụng prompt cache, phiên hết hạn sau 2 giờ không dùng):
+
+| Cách | Hoạt động |
+|---|---|
+| Đổi khi chắc chắn từ 80% | Mỗi lượt hỏi lại, chỉ đổi model khi model định tuyến chắc chắn từ 80% |
+| Khóa một model cho cả phiên | Chỉ hỏi ở lượt đầu, sau đó giữ nguyên |
+| Chọn lại ở mỗi lượt | Không giữ model |
+| Tự đặt ngưỡng | Như cách đầu với ngưỡng tự nhập |
+
+Model định tuyến phải có trong ô "Model phục vụ" của một nhà cung cấp chuẩn OpenAI có endpoint `/systemone`, ví dụ OpenRouter (`https://openrouter.ai/api/v1`, model `typesafe/jev-1.13`), Ollama (`https://ollama.com/v1`, model `clef`) hoặc Cloudflare Workers AI (`https://api.cloudflare.com/client/v4/accounts/<account_id>/ai/v1`, model `@cf/cloudflare/clef`). Lượt hỏi model định tuyến không tính tiền khách, quản trị viên chịu phí. 9Router mặc định dùng lane miễn phí của OpenCode bằng cách tự nhận là ứng dụng OpenCode; module không làm vậy nên bạn cần tự chọn model định tuyến.
 
 Quy tắc chung:
 
@@ -209,7 +223,7 @@ Rồi khai báo giá cho các model `mock-gpt`, `mock-claude`, `mock-slow`, `gpt
 
 Kết quả trên NukeViet 5 cài thử: **47/47 bài đạt**.
 
-`tests/aigateway/test_combos.py` kiểm tra combo với cùng tham số. Script tự tạo nhà cung cấp, giá và combo có tên chứa `tcombo`, chạy xong tự xóa. Không chạy cùng lúc với `run_tests.py` bằng một tài khoản admin vì phiên sau đăng xuất phiên trước. Kết quả: **46/46 bài đạt**.
+`tests/aigateway/test_combos.py` kiểm tra combo với cùng tham số. Script tự tạo nhà cung cấp, giá và combo có tên chứa `tcombo`, chạy xong tự xóa. Không chạy cùng lúc với `run_tests.py` bằng một tài khoản admin vì phiên sau đăng xuất phiên trước. Kết quả: **59/59 bài đạt**.
 
 ## Ảnh chụp màn hình
 

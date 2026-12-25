@@ -40,7 +40,7 @@ class UpstreamClient
             CURLOPT_HTTPHEADER => $h,
             CURLOPT_RETURNTRANSFER => false,
             CURLOPT_CONNECTTIMEOUT => 15,
-            CURLOPT_TIMEOUT => max(10, $timeout),
+            CURLOPT_TIMEOUT => max(1, $timeout),
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_ENCODING => '',
             CURLOPT_TCP_KEEPALIVE => 1,
