@@ -14,6 +14,8 @@ use NukeViet\Module\aigateway\Gateway\Bedrock\EventStreamDecoder;
 use NukeViet\Module\aigateway\Gateway\Bedrock\SigV4;
 use NukeViet\Module\aigateway\Gateway\Convert\AnthropicToOpenaiStream;
 use NukeViet\Module\aigateway\Gateway\Convert\ChatToResponsesStream;
+use NukeViet\Module\aigateway\Gateway\Convert\Gemini;
+use NukeViet\Module\aigateway\Gateway\Convert\Ollama;
 use NukeViet\Module\aigateway\Gateway\Convert\OpenaiToAnthropicStream;
 use NukeViet\Module\aigateway\Gateway\Convert\Requests;
 use NukeViet\Module\aigateway\Gateway\Convert\Responses;
@@ -73,6 +75,11 @@ class Kernel
      */
     private bool $compact = false;
 
+    /**
+     * Request đã đổi về Chat Completions của client Gemini, Ollama
+     */
+    private ?array $converted = null;
+
     public function __construct($db, string $dbPrefix, string $moduleData, $crypt, string $clientIp = '', string $userAgent = '', $request = null)
     {
         $this->db = $db;
@@ -108,12 +115,16 @@ class Kernel
         while (str_starts_with($path, 'v1/v1/') or $path === 'v1/v1') {
             $path = substr($path, 3);
         }
+        // Site chưa thêm rule rewrite cho /v1beta vẫn gọi được qua /v1/v1beta
+        if (str_starts_with($path, 'v1/v1beta/')) {
+            $path = substr($path, 3);
+        }
         if ($path === 'v1' or $path === 'v1/status') {
             $path = 'status';
         } elseif ($path === 'v1/webhook/sepay') {
             $path = 'webhook/sepay';
         }
-        $format = str_contains($path, 'messages') ? 'anthropic' : 'openai';
+        $format = str_contains($path, 'messages') && !str_starts_with($path, 'v1beta/') ? 'anthropic' : 'openai';
 
         try {
             if ($method === 'OPTIONS') {
@@ -136,10 +147,14 @@ class Kernel
             if (empty($this->config['gateway_enabled'])) {
                 throw new ApiError(503, 'overloaded_error', 'The gateway is temporarily disabled');
             }
-            if (preg_match('#^(models|messages|chat|responses|embeddings|systemone|images|audio|videos|search|web)(/|$)#', $path)) {
+            if (preg_match('#^(models|messages|chat|responses|embeddings|systemone|images|audio|videos|search|web|api)(/|$)#', $path)) {
                 $path = 'v1/' . $path;
             }
-            if ($path === 'v1/models' and $method === 'GET') {
+            if (str_starts_with($path, 'v1beta/models')) {
+                $this->gemini(trim(substr($path, 13), '/'), $method);
+            } elseif ($path === 'v1/api/tags' and $method === 'GET') {
+                $this->out->json(200, Ollama::tags($this->visibleModels($this->limiter->authenticate(Limiter::extractKey($this->headers)), '')));
+            } elseif ($path === 'v1/models' and $method === 'GET') {
                 $this->models('');
             } elseif ($this->mediaRoute($path, $method)) {
                 return;
@@ -156,6 +171,8 @@ class Kernel
             } elseif ($path === 'v1/responses/compact') {
                 $this->compact = true;
                 $this->proxy('responses');
+            } elseif ($path === 'v1/api/chat') {
+                $this->ollama();
             } elseif ($path === 'v1/embeddings') {
                 $this->embeddings();
             } elseif ($path === 'v1/systemone') {
@@ -183,6 +200,9 @@ class Kernel
      */
     private function body(): array
     {
+        if ($this->converted !== null) {
+            return [$this->converted, Json::encode($this->converted)];
+        }
         $raw = (string) file_get_contents('php://input');
         $req = json_decode($raw, true);
         if (!is_array($req)) {
@@ -190,6 +210,56 @@ class Kernel
         }
 
         return [$req, $raw];
+    }
+
+    /**
+     * Cổng chuẩn Gemini: GET /v1beta/models và POST /v1beta/models/{model}:generateContent|streamGenerateContent
+     *
+     * @throws ApiError
+     */
+    private function gemini(string $target, string $method): void
+    {
+        if (Limiter::extractKey($this->headers) === '') {
+            // Client Gemini có thể gửi khóa trong ?key=
+            $this->headers['x-goog-api-key'] = $this->query('key');
+        }
+        if ($method === 'GET' and $target === '') {
+            $this->out->json(200, Gemini::models($this->visibleModels($this->limiter->authenticate(Limiter::extractKey($this->headers)), '')));
+
+            return;
+        }
+        if ($method !== 'POST') {
+            throw new ApiError(405, 'invalid_request_error', 'Method not allowed');
+        }
+        [$model, $stream] = Gemini::target($target);
+        [$req, $raw] = $this->body();
+        $prices = Pricing::all($this->db, $this->table);
+        if (str_starts_with($model, 'gemini/') and !isset($prices[$model]) and !isset(Combos::all($this->db, $this->table)[$model])) {
+            // 9Router nhận cả tên có tiền tố nhà cung cấp
+            $model = substr($model, 7);
+        }
+        if (Gemini::wantsAudio($req) or ($prices[$model]['kind'] ?? '') === 'tts') {
+            $this->geminiSpeech($model, $req, $raw, $stream);
+
+            return;
+        }
+        $this->converted = Gemini::toChat($req, $model, $stream);
+        $this->out->dialect = new Gemini($model);
+        $this->proxy('openai');
+    }
+
+    /**
+     * Cổng chuẩn Ollama: POST /v1/api/chat
+     *
+     * @throws ApiError
+     */
+    private function ollama(): void
+    {
+        $this->out->dialect = new Ollama('');
+        [$req] = $this->body();
+        $this->out->dialect = new Ollama(is_string($req['model'] ?? null) ? $req['model'] : '');
+        $this->converted = Ollama::toChat($req);
+        $this->proxy('openai');
     }
 
     /**
@@ -332,6 +402,7 @@ class Kernel
                 $this->out->json(200, $result['body']);
             } else {
                 $this->out->release();
+                $this->out->finish();
             }
         } else {
             $status = (int) $result['status'];

@@ -67,7 +67,7 @@ Yêu cầu: NukeViet 5 (nhánh `nukeviet5.0`), PHP 8.1 trở lên với cURL và
 2. Vào **Quản trị → Mở rộng → Quản lý module**, tìm "aigateway" trong danh sách module chưa cài và bấm Cài đặt.
 3. Kích hoạt theme `aigateway` (**Quản trị → Giao diện → Quản lý giao diện**). Theme đã khai báo sẵn bố cục: layout `bare` cho các trang của AI Gateway (module tự vẽ thanh bên và thanh trên), layout `auth` cho đăng nhập, đăng ký, quên mật khẩu của module Thành viên. Nếu site đã cài theme trước đó, vào **Thiết lập layout** chọn lại hai layout này. Đặt AI Gateway làm module trang chủ trong **Cấu hình site → Module trang chủ** để trang chủ là trang giới thiệu dịch vụ. Giao diện quản trị giữ nguyên.
    Chỉ trang chủ của module là công khai; bảng giá, tài liệu và khu tài khoản đều yêu cầu đăng nhập.
-4. Cấu hình rewrite để base URL là `https://domain/v1`. Mọi đường dẫn `/v1/...` được đưa về `aigw.php`.
+4. Cấu hình rewrite để base URL là `https://domain/v1`. Mọi đường dẫn `/v1/...` và `/v1beta/...` (client Gemini) được đưa về `aigw.php`.
 
 Apache: vào **Quản trị → AI Gateway → Cấu hình**, bấm **Ghi rule vào .htaccess**. Module chèn khối sau vào `.htaccess`, nằm ngoài khối `NUKEVIET_*` nên NukeViet không ghi đè khi lưu cấu hình rewrite:
 
@@ -76,7 +76,7 @@ Apache: vào **Quản trị → AI Gateway → Cấu hình**, bấm **Ghi rule v
 <IfModule mod_rewrite.c>
   RewriteEngine On
   RewriteBase /
-  RewriteRule ^v1(/.*)?$ aigw.php?_p=v1$1 [L,QSA]
+  RewriteRule ^(v1(?:beta)?(?:/.*)?)$ aigw.php?_p=$1 [L,QSA]
 </IfModule>
 #AIGATEWAY_END
 ```
@@ -87,6 +87,9 @@ Nginx (trang Cấu hình cũng hiện sẵn đoạn này):
 location ^~ /v1/ {
     rewrite ^/v1/(.*)$ /aigw.php?_p=v1/$1 last;
 }
+location ^~ /v1beta/ {
+    rewrite ^/v1beta/(.*)$ /aigw.php?_p=v1beta/$1 last;
+}
 location = /aigw.php {
     include fastcgi_params;
     fastcgi_param SCRIPT_FILENAME $document_root/aigw.php;
@@ -95,6 +98,8 @@ location = /aigw.php {
     fastcgi_read_timeout 600s;
 }
 ```
+
+Site đã cài từ trước cần cập nhật rule để có `/v1beta`: Apache thì bấm lại **Ghi rule vào .htaccess**, Nginx thì thêm khối `location ^~ /v1beta/`. Chưa cập nhật thì client Gemini dùng tạm địa chỉ gốc `https://domain/v1`.
 
 Trang Cấu hình tự gọi thử base URL và báo **Đang hoạt động** khi rule đã chạy. Chưa có rule thì đường dẫn dự phòng `https://domain/aigw.php/v1` vẫn dùng được.
 
@@ -226,7 +231,37 @@ client = anthropic.Anthropic(base_url="https://domain/v1", api_key="sk-aigw-..."
 print(client.messages.create(model="claude-sonnet-4-5", max_tokens=256, messages=[{"role": "user", "content": "Xin chào"}]).content[0].text)
 ```
 
-Khóa có thể gửi qua `Authorization: Bearer`, `x-api-key` hoặc `x-goog-api-key`.
+Google GenAI SDK (Python), địa chỉ gốc không có `/v1`:
+
+```python
+from google import genai
+client = genai.Client(api_key="sk-aigw-...", http_options={"base_url": "https://domain"})
+print(client.models.generate_content(model="gemini-2.5-flash", contents="Xin chào").text)
+```
+
+Client Ollama: đặt địa chỉ máy chủ là `https://domain/v1` và gửi khóa trong header `Authorization: Bearer`.
+
+Khóa có thể gửi qua `Authorization: Bearer`, `x-api-key`, `x-goog-api-key`, riêng đường dẫn `/v1beta` nhận thêm `?key=`.
+
+## Cổng chuẩn Gemini và Ollama
+
+| Endpoint | Việc |
+|---|---|
+| `GET /v1beta/models` | Danh sách model chat và embeddings theo định dạng Gemini |
+| `POST /v1beta/models/{model}:generateContent` | Trả lời một lần |
+| `POST /v1beta/models/{model}:streamGenerateContent` | Trả lời dạng luồng SSE |
+| `GET /v1/api/tags` | Danh sách model theo định dạng Ollama |
+| `POST /v1/api/chat` | Chat theo định dạng Ollama, mặc định trả luồng, `"stream": false` để nhận một lần |
+
+Request được đổi sang Chat Completions nên dùng được với mọi model chat, combo và loại upstream, tính tiền như bình thường. Model giọng nói Gemini gọi qua `/v1beta` thì request và câu trả lời được chuyển nguyên, tính tiền như `/v1/audio/speech`.
+
+Khác 9Router ở các điểm sau, vì bản gốc làm mất dữ liệu:
+
+- Ảnh, khai báo công cụ, lần gọi và kết quả công cụ của client Gemini được giữ lại. 9Router chỉ chuyển phần chữ.
+- Cổng Ollama trả đúng mã lỗi và nội dung khi không stream, chỉ gửi một dòng kết thúc và có số token. 9Router trả câu trả lời rỗng với mã 200 trong hai trường hợp đầu.
+- Danh sách model là model thật khóa được dùng, và phải có khóa mới xem được.
+
+Chưa hỗ trợ: `countTokens`, `embedContent`, `cachedContents`, `thinkingConfig`, `toolConfig` và `responseSchema` của Gemini; `/api/generate`, `format` và `think` của Ollama.
 
 ## Responses API và embeddings
 
@@ -313,6 +348,8 @@ Kết quả trên NukeViet 5 cài thử: **47/47 bài đạt**.
 
 `tests/aigateway/test_media.py` kiểm tra ảnh, giọng nói, video, tìm kiếm web và tra cứu model. Kết quả: **44/44 bài đạt**.
 
+`tests/aigateway/test_gemini_ollama.py` kiểm tra cổng chuẩn Gemini và Ollama. Kết quả: **38/38 bài đạt**.
+
 ## Ảnh chụp màn hình
 
 Trong `docs/aigateway/screenshots/` (`front-*.png` là phía người dùng với theme `aigateway`, `admin-*.png` là trang quản trị). Ảnh được chụp bằng trình duyệt nhẹ (QtWebKit) nên không hiện icon Font Awesome, hiệu ứng làm mờ nền và một số biểu đồ; trên trình duyệt thường các phần này hiển thị bình thường. Số liệu trong ảnh là dữ liệu từ lần chạy kiểm thử với upstream giả.
@@ -327,7 +364,7 @@ Trong `docs/aigateway/screenshots/` (`front-*.png` là phía người dùng vớ
 
 ## Giấy phép
 
-GNU/GPL phiên bản 2 trở lên, như NukeViet. Phần combo, chuyển đổi Responses API, embeddings, ảnh, giọng nói, video, tìm kiếm web, tiết kiệm token, danh mục nhà cung cấp, giá tham khảo, phân loại lỗi và bảng khả năng model chuyển từ [9Router](https://github.com/decolua/9router), Copyright (c) 2024-2026 decolua and contributors, theo giấy phép MIT:
+GNU/GPL phiên bản 2 trở lên, như NukeViet. Phần combo, chuyển đổi Responses API, cổng chuẩn Gemini và Ollama, embeddings, ảnh, giọng nói, video, tìm kiếm web, tiết kiệm token, danh mục nhà cung cấp, giá tham khảo, phân loại lỗi và bảng khả năng model chuyển từ [9Router](https://github.com/decolua/9router), Copyright (c) 2024-2026 decolua and contributors, theo giấy phép MIT:
 
 > Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 >

@@ -165,6 +165,33 @@ trait Endpoints
         });
     }
 
+    /**
+     * Đọc văn bản theo chuẩn Gemini: chuyển nguyên request tới Gemini và trả nguyên câu trả lời
+     */
+    private function geminiSpeech(string $model, array $req, string $raw, bool $stream): void
+    {
+        $started = microtime(true);
+        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        $text = '';
+        $contents = (array) ($req['contents'] ?? []);
+        array_walk_recursive($contents, function ($v, $k) use (&$text) {
+            $k === 'text' && is_string($v) && $text .= $v;
+        });
+        $this->media($key, 'tts', 'speech', $model, $req, $started, function (Call $c, string $voice, array $price) use ($raw, $stream, $text): array {
+            if ($c->id !== 'gemini') {
+                throw Call::invalid('This model is not served by Gemini, use /v1/audio/speech instead');
+            }
+            $url = $c->url . '/' . Images::path($c->model) . ($stream ? ':streamGenerateContent' : ':generateContent');
+            $stream && $this->query('alt') !== '' && $url .= '?alt=' . rawurlencode($this->query('alt'));
+            $res = $c->check($c->request('POST', $url, ['Content-Type' => 'application/json', 'x-goog-api-key' => $c->key], $raw));
+            $usage = $price['kind'] === 'tts' ? ['input' => mb_strlen($text)] : self::estimate($price, self::roughTokens($text), mb_strlen($text) * 2);
+            $usage['units'] = 1;
+            $type = $res['headers']['content-type'] ?? 'application/json; charset=utf-8';
+
+            return ['body' => $res['body'], 'type' => is_array($type) ? (string) end($type) : $type, 'usage' => $usage];
+        });
+    }
+
     private function transcribe(): void
     {
         $started = microtime(true);
