@@ -341,6 +341,7 @@ $lang_module['cfg_sepay_clear'] = 'Xóa khóa đã lưu';
 $lang_module['cfg_sepay_help'] = 'Khóa bí mật bạn đặt khi tạo webhook trên SePay. Địa chỉ webhook:';
 $lang_module['free_credit_note'] = 'Quà tặng thành viên mới';
 $lang_module['base_url_all'] = 'Base URL (dùng chung cho chuẩn OpenAI và Anthropic)';
+$lang_module['rewrite_beta'] = 'Client Gemini';
 $lang_module['rewrite_ok'] = 'Đang hoạt động';
 $lang_module['rewrite_fail'] = 'Chưa truy cập được';
 $lang_module['rewrite_help'] = 'Base URL cần rule rewrite đưa /v1 và /v1beta (client Gemini) về aigw.php. Thêm rule dưới đây vào cấu hình máy chủ, hoặc bấm nút để module tự ghi vào .htaccess.';

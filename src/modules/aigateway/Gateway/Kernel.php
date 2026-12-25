@@ -119,7 +119,7 @@ class Kernel
         if (str_starts_with($path, 'v1/v1beta/')) {
             $path = substr($path, 3);
         }
-        if ($path === 'v1' or $path === 'v1/status') {
+        if (in_array($path, ['v1', 'v1/status', 'v1beta', 'v1beta/status'], true)) {
             $path = 'status';
         } elseif ($path === 'v1/webhook/sepay') {
             $path = 'webhook/sepay';

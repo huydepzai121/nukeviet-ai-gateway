@@ -158,13 +158,15 @@ function nv_aigw_apache_rule_write(): bool
 
 /**
  * Gọi thử base URL từ máy chủ để xem rule rewrite đã chạy chưa
+ *
+ * @param string $suffix Rỗng là /v1, beta là /v1beta cho client Gemini
  */
-function nv_aigw_base_url_works(): bool
+function nv_aigw_base_url_works(string $suffix = ''): bool
 {
     if (!function_exists('curl_init')) {
         return false;
     }
-    $ch = curl_init(nv_aigw_gateway_url() . '/status');
+    $ch = curl_init(nv_aigw_gateway_url() . $suffix . '/status');
     curl_setopt_array($ch, [
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_TIMEOUT => 4,

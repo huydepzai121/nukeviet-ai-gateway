@@ -341,6 +341,7 @@ $lang_module['cfg_sepay_clear'] = 'Remove saved key';
 $lang_module['cfg_sepay_help'] = 'The secret you set when creating the webhook on SePay. Webhook URL:';
 $lang_module['free_credit_note'] = 'Welcome credit';
 $lang_module['base_url_all'] = 'Base URL (shared by the OpenAI and Anthropic formats)';
+$lang_module['rewrite_beta'] = 'Gemini clients';
 $lang_module['rewrite_ok'] = 'Working';
 $lang_module['rewrite_fail'] = 'Not reachable yet';
 $lang_module['rewrite_help'] = 'The base URL needs a rewrite rule that maps /v1 and /v1beta (Gemini clients) to aigw.php. Add the rule below to the server config, or press the button to let the module write it to .htaccess.';
