@@ -115,7 +115,7 @@ class Kernel
             if (empty($this->config['gateway_enabled'])) {
                 throw new ApiError(503, 'overloaded_error', 'The gateway is temporarily disabled');
             }
-            if (!str_starts_with($path, 'v1/') and in_array($path, ['models', 'messages', 'messages/count_tokens', 'chat/completions', 'responses'], true)) {
+            if (!str_starts_with($path, 'v1/') and in_array($path, ['models', 'messages', 'messages/count_tokens', 'chat/completions', 'responses', 'systemone'], true)) {
                 $path = 'v1/' . $path;
             }
             if ($path === 'v1/models' and $method === 'GET') {
@@ -130,6 +130,8 @@ class Kernel
                 $this->proxy('openai');
             } elseif ($path === 'v1/responses') {
                 $this->proxy('responses');
+            } elseif ($path === 'v1/systemone') {
+                $this->systemone();
             } else {
                 throw new ApiError(404, 'not_found_error', 'Unknown endpoint: /' . $path);
             }
@@ -283,14 +285,7 @@ class Kernel
         if (!$isCombo) {
             $this->price($model);
         }
-        $userid = (int) $key['userid'];
-        if (!$this->billing->canSpend($userid)) {
-            throw new ApiError(402, 'billing_error', 'Insufficient balance. Please top up your account');
-        }
-        $this->limiter->checkSpend($key);
-        $this->limiter->checkRpm($key);
-        $inflight = $this->limiter->acquire($key);
-
+        $inflight = $this->admit($key);
         $stream = !empty($req['stream']);
         $session = $this->sessionHash($req, $key, $model);
         $this->attempts = 0;
@@ -310,6 +305,8 @@ class Kernel
                 },
                 fn (array $q, string $r, array $models) => $this->runPanel($clientFormat, $q, $r, $models)
             );
+            $conversation = SystemOne::sessionId($this->headers, $req);
+            $runner->withSmart($conversation === null ? null : $key['id'] . '|' . $conversation, fn (array $q, array $models, string $m) => $this->chooseModel($q, $models, $m));
             $result = $runner->run($model, $req, $raw);
         } else {
             $result = $this->runModel($clientFormat, $req, $raw, $model, $session, $inflight, false);
@@ -334,7 +331,34 @@ class Kernel
             $statusCode = $status;
         }
 
-        // Tính tiền theo model thật sự trả lời; fusion cộng cả hội đồng và giám khảo
+        $endpoint = $clientFormat === 'anthropic' ? 'messages' : ($clientFormat === 'responses' ? 'responses' : 'chat');
+        $this->settle($key, $endpoint, $model, $isCombo, $stream, $started, $result, $statusCode);
+        $this->limiter->release($inflight);
+    }
+
+    /**
+     * Kiểm tra số dư, hạn mức, tốc độ và giữ một chỗ trong giới hạn đồng thời
+     *
+     * @return int Mã chỗ đang giữ
+     * @throws ApiError
+     */
+    private function admit(array $key): int
+    {
+        if (!$this->billing->canSpend((int) $key['userid'])) {
+            throw new ApiError(402, 'billing_error', 'Insufficient balance. Please top up your account');
+        }
+        $this->limiter->checkSpend($key);
+        $this->limiter->checkRpm($key);
+
+        return $this->limiter->acquire($key);
+    }
+
+    /**
+     * Tính tiền theo model thật sự trả lời (fusion cộng cả hội đồng và giám khảo) rồi ghi nhật ký
+     */
+    private function settle(array $key, string $endpoint, string $model, bool $isCombo, bool $stream, float $started, array $result, int $statusCode): void
+    {
+        $userid = (int) $key['userid'];
         $usageArr = (new Usage())->toArray();
         $costUsd = 0.0;
         foreach ($result['spent'] ?? [] as $spent) {
@@ -354,7 +378,7 @@ class Kernel
             'key_id' => (int) $key['id'],
             'userid' => $userid,
             'upstream_id' => (int) ($up['id'] ?? 0),
-            'endpoint' => $clientFormat === 'anthropic' ? 'messages' : ($clientFormat === 'responses' ? 'responses' : 'chat'),
+            'endpoint' => $endpoint,
             'model' => $result['model'] ?? $model,
             'combo' => $isCombo ? $model : '',
             'upstream_model' => $up['upstream_model'] ?? '',
@@ -368,6 +392,123 @@ class Kernel
             'ttft_ms' => $ttft > 0 ? max(0, $ttft - (int) round($started * 1000)) : 0,
             'error' => $result['ok'] ? ($this->out->aborted ? 'client disconnected' : '') : (string) $result['message']
         ]);
+    }
+
+    /**
+     * Upstream chuẩn OpenAI phục vụ model, dùng cho các endpoint gọi thẳng
+     */
+    private function openaiSeats(string $model): array
+    {
+        return array_values(array_filter($this->router->candidates($model, 'openai', null), fn ($up) => $up['api_format'] === 'openai' and $up['provider'] !== 'bedrock'));
+    }
+
+    /**
+     * URL gốc và header của upstream chuẩn OpenAI
+     */
+    private function openaiTarget(array $up): array
+    {
+        $headers = ['Content-Type' => 'application/json'];
+        $apiKey = $this->secret((string) $up['api_key']);
+        if ($apiKey !== '') {
+            $headers['Authorization'] = 'Bearer ' . $apiKey;
+        }
+
+        return [rtrim($up['base_url'] ?: (self::DEFAULT_BASE[$up['provider']] ?? self::DEFAULT_BASE['openai']), '/'), $headers + $this->extraHeaders($up)];
+    }
+
+    private function sendSystemOne(array $up, string $raw, int $timeout): array
+    {
+        [$base, $headers] = $this->openaiTarget($up);
+        [$url, $name] = SystemOne::target($base, (string) $up['upstream_model']);
+        $res = UpstreamClient::send($url, $headers, Json::patchRaw($raw, ['model' => $name]), $timeout);
+        if ($res['errno'] !== 0 or $res['status'] < 200 or $res['status'] >= 300) {
+            return $this->failure($res);
+        }
+        $json = json_decode($res['body']);
+        if (!is_object($json)) {
+            return ComboRunner::fail(502, 'Upstream returned an invalid response');
+        }
+        // Cloudflare bọc câu trả lời trong {"result": ...}
+        if (isset($json->result->answers) and !isset($json->answers)) {
+            $json = $json->result;
+        }
+
+        return ['ok' => true, 'status' => 200, 'body' => Json::encode($json), 'json' => json_decode((string) json_encode($json), true)];
+    }
+
+    /**
+     * Hỏi model định tuyến xem nên dùng model nào trong combo. Mọi lỗi đều trả null để combo chạy theo thứ tự khai báo
+     */
+    private function chooseModel(array $req, array $models, string $routerModel): ?array
+    {
+        $question = $routerModel === '' ? null : SystemOne::question($req, $models);
+        if ($question === null) {
+            return null;
+        }
+        foreach ($this->openaiSeats($routerModel) as $up) {
+            if ($up['_cooling']) {
+                continue;
+            }
+            $res = $this->sendSystemOne($up, Json::encode($question), SystemOne::TIMEOUT);
+
+            return $res['ok'] ? SystemOne::parseAnswer($res['json']) : null;
+        }
+
+        return null;
+    }
+
+    /**
+     * POST /v1/systemone: chuyển thẳng câu hỏi tới model ra quyết định
+     *
+     * @throws ApiError
+     */
+    private function systemone(): void
+    {
+        $started = microtime(true);
+        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        [$req, $raw] = $this->body();
+        $model = trim((string) ($req['model'] ?? ''));
+        if ($model === '') {
+            throw new ApiError(400, 'invalid_request_error', 'Missing "model"');
+        }
+        $error = SystemOne::payloadError($req);
+        if ($error !== '') {
+            throw new ApiError(400, 'invalid_request_error', $error);
+        }
+        if (!Keys::modelAllowed((string) $key['allowed_models'], $model)) {
+            throw new ApiError(403, 'permission_error', 'This API key is not allowed to use model ' . $model);
+        }
+        $price = $this->price($model);
+        $seats = $this->openaiSeats($model);
+        if (empty($seats)) {
+            throw new ApiError(404, 'not_found_error', 'No upstream is configured for model ' . $model);
+        }
+        $inflight = $this->admit($key);
+        $result = ComboRunner::fail(503, 'All upstreams are unavailable');
+        foreach (array_slice($seats, 0, max(1, (int) $this->config['max_attempts'])) as $up) {
+            $this->attempts++;
+            $this->lastUpstream = $up;
+            $this->limiter->setUpstream($inflight, (int) $up['id']);
+            $result = $this->sendSystemOne($up, $raw, 60);
+            if ($result['ok']) {
+                $this->router->markSuccess((int) $up['id']);
+                $usage = new Usage();
+                $usage->addAnthropic((array) ($result['json']['usage'] ?? []));
+                $result += ['model' => $model, 'upstream' => $up, 'spent' => [['price' => $price, 'usage' => $usage->toArray()]]];
+                break;
+            }
+            if (!Router::retryable($result['status'], $result['errno'], $result['message'])) {
+                break;
+            }
+            $this->router->markFailure((int) $up['id'], $result['status'], $result['message']);
+        }
+        $status = $result['ok'] ? 200 : ((int) $result['status'] ?: 502);
+        if ($result['ok']) {
+            $this->out->json(200, $result['body']);
+        } else {
+            $this->out->error('openai', $status, $result['type'] ?? self::errorType($status), (string) $result['message']);
+        }
+        $this->settle($key, 'systemone', $model, false, false, $started, $result, $status);
         $this->limiter->release($inflight);
     }
 
@@ -992,6 +1133,7 @@ class Kernel
             $now = time();
             $this->db->exec('DELETE FROM ' . $this->table . '_rate WHERE minute<' . (intdiv($now, 60) - 10));
             $this->db->exec('DELETE FROM ' . $this->table . '_sticky WHERE expire_time<' . $now);
+            $this->db->exec('DELETE FROM ' . $this->table . '_combo_sessions WHERE last_used<' . ($now - Combos::SESSION_TTL));
             $days = (int) $this->config['log_retention_days'];
             if ($days > 0) {
                 $this->db->exec('DELETE FROM ' . $this->table . '_logs WHERE add_time<' . ($now - $days * 86400) . ' LIMIT 5000');

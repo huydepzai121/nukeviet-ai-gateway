@@ -14,7 +14,7 @@ if (!defined('NV_IS_FILE_MODULES')) {
 $_t = $db_config['prefix'] . '_' . $module_data;
 
 $sql_drop_module = [];
-foreach (['upstreams', 'models', 'combos', 'keys', 'logs', 'balance', 'transactions', 'topups', 'sticky', 'inflight', 'rate', 'config'] as $_name) {
+foreach (['upstreams', 'models', 'combos', 'combo_sessions', 'keys', 'logs', 'balance', 'transactions', 'topups', 'sticky', 'inflight', 'rate', 'config'] as $_name) {
     $sql_drop_module[] = 'DROP TABLE IF EXISTS ' . $_t . '_' . $_name;
 }
 
@@ -76,9 +76,12 @@ $sql_create_module[] = 'CREATE TABLE ' . $_t . "_combos (
  id smallint(5) unsigned NOT NULL AUTO_INCREMENT,
  name varchar(150) NOT NULL DEFAULT '' COMMENT 'Tên model khách gọi',
  title varchar(190) NOT NULL DEFAULT '',
- strategy varchar(20) NOT NULL DEFAULT 'fallback' COMMENT 'fallback|round-robin|fusion',
+ strategy varchar(20) NOT NULL DEFAULT 'fallback' COMMENT 'fallback|round-robin|fusion|smart',
  models text NOT NULL COMMENT 'Mỗi dòng một model hoặc tên combo khác',
  judge_model varchar(150) NOT NULL DEFAULT '' COMMENT 'Giám khảo của fusion, trống là model đầu tiên',
+ router_model varchar(150) NOT NULL DEFAULT '' COMMENT 'Model System One chọn model cho smart',
+ smart_policy varchar(20) NOT NULL DEFAULT 'smart' COMMENT 'smart|strict|per-turn|custom',
+ smart_threshold tinyint(3) unsigned NOT NULL DEFAULT '80' COMMENT 'Ngưỡng tin cậy (%) của custom',
  rr_seq int(11) unsigned NOT NULL DEFAULT '0' COMMENT 'Bộ đếm xoay vòng',
  is_public tinyint(1) unsigned NOT NULL DEFAULT '1' COMMENT 'Hiện trong /v1/models',
  status tinyint(1) unsigned NOT NULL DEFAULT '1',
@@ -86,6 +89,15 @@ $sql_create_module[] = 'CREATE TABLE ' . $_t . "_combos (
  add_time int(11) unsigned NOT NULL DEFAULT '0',
  PRIMARY KEY (id),
  UNIQUE KEY name (name)
+) ENGINE=InnoDB";
+
+// Smart Router: model mà mỗi phiên hội thoại đang dùng
+$sql_create_module[] = 'CREATE TABLE ' . $_t . "_combo_sessions (
+ session_hash char(40) NOT NULL,
+ model varchar(150) NOT NULL DEFAULT '',
+ last_used int(11) unsigned NOT NULL DEFAULT '0',
+ PRIMARY KEY (session_hash),
+ KEY last_used (last_used)
 ) ENGINE=InnoDB";
 
 // Key của người dùng

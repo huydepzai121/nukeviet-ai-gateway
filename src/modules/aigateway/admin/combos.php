@@ -10,6 +10,7 @@ if (!defined('NV_IS_FILE_ADMIN')) {
     exit('Stop!!!');
 }
 
+use NukeViet\Module\aigateway\Gateway\Router;
 use NukeViet\Module\aigateway\Shared\Combos;
 use NukeViet\Module\aigateway\Shared\Pricing;
 
@@ -28,10 +29,16 @@ if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST' || $nv
             'strategy' => in_array($strategy, Combos::STRATEGIES, true) ? $strategy : 'fallback',
             'models' => implode("\n", $models),
             'judge_model' => nv_substr($nv_Request->get_title('judge_model', 'post', ''), 0, 150),
+            'router_model' => nv_substr($nv_Request->get_title('router_model', 'post', ''), 0, 150),
+            'smart_policy' => $nv_Request->get_title('smart_policy', 'post', 'smart'),
+            'smart_threshold' => max(1, min(100, $nv_Request->get_absint('smart_threshold', 'post', 80))),
             'is_public' => $nv_Request->get_bool('is_public', 'post', false) ? 1 : 0,
             'status' => $nv_Request->get_bool('status', 'post', false) ? 1 : 0,
             'weight' => $nv_Request->get_absint('weight', 'post', 0)
         ];
+        if (!in_array($data['smart_policy'], Combos::POLICIES, true)) {
+            $data['smart_policy'] = 'smart';
+        }
         if (!preg_match(Combos::NAME_REGEX, $data['name'])) {
             nv_jsonOutput(['status' => 'error', 'input' => 'name', 'mess' => $nv_Lang->getModule('combo_name_invalid')]);
         }
@@ -49,6 +56,12 @@ if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST' || $nv
         }
         if (empty($models)) {
             nv_jsonOutput(['status' => 'error', 'input' => 'models', 'mess' => $nv_Lang->getModule('combo_models_empty')]);
+        }
+        if ($data['strategy'] === 'smart') {
+            $served = array_filter($db->query('SELECT models FROM ' . $aigw_table . "_upstreams WHERE status=1 AND api_format='openai'")->fetchAll(PDO::FETCH_COLUMN), fn ($m) => Router::mapModel((string) $m, $data['router_model']) !== null);
+            if ($data['router_model'] === '' or empty($served)) {
+                nv_jsonOutput(['status' => 'error', 'input' => 'router_model', 'mess' => $nv_Lang->getModule('combo_router_invalid')]);
+            }
         }
         // Model phải có giá hoặc là combo khác, nếu không khách gọi sẽ luôn bị từ chối
         if (empty($aigw_config['allow_unknown_models'])) {
@@ -100,6 +113,7 @@ unset($r);
 $tpl = nv_aigw_admin_tpl('combos.tpl');
 $tpl->assign('ROWS', $rows);
 $tpl->assign('STRATEGIES', Combos::STRATEGIES);
+$tpl->assign('POLICIES', Combos::POLICIES);
 $tpl->assign('MODELS', array_merge(array_column($rows, 'name'), array_map('strval', array_keys(Pricing::all($db, $aigw_table)))));
 $contents = $tpl->fetch('combos.tpl');
 

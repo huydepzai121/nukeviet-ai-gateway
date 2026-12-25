@@ -4,7 +4,7 @@
             <h2 class="h5 mb-0">{$LANG->getModule('menu_combos')}</h2>
             <div class="small text-muted">{$LANG->getModule('combos_intro')}</div>
         </div>
-        <button type="button" class="btn btn-primary text-nowrap ms-auto" data-aigw-modal="#aigw-combo-modal" data-json='{literal}{"id":0,"status":1,"is_public":1,"strategy":"fallback"}{/literal}'><i class="fa-solid fa-plus"></i> {$LANG->getModule('combo_add')}</button>
+        <button type="button" class="btn btn-primary text-nowrap ms-auto" data-aigw-modal="#aigw-combo-modal" data-json='{literal}{"id":0,"status":1,"is_public":1,"strategy":"fallback","smart_policy":"smart","smart_threshold":80}{/literal}'><i class="fa-solid fa-plus"></i> {$LANG->getModule('combo_add')}</button>
     </div>
     <div class="card">
         <div class="card-body p-0">
@@ -30,6 +30,7 @@
                             <td class="small">
                                 {$LANG->getModule("combo_strategy_`$row.strategy`")}
                                 {if $row.strategy eq 'fusion' and $row.judge_model}<div class="text-muted">{$LANG->getModule('combo_judge')}: {$row.judge_model|escape:'html'}</div>{/if}
+                                {if $row.strategy eq 'smart'}<div class="text-muted">{$LANG->getModule('combo_router')}: {$row.router_model|escape:'html'}</div><div class="text-muted">{$LANG->getModule("combo_policy_`$row.smart_policy`")}{if $row.smart_policy eq 'custom'} {$row.smart_threshold}%{/if}</div>{/if}
                             </td>
                             <td>
                                 {foreach from=$row.list item=m}
@@ -100,7 +101,26 @@
                             {/foreach}
                         </select>
                     </div>
-                    <div class="col-md-6">
+                    <div class="col-md-6" data-aigw-when="#aigw-c-strategy=smart">
+                        <label class="form-label" for="aigw-c-router">{$LANG->getModule('combo_router')} <span class="text-danger">*</span></label>
+                        <input type="text" class="form-control font-monospace" name="router_model" id="aigw-c-router" placeholder="typesafe/jev-1.13">
+                        <div class="invalid-feedback"></div>
+                        <div class="form-text">{$LANG->getModule('combo_router_help')}</div>
+                    </div>
+                    <div class="col-md-6" data-aigw-when="#aigw-c-strategy=smart">
+                        <label class="form-label" for="aigw-c-policy">{$LANG->getModule('combo_policy')}</label>
+                        <select class="form-select" name="smart_policy" id="aigw-c-policy">
+                            {foreach from=$POLICIES item=p}
+                            <option value="{$p}">{$LANG->getModule("combo_policy_`$p`")}</option>
+                            {/foreach}
+                        </select>
+                    </div>
+                    <div class="col-md-6" data-aigw-when="#aigw-c-strategy=smart">
+                        <label class="form-label" for="aigw-c-threshold">{$LANG->getModule('combo_threshold')}</label>
+                        <input type="number" min="1" max="100" class="form-control" name="smart_threshold" id="aigw-c-threshold">
+                        <div class="form-text">{$LANG->getModule('combo_threshold_help')}</div>
+                    </div>
+                    <div class="col-md-6" data-aigw-when="#aigw-c-strategy=fusion">
                         <label class="form-label" for="aigw-c-judge">{$LANG->getModule('combo_judge')}</label>
                         <input type="text" class="form-control font-monospace" name="judge_model" id="aigw-c-judge" list="aigw-c-judge-list">
                         <datalist id="aigw-c-judge-list">{foreach from=$MODELS item=m}<option value="{$m|escape:'html'}"></option>{/foreach}</datalist>

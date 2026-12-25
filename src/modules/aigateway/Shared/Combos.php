@@ -19,7 +19,10 @@ if (!defined('NV_MAINFILE')) {
  */
 class Combos
 {
-    public const STRATEGIES = ['fallback', 'round-robin', 'fusion'];
+    public const STRATEGIES = ['fallback', 'round-robin', 'fusion', 'smart'];
+    // Smart Router: smart đổi model khi đủ chắc chắn, strict khóa theo phiên, per-turn xét lại mỗi lượt, custom tự đặt ngưỡng
+    public const POLICIES = ['smart', 'strict', 'per-turn', 'custom'];
+    public const SESSION_TTL = 7200;
     public const NAME_REGEX = '/^[a-zA-Z0-9_.\-]+$/';
 
     /**
@@ -55,5 +58,35 @@ class Combos
         $db->exec('UPDATE ' . $table . '_combos SET rr_seq=LAST_INSERT_ID(rr_seq+1) WHERE id=' . $id);
 
         return max(0, (int) $db->query('SELECT LAST_INSERT_ID()')->fetchColumn() - 1);
+    }
+
+    /**
+     * Model mà phiên hội thoại đang dùng trong combo, rỗng nếu chưa có hoặc đã quá 2 giờ
+     */
+    public static function sessionModel($db, string $table, string $hash): string
+    {
+        $sth = $db->prepare('SELECT model FROM ' . $table . '_combo_sessions WHERE session_hash=:h AND last_used>=:t');
+        $sth->bindValue(':h', $hash, \PDO::PARAM_STR);
+        $sth->bindValue(':t', time() - self::SESSION_TTL, \PDO::PARAM_INT);
+        $sth->execute();
+
+        return (string) $sth->fetchColumn();
+    }
+
+    public static function setSessionModel($db, string $table, string $hash, string $model): void
+    {
+        $sth = $db->prepare('INSERT INTO ' . $table . '_combo_sessions (session_hash, model, last_used) VALUES (:h, :m, :t)
+            ON DUPLICATE KEY UPDATE model=VALUES(model), last_used=VALUES(last_used)');
+        $sth->bindValue(':h', $hash, \PDO::PARAM_STR);
+        $sth->bindValue(':m', $model, \PDO::PARAM_STR);
+        $sth->bindValue(':t', time(), \PDO::PARAM_INT);
+        $sth->execute();
+    }
+
+    public static function clearSession($db, string $table, string $hash): void
+    {
+        $sth = $db->prepare('DELETE FROM ' . $table . '_combo_sessions WHERE session_hash=:h');
+        $sth->bindValue(':h', $hash, \PDO::PARAM_STR);
+        $sth->execute();
     }
 }
