@@ -13,9 +13,13 @@ namespace NukeViet\Module\aigateway\Gateway;
 use NukeViet\Module\aigateway\Gateway\Bedrock\EventStreamDecoder;
 use NukeViet\Module\aigateway\Gateway\Bedrock\SigV4;
 use NukeViet\Module\aigateway\Gateway\Convert\AnthropicToOpenaiStream;
+use NukeViet\Module\aigateway\Gateway\Convert\ChatToResponsesStream;
 use NukeViet\Module\aigateway\Gateway\Convert\OpenaiToAnthropicStream;
 use NukeViet\Module\aigateway\Gateway\Convert\Requests;
 use NukeViet\Module\aigateway\Gateway\Convert\Responses;
+use NukeViet\Module\aigateway\Gateway\Convert\ResponsesReplies;
+use NukeViet\Module\aigateway\Gateway\Convert\ResponsesRequests;
+use NukeViet\Module\aigateway\Gateway\Convert\ResponsesToChatStream;
 use NukeViet\Module\aigateway\Gateway\Convert\Usage;
 use NukeViet\Module\aigateway\Shared\Billing;
 use NukeViet\Module\aigateway\Shared\Combos;
@@ -58,6 +62,11 @@ class Kernel
      * Yêu cầu suy nghĩ ghi trong tên model, dạng "model(high)"
      */
     private ?array $thinking = null;
+
+    /**
+     * Client gọi /v1/responses/compact
+     */
+    private bool $compact = false;
 
     public function __construct($db, string $dbPrefix, string $moduleData, $crypt, string $clientIp = '', string $userAgent = '')
     {
@@ -121,7 +130,7 @@ class Kernel
             if (empty($this->config['gateway_enabled'])) {
                 throw new ApiError(503, 'overloaded_error', 'The gateway is temporarily disabled');
             }
-            if (!str_starts_with($path, 'v1/') and in_array($path, ['models', 'messages', 'messages/count_tokens', 'chat/completions', 'responses', 'systemone'], true)) {
+            if (!str_starts_with($path, 'v1/') and in_array($path, ['models', 'messages', 'messages/count_tokens', 'chat/completions', 'responses', 'responses/compact', 'embeddings', 'systemone'], true)) {
                 $path = 'v1/' . $path;
             }
             if ($path === 'v1/models' and $method === 'GET') {
@@ -136,6 +145,11 @@ class Kernel
                 $this->proxy('openai');
             } elseif ($path === 'v1/responses') {
                 $this->proxy('responses');
+            } elseif ($path === 'v1/responses/compact') {
+                $this->compact = true;
+                $this->proxy('responses');
+            } elseif ($path === 'v1/embeddings') {
+                $this->embeddings();
             } elseif ($path === 'v1/systemone') {
                 $this->systemone();
             } else {
@@ -492,7 +506,59 @@ class Kernel
             throw new ApiError(403, 'permission_error', 'This API key is not allowed to use model ' . $model);
         }
         $price = $this->price($model);
-        $seats = $this->openaiSeats($model);
+        $this->direct($key, 'systemone', $model, $price, $this->openaiSeats($model), $started, function (array $up) use ($raw): array {
+            $result = $this->sendSystemOne($up, $raw, 60);
+            $usage = new Usage();
+            $usage->addAnthropic((array) ($result['json']['usage'] ?? []));
+
+            return $result + ['usage' => $usage->toArray()];
+        });
+    }
+
+    /**
+     * POST /v1/embeddings
+     *
+     * @throws ApiError
+     */
+    private function embeddings(): void
+    {
+        $started = microtime(true);
+        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        [$req] = $this->body();
+        $model = trim((string) ($req['model'] ?? ''));
+        if ($model === '') {
+            throw new ApiError(400, 'invalid_request_error', 'Missing "model"');
+        }
+        if (empty($req['input'])) {
+            throw new ApiError(400, 'invalid_request_error', 'Missing required field: input');
+        }
+        if (!is_string($req['input']) and !is_array($req['input'])) {
+            throw new ApiError(400, 'invalid_request_error', 'input must be a string or array of strings');
+        }
+        if (!Keys::modelAllowed((string) $key['allowed_models'], $model)) {
+            throw new ApiError(403, 'permission_error', 'This API key is not allowed to use model ' . $model);
+        }
+        $price = $this->price($model);
+        $this->direct($key, 'embeddings', $model, $price, $this->router->candidates($model, 'embedding', null), $started, function (array $up) use ($req): array {
+            [$base, $headers] = $this->openaiTarget($up);
+            $prep = Embeddings::request($up, $base, $headers, $req);
+            $res = UpstreamClient::send($prep['url'], $prep['headers'], $prep['body'], max(30, (int) $up['timeout']));
+            if ($res['errno'] !== 0 or $res['status'] < 200 or $res['status'] >= 300) {
+                return $this->failure($res);
+            }
+
+            return Embeddings::reply($res['body'], $up, $req['input']) ?? ComboRunner::fail(502, 'Upstream returned an invalid response');
+        });
+    }
+
+    /**
+     * Endpoint gọi thẳng: thử lần lượt các upstream, trả kết quả cho client, tính tiền
+     *
+     * @param callable $call fn(array $up): outcome có body và usage (theo Usage::toArray)
+     * @throws ApiError
+     */
+    private function direct(array $key, string $endpoint, string $model, ?array $price, array $seats, float $started, callable $call): void
+    {
         if (empty($seats)) {
             throw new ApiError(404, 'not_found_error', 'No upstream is configured for model ' . $model);
         }
@@ -502,15 +568,13 @@ class Kernel
             $this->attempts++;
             $this->lastUpstream = $up;
             $this->limiter->setUpstream($inflight, (int) $up['id']);
-            $result = $this->sendSystemOne($up, $raw, 60);
+            $result = $call($up);
             if ($result['ok']) {
                 $this->router->markSuccess((int) $up['id']);
-                $usage = new Usage();
-                $usage->addAnthropic((array) ($result['json']['usage'] ?? []));
-                $result += ['model' => $model, 'upstream' => $up, 'spent' => [['price' => $price, 'usage' => $usage->toArray()]]];
+                $result += ['model' => $model, 'upstream' => $up, 'spent' => [['price' => $price, 'usage' => $result['usage']]]];
                 break;
             }
-            if (!Router::retryable($result['status'], $result['errno'], $result['message'])) {
+            if (!Router::retryable($result['status'], $result['errno'] ?? 0, $result['message'])) {
                 break;
             }
             $this->router->markFailure((int) $up['id'], $result['status'], $result['message']);
@@ -521,7 +585,7 @@ class Kernel
         } else {
             $this->out->error('openai', $status, $result['type'] ?? self::errorType($status), (string) $result['message']);
         }
-        $this->settle($key, 'systemone', $model, false, false, $started, $result, $status);
+        $this->settle($key, $endpoint, $model, false, false, $started, $result, $status);
         $this->limiter->release($inflight);
     }
 
@@ -583,6 +647,10 @@ class Kernel
             try {
                 $prep = $this->buildRequest($clientFormat, $req, $raw, $up, $stream);
             } catch (ApiError $e) {
+                if ($e->status < 500) {
+                    // Lỗi của chính request, không phải của upstream
+                    throw $e;
+                }
                 $this->router->markFailure($upId, 0, $e->getMessage());
                 $last = ComboRunner::fail(502, $e->getMessage());
                 continue;
@@ -662,7 +730,9 @@ class Kernel
                 try {
                     $prep = $this->buildRequest($clientFormat, $req, $raw, $up, false);
                 } catch (ApiError $e) {
-                    $this->router->markFailure((int) $up['id'], 0, $e->getMessage());
+                    if ($e->status >= 500) {
+                        $this->router->markFailure((int) $up['id'], 0, $e->getMessage());
+                    }
                     continue;
                 } finally {
                     $this->thinking = $outer;
@@ -802,28 +872,35 @@ class Kernel
         $entry = ProviderCatalog::get((string) $up['catalog']);
 
         // Thân request theo định dạng của upstream
-        if ($clientFormat === 'responses') {
-            $body = Json::patchRaw($raw, ['model' => $upModel]);
-            $upFormat = 'responses';
-        } elseif ($clientFormat === $upFormat) {
+        $names = null;
+        if ($clientFormat === $upFormat) {
             $set = ['model' => $upModel];
             if ($upFormat === 'openai' and $stream) {
                 $set['stream_options'] = array_merge((array) ($req['stream_options'] ?? []), ['include_usage' => true]);
             }
             $body = Json::patchRaw($raw, $set);
-        } elseif ($clientFormat === 'anthropic') {
-            $arr = Requests::anthropicToOpenai($req, $provider, !empty($entry['quirks']['preserveCacheControl']));
-            $arr['model'] = $upModel;
-            $body = Json::encode($arr);
         } else {
-            $arr = Requests::openaiToAnthropic($req, max(256, (int) $this->config['default_max_tokens']));
+            // Chat Completions là dạng trung gian
+            $arr = $req;
+            if ($clientFormat === 'anthropic') {
+                $arr = Requests::anthropicToOpenai($req, $provider, !empty($entry['quirks']['preserveCacheControl']));
+            } elseif ($clientFormat === 'responses') {
+                $arr = ResponsesRequests::toChat($req, $names);
+            }
+            if ($upFormat === 'anthropic') {
+                $arr = Requests::openaiToAnthropic($arr, max(256, (int) $this->config['default_max_tokens']));
+            } elseif ($upFormat === 'responses') {
+                $arr = ResponsesRequests::fromChat($arr);
+            } elseif ($stream) {
+                $arr['stream_options'] = ['include_usage' => true];
+            }
             $arr['model'] = $upModel;
             $body = Json::encode($arr);
         }
         $off = $this->headers['x-aigw-token-saver'] ?? ($this->headers['x-9router-token-saver'] ?? '');
         $body = TokenSaver::apply($body, $upFormat, $this->config, strtolower($off) !== 'off');
         $timeout = max(30, (int) $up['timeout']);
-        if ($upFormat !== 'responses' and ($entry !== null or $this->thinking !== null)) {
+        if ($entry !== null or $this->thinking !== null) {
             $body = ProviderRules::apply($body, $upFormat, $up, (string) ($up['client_model'] ?? $upModel), Thinking::intent($req, $this->thinking), $stream);
         }
         if (!$stream and !empty($entry['force_stream']) and $upFormat === 'openai') {
@@ -832,17 +909,20 @@ class Kernel
         }
 
         if ($provider === 'bedrock') {
-            return $this->bedrockRequest($up, $body, $stream, $timeout);
+            return $this->bedrockRequest($up, $body, $stream, $timeout) + ['names' => $names];
         }
         if ($upFormat === 'anthropic') {
             [$url, $headers] = $this->anthropicTarget($up, $stream);
 
-            return ['url' => $url, 'headers' => $headers, 'body' => $body, 'format' => 'anthropic', 'transport' => 'sse', 'timeout' => $timeout];
+            return ['url' => $url, 'headers' => $headers, 'body' => $body, 'format' => 'anthropic', 'transport' => 'sse', 'timeout' => $timeout, 'names' => $names];
         }
 
         [$base, $headers] = $this->openaiTarget($up);
         $stream && $headers['Accept'] = 'text/event-stream';
         $url = $base . ($upFormat === 'responses' ? '/responses' : '/chat/completions');
+        if ($this->compact and $provider === 'openai') {
+            $url .= '/compact';
+        }
         if ($up['catalog'] === 'azure') {
             // Azure đặt tên bản triển khai trong đường dẫn, phiên bản API trong tham số
             [$host, $query] = explode('?', $base, 2) + [1 => 'api-version=2024-10-01-preview'];
@@ -855,6 +935,7 @@ class Kernel
             'url' => $url,
             'headers' => $headers,
             'lift' => !empty($entry['quirks']['reasoningAliasFields']),
+            'names' => $names,
             'body' => $body,
             'format' => $upFormat,
             'transport' => 'sse',
@@ -923,22 +1004,38 @@ class Kernel
         if ($res['errno'] !== 0 or $res['status'] < 200 or $res['status'] >= 300) {
             return $this->failure($res);
         }
-        if ($prep['format'] === 'openai' and str_starts_with(ltrim($res['body']), 'data:')) {
-            $res['body'] = Json::encode(Responses::joinOpenaiStream($res['body']));
+        if ($prep['format'] !== 'anthropic' and preg_match('/^\s*(data|event|:)/', $res['body'])) {
+            $joined = $prep['format'] === 'openai' ? Responses::joinOpenaiStream($res['body']) : ResponsesReplies::joinStream($res['body']);
+            if (isset($joined['error'])) {
+                return ComboRunner::fail(502, (string) ($joined['error']['message'] ?? 'Upstream stream error'));
+            }
+            $res['body'] = Json::encode($joined);
         }
         $json = json_decode($res['body'], true);
         if (!is_array($json)) {
             return ['ok' => false, 'status' => 502, 'errno' => 0, 'type' => 'api_error', 'message' => 'Upstream returned an invalid response'];
         }
+        if ($prep['format'] === 'responses' and ($json['status'] ?? '') === 'failed') {
+            return ComboRunner::fail(502, (string) ($json['error']['message'] ?? 'Upstream returned a failed response'));
+        }
         if ($prep['format'] === 'anthropic') {
             $usage->addAnthropic($json['usage'] ?? []);
-            $body = $clientFormat === 'anthropic' ? $res['body'] : Responses::anthropicToOpenai($json, $model);
-        } elseif ($prep['format'] === 'responses') {
-            $usage->addOpenai($json['usage'] ?? []);
-            $body = $res['body'];
         } else {
             $usage->addOpenai($json['usage'] ?? []);
-            $body = $clientFormat === 'openai' ? $res['body'] : Responses::openaiToAnthropic($json, $model);
+        }
+        if ($prep['format'] === $clientFormat) {
+            $body = $res['body'];
+        } else {
+            $body = match ($prep['format']) {
+                'anthropic' => Responses::anthropicToOpenai($json, $model),
+                'responses' => ResponsesReplies::toChat($json, $model),
+                default => $json
+            };
+            if ($clientFormat === 'anthropic') {
+                $body = Responses::openaiToAnthropic($body, $model);
+            } elseif ($clientFormat === 'responses') {
+                $body = ResponsesReplies::fromChat($body, $model, $prep['names']);
+            }
         }
 
         return [
@@ -968,27 +1065,45 @@ class Kernel
         $out = $this->out;
         $upFormat = $prep['format'];
         $wantUsage = !empty($req['stream_options']['include_usage']);
-        $a2o = ($upFormat === 'anthropic' and $clientFormat === 'openai') ? new AnthropicToOpenaiStream($model, $wantUsage, $usage) : null;
-        $o2a = ($upFormat === 'openai' and $clientFormat === 'anthropic') ? new OpenaiToAnthropicStream($model, $usage) : null;
+        // Đổi sự kiện của upstream thành chunk Chat Completions, rồi từ chunk sang định dạng của client
+        $a2o = ($upFormat === 'anthropic' and $clientFormat !== 'anthropic') ? new AnthropicToOpenaiStream($model, $wantUsage, $usage) : null;
+        $r2o = ($upFormat === 'responses' and $clientFormat !== 'responses') ? new ResponsesToChatStream($model, $wantUsage, $usage) : null;
+        $toClient = null;
+        if ($upFormat !== $clientFormat and $clientFormat !== 'openai') {
+            $toClient = $clientFormat === 'anthropic' ? new OpenaiToAnthropicStream($model, $usage) : new ChatToResponsesStream($model, $prep['names'], $usage);
+        }
         $decoder = $prep['transport'] === 'eventstream' ? new EventStreamDecoder() : new SseDecoder();
         $state = ['early' => null, 'done' => false, 'ttft' => 0];
 
         // Gửi các sự kiện đã chuyển đổi
-        $emitOpenai = function (array $chunks) use ($out, &$state) {
-            foreach ($chunks as $c) {
-                $state['ttft'] = $state['ttft'] ?: (int) (microtime(true) * 1000);
-                $out->event(null, $c);
-            }
-        };
-        $emitAnthropic = function (array $events) use ($out, &$state) {
+        $emitEvents = function (array $events) use ($out, &$state) {
             foreach ($events as [$name, $data]) {
                 $state['ttft'] = $state['ttft'] ?: (int) (microtime(true) * 1000);
                 $out->event($name, $data);
             }
         };
+        $emitChunks = function (array $chunks) use ($toClient, $emitEvents) {
+            foreach ($chunks as $c) {
+                $emitEvents($toClient === null ? [[null, $c]] : $toClient->feed($c));
+            }
+        };
+        $emitDone = function () use ($toClient, $emitEvents, $out) {
+            if ($toClient === null) {
+                $out->raw("data: [DONE]\n\n");
+            } else {
+                $emitEvents($toClient->finish());
+            }
+        };
+        $emitError = function (string $type, string $message) use ($clientFormat, $toClient, $emitEvents, $out) {
+            if ($toClient instanceof ChatToResponsesStream) {
+                $emitEvents($toClient->fail($message));
+            } else {
+                $out->error($clientFormat === 'anthropic' ? 'anthropic' : 'openai', 502, $type, $message);
+            }
+        };
 
         // Xử lý một sự kiện Anthropic từ upstream
-        $onAnthropic = function (array $data, ?string $rawJson) use ($out, $clientFormat, $a2o, $usage, $emitOpenai, &$state) {
+        $onAnthropic = function (array $data, ?string $rawJson) use ($out, $clientFormat, $a2o, $usage, $emitChunks, $emitDone, &$state) {
             $type = $data['type'] ?? '';
             if ($type === 'error' and !$out->started) {
                 $err = $data['error'] ?? [];
@@ -1009,16 +1124,16 @@ class Kernel
                 }
                 $out->event($type, $rawJson ?? $data);
             } else {
-                $emitOpenai($a2o->feed($data));
+                $emitChunks($a2o->feed($data));
                 if ($type === 'message_stop') {
-                    $out->raw("data: [DONE]\n\n");
+                    $emitDone();
                 }
             }
 
             return true;
         };
 
-        $onData = function (string $chunk) use ($decoder, $prep, $upFormat, $clientFormat, $out, $o2a, $usage, $wantUsage, $onAnthropic, $emitAnthropic, &$state) {
+        $onData = function (string $chunk) use ($decoder, $prep, $upFormat, $clientFormat, $out, $r2o, $usage, $wantUsage, $onAnthropic, $emitChunks, $emitDone, $emitError, &$state) {
             if ($prep['transport'] === 'eventstream') {
                 foreach ($decoder->feed($chunk) as $ev) {
                     if ($ev['type'] === 'exception') {
@@ -1028,7 +1143,7 @@ class Kernel
 
                             return false;
                         }
-                        $out->error($clientFormat === 'anthropic' ? 'anthropic' : 'openai', 502, $data['error']['type'], (string) $ev['data']['message']);
+                        $emitError($data['error']['type'], (string) $ev['data']['message']);
                         continue;
                     }
                     if ($onAnthropic($ev['data'], $ev['raw'] ?? null) === false) {
@@ -1049,23 +1164,33 @@ class Kernel
                     }
                 } elseif ($upFormat === 'responses') {
                     $data = json_decode($dataRaw, true);
-                    if (is_array($data)) {
+                    $type = is_array($data) ? ($data['type'] ?? (string) $event) : '';
+                    if ($type !== '') {
                         $usage->observeResponsesEvent($data);
-                        $state['ttft'] = $state['ttft'] ?: (int) (microtime(true) * 1000);
-                        if (($data['type'] ?? '') === 'response.completed') {
-                            $state['done'] = true;
+                        if ($r2o !== null and in_array($type, ['error', 'response.failed'], true) and !$out->started) {
+                            $state['early'] = ['status' => 502, 'message' => ResponsesToChatStream::errorText($data)];
+
+                            return false;
                         }
+                        $ended = in_array($type, ['response.completed', 'response.done', 'response.incomplete', 'response.failed', 'error'], true);
+                        if ($r2o !== null) {
+                            $emitChunks($r2o->feed(['type' => $type] + $data));
+                            if ($ended and !$state['done']) {
+                                $emitDone();
+                            }
+                        } else {
+                            $state['ttft'] = $state['ttft'] ?: (int) (microtime(true) * 1000);
+                        }
+                        $state['done'] = $state['done'] || $ended;
                     }
-                    $out->event($event, $dataRaw);
+                    if ($r2o === null) {
+                        $out->event($event, $dataRaw);
+                    }
                 } else {
                     // Upstream OpenAI chat
                     if (trim($dataRaw) === '[DONE]') {
                         $state['done'] = true;
-                        if ($clientFormat === 'openai') {
-                            $out->raw("data: [DONE]\n\n");
-                        } else {
-                            $emitAnthropic($o2a->finish());
-                        }
+                        $emitDone();
                         continue;
                     }
                     $data = json_decode($dataRaw, true);
@@ -1093,7 +1218,7 @@ class Kernel
                         $state['ttft'] = $state['ttft'] ?: (int) (microtime(true) * 1000);
                         $out->event(null, $dataRaw);
                     } else {
-                        $emitAnthropic($o2a->feed($data));
+                        $emitChunks([$data]);
                     }
                 }
             }
@@ -1120,12 +1245,10 @@ class Kernel
         // Kết thúc stream nếu upstream đóng kết nối mà chưa gửi sự kiện cuối
         if (!$out->aborted and !$state['done']) {
             if ($res['errno'] !== 0) {
-                $out->error($clientFormat === 'anthropic' ? 'anthropic' : 'openai', 502, 'api_error', 'Upstream stream interrupted: ' . $res['error']);
-            } elseif ($o2a !== null) {
-                $emitAnthropic($o2a->finish());
-            } elseif ($a2o !== null) {
-                $emitOpenai($a2o->finish());
-                $out->raw("data: [DONE]\n\n");
+                $emitError('api_error', 'Upstream stream interrupted: ' . $res['error']);
+            } elseif ($upFormat !== $clientFormat) {
+                $emitChunks($a2o?->finish() ?? ($r2o?->finish() ?? []));
+                $emitDone();
             }
         }
 

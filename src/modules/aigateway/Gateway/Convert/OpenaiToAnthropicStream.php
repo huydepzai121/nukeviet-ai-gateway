@@ -101,7 +101,7 @@ class OpenaiToAnthropicStream
         if ($choice === null) {
             return $out;
         }
-        $delta = $choice['delta'] ?? [];
+        $delta = (array) ($choice['delta'] ?? []);
 
         $reasoning = $delta['reasoning_content'] ?? ($delta['reasoning'] ?? null);
         if (is_string($reasoning) and $reasoning !== '') {

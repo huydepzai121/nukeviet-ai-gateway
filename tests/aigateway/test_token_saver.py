@@ -61,7 +61,7 @@ def main():
         r, b = sent('/v1/chat/completions', dict(chat, model='claude-3-haiku'))
         t.check('Bedrock vẫn ký đúng sau khi đổi nội dung', r.status_code == 200 and 'caveman' in json.dumps(b.get('system')), r.text)
         r, b = sent('/v1/responses', {'model': 'mock-gpt', 'input': 'Chào', 'instructions': 'Gốc'})
-        t.check('Responses: nối vào instructions', b.get('instructions', '').startswith('Gốc\n\nRespond'), b)
+        t.check('Responses: nối vào chỉ dẫn của khách', b['messages'][0]['content'].startswith('Gốc\n\nRespond'), b)
 
         t.check('mẫu không tên bị từ chối', save(presets=[{'name': ' '}]).get('status') == 'error')
         t.check('cặp hỏi đáp thiếu ô bị từ chối', save(presets=[{'name': 'x', 'pairs': [{'user': 'a'}]}]).get('status') == 'error')

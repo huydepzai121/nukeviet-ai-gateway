@@ -26,7 +26,7 @@ $sql_create_module[] = 'CREATE TABLE ' . $_t . "_upstreams (
  title varchar(190) NOT NULL DEFAULT '',
  provider varchar(20) NOT NULL DEFAULT 'openai' COMMENT 'anthropic|openai|gemini|bedrock',
  catalog varchar(40) NOT NULL DEFAULT '' COMMENT 'Mã trong danh mục nhà cung cấp, trống là tự khai báo',
- api_format varchar(20) NOT NULL DEFAULT 'openai' COMMENT 'anthropic|openai',
+ api_format varchar(20) NOT NULL DEFAULT 'openai' COMMENT 'anthropic|openai|responses',
  base_url varchar(255) NOT NULL DEFAULT '',
  api_key text NOT NULL COMMENT 'Mã hóa bằng sitekey',
  aws_region varchar(30) NOT NULL DEFAULT '',

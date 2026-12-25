@@ -64,7 +64,7 @@ class Router
     /**
      * Danh sách upstream theo thứ tự thử
      *
-     * @param string $format openai|anthropic|responses (định dạng client) để lọc upstream phù hợp
+     * @param string $format openai|anthropic|responses|embedding (định dạng client) để lọc upstream phù hợp
      */
     public function candidates(string $model, string $clientFormat, ?string $sessionHash): array
     {

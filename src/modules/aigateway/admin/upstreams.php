@@ -21,6 +21,7 @@ $providers = [
     'gemini' => ['format' => 'openai', 'base' => Kernel::DEFAULT_BASE['gemini']],
     'bedrock' => ['format' => 'anthropic', 'base' => ''],
     'openai_compat' => ['format' => 'openai', 'base' => ''],
+    'responses_compat' => ['format' => 'responses', 'base' => ''],
     'anthropic_compat' => ['format' => 'anthropic', 'base' => '']
 ];
 
