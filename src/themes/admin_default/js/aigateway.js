@@ -346,6 +346,62 @@
     }
     $(document).on('change', 'input[name="provider"]', syncProvider);
 
+    // Form upstream: chọn nhà cung cấp trong danh mục thì điền sẵn địa chỉ, model và ẩn phần tự khai báo
+    let catalog = null;
+    let lastFill = null;
+
+    function syncCatalog(fill) {
+        const select = $('#aigw-catalog');
+        if (!select.length) {
+            return;
+        }
+        catalog = catalog || JSON.parse($('#aigw-catalog-data').text() || '{}');
+        const item = catalog[select.val()] || null;
+        const info = $('#aigw-catalog-info');
+        $('.aigw-if-custom').toggleClass('d-none', item !== null);
+        info.toggleClass('d-none', item === null || (!item.note && !item.key_url));
+        if (item !== null) {
+            info.find('[data-note]').text(item.note);
+            info.find('[data-key-url]').attr('href', item.key_url || '#').toggleClass('d-none', !item.key_url);
+        }
+        if (!fill) {
+            return;
+        }
+        // Chỉ thay những ô còn trống hoặc do lần chọn trước điền vào
+        const put = function (el, value, old) {
+            if (el.val().trim() === '' || el.val() === old || (el.is('#aigw-models') && el.val().trim() === '*')) {
+                el.val(value);
+            }
+        };
+        put($('#aigw-title'), item ? item.name : '', lastFill ? lastFill.name : '');
+        put($('#aigw-models'), item ? item.models : '*', lastFill ? lastFill.models : '');
+        $('#aigw-base').val(item ? item.base : '');
+        if (item !== null) {
+            $('#aigw-pv-' + item.format + '_compat').prop('checked', true).trigger('change');
+        }
+        $('#aigw-add-models').prop('checked', item !== null);
+        lastFill = item;
+    }
+    $(document).on('change', '#aigw-catalog', () => syncCatalog(true));
+
+    $(document).on('click', '#aigw-fetch-models', function () {
+        const btn = $(this).prop('disabled', true);
+        post({
+            action: 'fetch_models',
+            id: btn.data('id') || 0,
+            catalog: $('#aigw-catalog').val(),
+            provider: $('input[name="provider"]:checked').val(),
+            base_url: $('#aigw-base').val().trim(),
+            api_key: $('#aigw-key').val()
+        }, function (res) {
+            btn.prop('disabled', false);
+            nvToast(res.mess || 'Error', res.status === 'success' ? 'success' : 'error');
+            if (res.status === 'success') {
+                $('#aigw-models').val(res.models.join('\n'));
+            }
+        });
+    });
+
     // Biểu đồ 30 ngày
     function chart() {
         const el = document.getElementById('aigw-admin-chart');
@@ -381,6 +437,7 @@
 
     $(function () {
         syncProvider();
+        syncCatalog(false);
         chart();
     });
 })(jQuery);

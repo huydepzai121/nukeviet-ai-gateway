@@ -10,6 +10,8 @@ declare(strict_types=1);
 
 namespace NukeViet\Module\aigateway\Gateway;
 
+use NukeViet\Module\aigateway\Shared\ProviderCatalog;
+
 if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
 }
@@ -71,14 +73,16 @@ class Router
         $ready = [];
         $cooling = [];
         foreach ($rows as $row) {
-            if ($clientFormat === 'responses' and $row['api_format'] !== 'openai') {
-                continue;
-            }
             $mapped = self::mapModel((string) $row['models'], $model);
             if ($mapped === null) {
                 continue;
             }
             $row['upstream_model'] = $mapped;
+            $row['client_model'] = $model;
+            $row = ProviderCatalog::adapt($row, $clientFormat);
+            if ($row === null) {
+                continue;
+            }
             $row['_cooling'] = false;
             if ((int) $row['max_concurrency'] > 0 and $this->inflight((int) $row['id'], (int) $row['timeout']) >= (int) $row['max_concurrency']) {
                 $row['_busy'] = true;

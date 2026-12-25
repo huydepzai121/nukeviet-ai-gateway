@@ -8,12 +8,30 @@
                     <div class="card-header fw-medium">{$LANG->getModule('upstream_basic')}</div>
                     <div class="card-body">
                         <div class="mb-3">
+                            <label class="form-label" for="aigw-catalog">{$LANG->getModule('catalog')}</label>
+                            <select class="form-select" id="aigw-catalog" name="catalog">
+                                <option value="">{$LANG->getModule('catalog_none')}</option>
+                                <optgroup label="{$LANG->getModule('catalog_free')}">
+                                    {foreach from=$CATALOG key=code item=c}{if $c.free}<option value="{$code}"{if $ROW.catalog eq $code} selected{/if}>{$c.name|escape:'html'}</option>{/if}{/foreach}
+                                </optgroup>
+                                <optgroup label="{$LANG->getModule('catalog_paid')}">
+                                    {foreach from=$CATALOG key=code item=c}{if !$c.free}<option value="{$code}"{if $ROW.catalog eq $code} selected{/if}>{$c.name|escape:'html'}</option>{/if}{/foreach}
+                                </optgroup>
+                            </select>
+                            <div class="form-text">{$LANG->getModule('catalog_help')}</div>
+                            <div class="alert alert-info small mt-2 mb-0 d-none" id="aigw-catalog-info">
+                                <div data-note></div>
+                                <a href="#" target="_blank" rel="noopener noreferrer" data-key-url>{$LANG->getModule('catalog_get_key')}</a>
+                            </div>
+                            <script type="application/json" id="aigw-catalog-data">{$CATALOG_JSON nofilter}</script>
+                        </div>
+                        <div class="mb-3">
                             <label class="form-label" for="aigw-title">{$LANG->getModule('title')} <span class="text-danger">*</span></label>
                             <input type="text" class="form-control" id="aigw-title" name="title" value="{$ROW.title|escape:'html'}" maxlength="190" placeholder="{$LANG->getModule('upstream_title_ph')}">
                             <div class="invalid-feedback"></div>
                         </div>
-                        <label class="form-label">{$LANG->getModule('provider')}</label>
-                        <div class="row g-2 mb-3 aigw-provider-pick">
+                        <label class="form-label aigw-if-custom">{$LANG->getModule('provider')}</label>
+                        <div class="row g-2 mb-3 aigw-provider-pick aigw-if-custom">
                             {foreach from=$PROVIDERS key=code item=p}
                             <div class="col-6 col-md-4">
                                 <input type="radio" class="btn-check" name="provider" id="aigw-pv-{$code}" value="{$code}" data-base="{$p.base}" data-format="{$p.format}"{if $ROW.provider eq $code} checked{/if}>
@@ -57,9 +75,17 @@
                 <div class="card">
                     <div class="card-header fw-medium">{$LANG->getModule('upstream_models')}</div>
                     <div class="card-body">
-                        <textarea class="form-control font-monospace" name="models" rows="7" spellcheck="false">{$ROW.models|escape:'html'}</textarea>
+                        <textarea class="form-control font-monospace" id="aigw-models" name="models" rows="7" spellcheck="false">{$ROW.models|escape:'html'}</textarea>
                         <div class="invalid-feedback"></div>
                         <div class="form-text">{$LANG->getModule('upstream_models_help')}</div>
+                        <div class="d-flex flex-wrap align-items-center gap-3 mt-2">
+                            <button type="button" class="btn btn-sm btn-outline-secondary" id="aigw-fetch-models" data-id="{$ROW.id}"><i class="fa-solid fa-cloud-arrow-down"></i> {$LANG->getModule('catalog_fetch')}</button>
+                            <div class="form-check mb-0">
+                                <input class="form-check-input" type="checkbox" id="aigw-add-models" name="add_models" value="1">
+                                <label class="form-check-label" for="aigw-add-models">{$LANG->getModule('catalog_add_models')}</label>
+                            </div>
+                        </div>
+                        <div class="form-text">{$LANG->getModule('catalog_add_models_help')}</div>
                         <label class="form-label mt-3" for="aigw-headers">{$LANG->getModule('extra_headers')}</label>
                         <textarea class="form-control font-monospace" id="aigw-headers" name="extra_headers" rows="3" spellcheck="false" placeholder="OpenAI-Organization: org-xxx">{$ROW.headers_text|escape:'html'}</textarea>
                     </div>

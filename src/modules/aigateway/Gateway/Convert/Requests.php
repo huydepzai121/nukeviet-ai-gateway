@@ -144,15 +144,16 @@ class Requests
      * Anthropic Messages -> OpenAI Chat Completions
      *
      * @param string $provider openai dùng max_completion_tokens, nơi khác dùng max_tokens
+     * @param bool $keepCache Giữ cache_control cho nhà cung cấp chuẩn OpenAI có nhận (Alibaba)
      */
-    public static function anthropicToOpenai(array $req, string $provider): array
+    public static function anthropicToOpenai(array $req, string $provider, bool $keepCache = false): array
     {
         $messages = [];
         $system = $req['system'] ?? '';
         if (is_array($system)) {
-            $system = self::anthropicText($system);
+            $system = ($keepCache and self::cached($system)) ? self::cachedParts($system) : self::anthropicText($system);
         }
-        if ($system !== '') {
+        if ($system !== '' and $system !== []) {
             $messages[] = ['role' => 'system', 'content' => $system];
         }
 
@@ -200,7 +201,7 @@ class Requests
                     }
                     $messages[] = ['role' => 'tool', 'tool_call_id' => (string) ($block['tool_use_id'] ?? ''), 'content' => $resultText];
                 } elseif ($type === 'text') {
-                    $parts[] = ['type' => 'text', 'text' => (string) ($block['text'] ?? '')];
+                    $parts[] = ['type' => 'text', 'text' => (string) ($block['text'] ?? '')] + ($keepCache && !empty($block['cache_control']) ? ['cache_control' => $block['cache_control']] : []);
                 } elseif ($type === 'image') {
                     $src = $block['source'] ?? [];
                     if (($src['type'] ?? '') === 'base64') {
@@ -217,7 +218,7 @@ class Requests
                 }
             }
             if (!empty($parts)) {
-                if ($hasImage) {
+                if ($hasImage or ($keepCache and self::cached($parts))) {
                     $messages[] = ['role' => 'user', 'content' => $parts];
                 } else {
                     $messages[] = ['role' => 'user', 'content' => implode("\n", array_column($parts, 'text'))];
@@ -339,6 +340,35 @@ class Requests
         }
 
         return implode("\n", $text);
+    }
+
+    /**
+     * Có block nào đánh dấu cache không
+     */
+    private static function cached(array $blocks): bool
+    {
+        foreach ($blocks as $block) {
+            if (!empty($block['cache_control'])) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Các block text kèm dấu cache
+     */
+    private static function cachedParts(array $blocks): array
+    {
+        $parts = [];
+        foreach ($blocks as $block) {
+            if (($block['text'] ?? '') !== '') {
+                $parts[] = ['type' => 'text', 'text' => (string) $block['text']] + (empty($block['cache_control']) ? [] : ['cache_control' => $block['cache_control']]);
+            }
+        }
+
+        return $parts;
     }
 
     /**

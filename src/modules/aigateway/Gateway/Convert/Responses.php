@@ -10,6 +10,8 @@ declare(strict_types=1);
 
 namespace NukeViet\Module\aigateway\Gateway\Convert;
 
+use NukeViet\Module\aigateway\Gateway\Json;
+
 if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
 }
@@ -134,5 +136,86 @@ class Responses
                 'cache_read_input_tokens' => $usage['cache_read']
             ]
         ];
+    }
+
+    /**
+     * Ghép luồng chat.completion.chunk thành một câu trả lời đầy đủ
+     */
+    public static function joinOpenaiStream(string $sse): array
+    {
+        $out = ['id' => '', 'object' => 'chat.completion', 'created' => time(), 'model' => ''];
+        $message = ['role' => 'assistant', 'content' => ''];
+        $calls = [];
+        $finish = 'stop';
+        foreach (preg_split('/\r?\n/', $sse) as $line) {
+            if (!str_starts_with($line, 'data:')) {
+                continue;
+            }
+            $data = json_decode(trim(substr($line, 5)), true);
+            if (!is_array($data)) {
+                continue;
+            }
+            foreach (['id', 'created', 'model'] as $field) {
+                !empty($data[$field]) && $out[$field] = $data[$field];
+            }
+            !empty($data['usage']) && $out['usage'] = $data['usage'];
+            $choice = $data['choices'][0] ?? [];
+            $delta = $choice['delta'] ?? [];
+            $message['content'] .= is_string($delta['content'] ?? null) ? $delta['content'] : '';
+            $reasoning = self::reasoningText($delta);
+            if ($reasoning !== '') {
+                $message['reasoning_content'] = ($message['reasoning_content'] ?? '') . $reasoning;
+            }
+            foreach ($delta['tool_calls'] ?? [] as $call) {
+                $i = (int) ($call['index'] ?? 0);
+                $calls[$i] ??= ['id' => '', 'type' => 'function', 'function' => ['name' => '', 'arguments' => '']];
+                !empty($call['id']) && $calls[$i]['id'] = $call['id'];
+                $calls[$i]['function']['name'] .= $call['function']['name'] ?? '';
+                $calls[$i]['function']['arguments'] .= $call['function']['arguments'] ?? '';
+            }
+            !empty($choice['finish_reason']) && $finish = $choice['finish_reason'];
+        }
+        if (!empty($calls)) {
+            ksort($calls);
+            $message['tool_calls'] = array_values($calls);
+            $message['content'] === '' && $message['content'] = null;
+        }
+
+        return $out + ['choices' => [['index' => 0, 'message' => $message, 'finish_reason' => $finish]]];
+    }
+
+    /**
+     * Phần suy nghĩ trong một mẩu luồng, mỗi nhà cung cấp đặt tên trường một kiểu
+     */
+    public static function reasoningText(array $delta): string
+    {
+        foreach (['reasoning_content', 'reasoning'] as $field) {
+            if (is_string($delta[$field] ?? null) and $delta[$field] !== '') {
+                return $delta[$field];
+            }
+        }
+        $text = '';
+        foreach (is_array($delta['reasoning_details'] ?? null) ? $delta['reasoning_details'] : [] as $d) {
+            $text .= is_string($d) ? $d : (string) (($d['text'] ?? '') ?: ($d['content'] ?? ''));
+        }
+
+        return $text;
+    }
+
+    /**
+     * Chép phần suy nghĩ sang reasoning_content cho client chuẩn OpenAI
+     */
+    public static function liftReasoning(array $data, string $raw): string
+    {
+        $changed = false;
+        foreach ($data['choices'] ?? [] as $i => $choice) {
+            $text = self::reasoningText((array) ($choice['delta'] ?? []));
+            if ($text !== '' and empty($choice['delta']['reasoning_content'])) {
+                $data['choices'][$i]['delta']['reasoning_content'] = $text;
+                $changed = true;
+            }
+        }
+
+        return $changed ? Json::encode($data) : $raw;
     }
 }
