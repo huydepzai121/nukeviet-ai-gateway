@@ -119,6 +119,60 @@
     $(document).on('show.bs.modal', syncWhen);
     syncWhen();
 
+    // Mẫu lời nhắc: thêm, xóa khối và gom thành JSON khi lưu
+    const presetForm = $('#aigw-saver-form');
+    const addBlock = function (tpl, box, values) {
+        const block = $($(tpl).html().trim());
+        block.find('[data-field]').each(function () {
+            $(this).val(values[$(this).data('field')] || '');
+        });
+        $(box).append(block);
+        return block;
+    };
+    const addPreset = function (p) {
+        const block = addBlock('#aigw-preset-tpl', '#aigw-presets', p);
+        (p.pairs || []).forEach(pair => addBlock('#aigw-pair-tpl', block.find('[data-pairs]'), pair));
+    };
+    const fields = function (box) {
+        const out = {};
+        $(box).find('[data-field]').each(function () {
+            const key = $(this).data('field');
+            if (!(key in out)) {
+                out[key] = $(this).val();
+            }
+        });
+        return out;
+    };
+    const syncPresets = function () {
+        const select = $('#aigw-preset-active');
+        const current = select.val() || select.data('value');
+        select.find('option:gt(0)').remove();
+        const list = $('#aigw-presets > *').map(function () {
+            const p = fields(this);
+            const name = p.name.trim();
+            if (name) {
+                select.append($('<option>').val(name).text(name).prop('selected', name === current));
+            }
+            return { name: name, system: p.system, pairs: $(this).find('[data-pairs] > *').map((i, el) => fields(el)).get() };
+        }).get();
+        presetForm.find('[name="presets"]').val(JSON.stringify(list));
+    };
+    if (presetForm.length) {
+        JSON.parse(presetForm.find('[name="presets"]').val() || '[]').forEach(addPreset);
+        syncPresets();
+        presetForm.on('click', '[data-preset-add]', function () {
+            addPreset({});
+        });
+        presetForm.on('click', '[data-pair-add]', function () {
+            addBlock('#aigw-pair-tpl', $(this).closest('[data-block]').find('[data-pairs]'), {});
+        });
+        presetForm.on('click', '[data-block-remove]', function () {
+            $(this).closest('[data-block]').remove();
+            syncPresets();
+        });
+        presetForm.on('input', '[data-field]', syncPresets);
+    }
+
     // Lọc nhanh bảng
     $(document).on('input', '[data-aigw-filter]', function () {
         const q = this.value.toLowerCase().trim();

@@ -16,6 +16,7 @@ Module cổng API AI cho NukeViet 5 (nhánh `nukeviet5.0`). Thành viên site t�
 - Tự chuyển sang upstream khác khi gặp lỗi 429/5xx/401 hoặc lỗi ngay đầu luồng, tạm nghỉ upstream lỗi trong một khoảng thời gian.
 - Combo model: một tên model đại diện cho nhiều model, chạy kiểu dự phòng, xoay vòng, Fusion hoặc Smart Router (xem phần Combo model).
 - Bị giới hạn tốc độ hoặc hết hạn mức thì upstream nghỉ tăng dần 2, 4, 8 giây, tối đa 5 phút.
+- Tiết kiệm token: rút gọn kết quả công cụ, bắt model trả lời ngắn, thêm lời nhắc riêng (xem phần Tiết kiệm token).
 - Sticky session: cùng một phiên hội thoại ưu tiên quay về cùng upstream để tận dụng prompt cache.
 - Đổi tên model (ví dụ `claude-3-5-sonnet=anthropic.claude-3-5-sonnet-20241022-v2:0` cho Bedrock), hỗ trợ ký tự đại diện `*` và `gpt-4o*`.
 
@@ -109,6 +110,7 @@ Một số phiên bản có thay đổi bảng dữ liệu. Chạy file SQL tư�
 |---|---|---|
 | 5.0.01 | `docs/aigateway/upgrade-5.0.01.sql` | Bảng combo, cột mức nghỉ của upstream, cột combo trong nhật ký, cấu hình số lượt xoay vòng |
 | 5.0.02 | `docs/aigateway/upgrade-5.0.02.sql` | Cột Smart Router của combo, bảng phiên hội thoại của combo |
+| 5.0.03 | `docs/aigateway/upgrade-5.0.03.sql` | Cấu hình tiết kiệm token và lời nhắc riêng |
 
 Trong file, đổi `nv5_aigateway` nếu site dùng tiền tố bảng hoặc tên module khác.
 
@@ -154,6 +156,18 @@ Quy tắc chung:
 - Model có mọi upstream đang nghỉ thì được bỏ qua ngay.
 - Tiền tính theo giá của model thật sự trả lời. Fusion cộng tiền của mọi model đã trả lời và giám khảo.
 - Danh sách model được phép của khóa xét theo tên combo khách gọi, không xét từng model bên trong.
+
+## Tiết kiệm token
+
+Vào **AI Gateway → Tiết kiệm token**. Mọi mục đều tắt sẵn và khi bật thì áp dụng cho mọi khách, ngay trước khi gửi cho nhà cung cấp:
+
+- **RTK**: rút gọn kết quả công cụ trong hội thoại (git status, ls, find, tree, log build, pytest, go test, dòng lặp, mã màu). Kết quả của công cụ đọc file, git diff, git log, grep và kết quả báo lỗi được giữ nguyên.
+- **Caveman**, **Ponytail**: thêm chỉ dẫn để model trả lời cô đọng hoặc viết ít mã. Khách sẽ thấy văn phong đổi, nên cân nhắc trước khi bật cho site bán API.
+- **Lời nhắc riêng**: nhiều mẫu, mỗi lúc dùng một mẫu, gồm chỉ dẫn hệ thống và các cặp hỏi đáp mẫu.
+
+Khách tắt RTK, Caveman và Ponytail cho từng request bằng header `X-Aigw-Token-Saver: off` (cũng nhận `X-9Router-Token-Saver`).
+
+Các phần của 9Router không có ở đây: Headroom và PXPIPE (cần chạy thêm phần mềm ngoài PHP), REA allow (gỡ các đoạn quy định an toàn khỏi chỉ dẫn của client).
 
 ## Kết nối từ client
 
@@ -225,6 +239,8 @@ Kết quả trên NukeViet 5 cài thử: **47/47 bài đạt**.
 
 `tests/aigateway/test_combos.py` kiểm tra combo với cùng tham số. Script tự tạo nhà cung cấp, giá và combo có tên chứa `tcombo`, chạy xong tự xóa. Không chạy cùng lúc với `run_tests.py` bằng một tài khoản admin vì phiên sau đăng xuất phiên trước. Kết quả: **59/59 bài đạt**.
 
+`tests/aigateway/test_token_saver.py` kiểm tra phần tiết kiệm token. Kết quả: **17/17 bài đạt**.
+
 ## Ảnh chụp màn hình
 
 Trong `docs/aigateway/screenshots/` (`front-*.png` là phía người dùng với theme `aigateway`, `admin-*.png` là trang quản trị). Ảnh được chụp bằng trình duyệt nhẹ (QtWebKit) nên không hiện icon Font Awesome, hiệu ứng làm mờ nền và một số biểu đồ; trên trình duyệt thường các phần này hiển thị bình thường. Số liệu trong ảnh là dữ liệu từ lần chạy kiểm thử với upstream giả.
@@ -239,7 +255,7 @@ Trong `docs/aigateway/screenshots/` (`front-*.png` là phía người dùng vớ
 
 ## Giấy phép
 
-GNU/GPL phiên bản 2 trở lên, như NukeViet. Phần combo, phân loại lỗi và bảng khả năng model chuyển từ [9Router](https://github.com/decolua/9router), Copyright (c) 2024-2026 decolua and contributors, theo giấy phép MIT:
+GNU/GPL phiên bản 2 trở lên, như NukeViet. Phần combo, tiết kiệm token, phân loại lỗi và bảng khả năng model chuyển từ [9Router](https://github.com/decolua/9router), Copyright (c) 2024-2026 decolua and contributors, theo giấy phép MIT:
 
 > Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 >

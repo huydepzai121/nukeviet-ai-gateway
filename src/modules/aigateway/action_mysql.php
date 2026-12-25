@@ -237,7 +237,7 @@ $sql_create_module[] = 'CREATE TABLE ' . $_t . "_rate (
 
 $sql_create_module[] = 'CREATE TABLE ' . $_t . "_config (
  config_name varchar(50) NOT NULL,
- config_value text NOT NULL,
+ config_value mediumtext NOT NULL,
  PRIMARY KEY (config_name)
 ) ENGINE=InnoDB";
 
@@ -261,6 +261,11 @@ $sql_create_module[] = 'INSERT INTO ' . $_t . "_config (config_name, config_valu
 ('max_attempts', '3'),
 ('cooldown_seconds', '60'),
 ('combo_sticky_limit', '1'),
+('rtk_enabled', '0'),
+('caveman_level', ''),
+('ponytail_level', ''),
+('prompt_preset', ''),
+('prompt_presets', '[]'),
 ('sticky_ttl', '3600'),
 ('log_retention_days', '90'),
 ('log_errors_body', '0'),
