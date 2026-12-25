@@ -12,6 +12,8 @@ if (!defined('NV_IS_FILE_ADMIN')) {
 
 use NukeViet\Module\aigateway\Gateway\Kernel;
 use NukeViet\Module\aigateway\Gateway\UpstreamClient;
+use NukeViet\Module\aigateway\Shared\ProviderCatalog;
+use NukeViet\Module\aigateway\Shared\ThinkingCaps;
 
 $providers = [
     'anthropic' => ['format' => 'anthropic', 'base' => Kernel::DEFAULT_BASE['anthropic']],
@@ -37,6 +39,128 @@ function nv_aigw_decrypt(string $value): string
     } catch (Throwable $e) {
         return '';
     }
+}
+
+/**
+ * Gọi endpoint danh sách model của upstream, null nếu upstream không có endpoint này
+ */
+function nv_aigw_fetch_models(array $row, string $key): ?array
+{
+    global $providers;
+
+    $entry = ProviderCatalog::get((string) $row['catalog']);
+    $base = rtrim($row['base_url'] ?: ($entry['bases'][$entry['default'] ?? ''] ?? ($providers[$row['provider']]['base'] ?? '')), '/');
+    if ($row['provider'] === 'bedrock' or $row['catalog'] === 'azure' or $base === '' or str_contains($base, '{')) {
+        return null;
+    }
+    $anthropic = $row['api_format'] === 'anthropic';
+    if (!empty($entry['models_url']) and in_array($base, $entry['bases'], true)) {
+        $url = $entry['models_url'];
+    } else {
+        $url = ($anthropic && !str_ends_with($base, '/v1') ? $base . '/v1' : $base) . '/models';
+    }
+    $headers = [];
+    if ($key !== '' and $anthropic) {
+        $headers['x-api-key'] = $key;
+    }
+    if ($key !== '' and (!$anthropic or $entry !== null)) {
+        $headers['Authorization'] = 'Bearer ' . $key;
+    }
+    $anthropic && $headers['anthropic-version'] = '2023-06-01';
+
+    return UpstreamClient::get($url, $headers);
+}
+
+/**
+ * Hãng làm ra model, suy từ tên. Khách nhìn thấy giá trị này nên không ghi nhà cung cấp trung gian.
+ */
+function nv_aigw_vendor(string $model): string
+{
+    $name = strtolower(substr((string) strrchr('/' . $model, '/'), 1));
+    foreach (['claude' => 'anthropic', 'gpt' => 'openai', 'o1' => 'openai', 'o3' => 'openai', 'o4' => 'openai', 'gemini' => 'google', 'gemma' => 'google', 'deepseek' => 'deepseek', 'qwen' => 'qwen', 'glm' => 'zai', 'kimi' => 'moonshot', 'minimax' => 'minimax', 'llama' => 'meta', 'mistral' => 'mistral', 'grok' => 'xai', 'mimo' => 'xiaomi'] as $prefix => $vendor) {
+        if (str_starts_with($name, $prefix)) {
+            return $vendor;
+        }
+    }
+
+    return '';
+}
+
+/**
+ * Thêm vào bảng giá các model chưa có, theo giá tham khảo. Model chưa rõ giá được thêm ở trạng thái tắt.
+ *
+ * @return int[] số model đã thêm, số model đang tắt vì chưa rõ giá
+ */
+function nv_aigw_add_models(string $models, string $catalog, string $provider): array
+{
+    global $db, $aigw_table;
+
+    $entry = ProviderCatalog::get($catalog);
+    $known = array_flip($db->query('SELECT model FROM ' . $aigw_table . '_models')->fetchAll(PDO::FETCH_COLUMN));
+    $sth = $db->prepare('INSERT INTO ' . $aigw_table . '_models (model, title, vendor, price_input, price_output, price_cache_write, price_cache_read, context_window, is_public, status, add_time)
+        VALUES (:model, :title, :vendor, :price_input, :price_output, :price_cache_write, :price_cache_read, :context_window, 1, :status, ' . NV_CURRENTTIME . ')');
+    $added = $off = 0;
+    foreach (preg_split('/[\r\n,]+/', $models) as $line) {
+        [$name, $target] = array_map('trim', explode('=', $line, 2)) + [1 => ''];
+        if ($name === '' or isset($known[$name]) or strlen($name) > 150 or !preg_match('/^[A-Za-z0-9._:\/@-]+$/', $name)) {
+            continue;
+        }
+        $known[$name] = true;
+        $price = ProviderCatalog::price($catalog ?: $provider, $target ?: $name) ?? ProviderCatalog::price($catalog ?: $provider, $name);
+        // Giá 0 đồng nghĩa với bán miễn phí: để quản trị viên tự quyết định
+        $status = ($price !== null and $price[0] + $price[1] > 0) ? 1 : 0;
+        $price ??= [0, 0, 0, 0];
+        $sth->bindValue(':model', $name, PDO::PARAM_STR);
+        $sth->bindValue(':title', nv_substr($entry['models'][$name][0] ?? $name, 0, 190), PDO::PARAM_STR);
+        $sth->bindValue(':vendor', nv_aigw_vendor($target ?: $name), PDO::PARAM_STR);
+        foreach (['price_input', 'price_output', 'price_cache_write', 'price_cache_read'] as $i => $field) {
+            $sth->bindValue(':' . $field, number_format((float) $price[$i], 6, '.', ''), PDO::PARAM_STR);
+        }
+        $sth->bindValue(':context_window', (int) ThinkingCaps::of($catalog, $target ?: $name)['ctx'], PDO::PARAM_INT);
+        $sth->bindValue(':status', $status, PDO::PARAM_INT);
+        $sth->execute();
+        ++$added;
+        $off += 1 - $status;
+    }
+
+    return [$added, $off];
+}
+
+// Lấy danh sách model ngay trên biểu mẫu, dùng khóa vừa nhập hoặc khóa đã lưu
+if ($nv_Request->get_title('action', 'post', '') === 'fetch_models') {
+    nv_aigw_admin_check();
+    $id = $nv_Request->get_absint('id', 'post', 0);
+    $provider = $nv_Request->get_title('provider', 'post', '');
+    $base_url = trim($nv_Request->get_title('base_url', 'post', ''));
+    $key = trim($nv_Request->get_string('api_key', 'post', ''));
+    if (!isset($providers[$provider]) or ($base_url !== '' and !preg_match('#^https?://[^\s/$.?\#].[^\s]*$#i', $base_url))) {
+        nv_jsonOutput(['status' => 'error', 'mess' => $nv_Lang->getModule('upstream_base_invalid')]);
+    }
+    if ($key === '' and $id > 0) {
+        // Khóa đã lưu chỉ gửi tới đúng địa chỉ đã lưu
+        $saved = $db->query('SELECT base_url, api_key FROM ' . $aigw_table . '_upstreams WHERE id=' . $id)->fetch();
+        if (!empty($saved) and $saved['base_url'] === $base_url) {
+            $key = nv_aigw_decrypt((string) $saved['api_key']);
+        }
+    }
+    $res = nv_aigw_fetch_models(['catalog' => $nv_Request->get_title('catalog', 'post', ''), 'provider' => $provider, 'base_url' => $base_url, 'api_format' => $providers[$provider]['format']], $key);
+    if ($res === null) {
+        nv_jsonOutput(['status' => 'error', 'mess' => $nv_Lang->getModule('upstream_test_unsupported')]);
+    }
+    $json = json_decode($res['body'], true);
+    $list = is_array($json['data'] ?? null) ? $json['data'] : (is_array($json['models'] ?? null) ? $json['models'] : (is_array($json) && array_is_list($json) ? $json : []));
+    $names = [];
+    foreach ($list as $m) {
+        $name = is_string($m) ? $m : ($m['id'] ?? ($m['name'] ?? ''));
+        if (is_string($name) and preg_match('/^[A-Za-z0-9._:\/@-]{1,150}$/', $name)) {
+            $names[] = $name;
+        }
+    }
+    if ($res['errno'] !== 0 or $res['status'] !== 200 or empty($names)) {
+        $error = $res['errno'] !== 0 ? $res['error'] : 'HTTP ' . $res['status'] . ': ' . UpstreamClient::errorMessage($res['body'], $res['status']);
+        nv_jsonOutput(['status' => 'error', 'mess' => $nv_Lang->getModule('upstream_test_fail', nv_htmlspecialchars($error))]);
+    }
+    nv_jsonOutput(['status' => 'success', 'models' => array_values(array_unique($names)), 'mess' => $nv_Lang->getModule('upstream_test_ok', $res['status'], count($names))]);
 }
 
 // Các thao tác AJAX trên danh sách
@@ -65,15 +189,9 @@ if ($nv_Request->isset_request('action', 'post')) {
     if ($action === 'test') {
         // Gọi endpoint danh sách model của upstream để kiểm tra khóa
         $key = nv_aigw_decrypt((string) $row['api_key']);
-        $base = rtrim($row['base_url'] ?: ($providers[$row['provider']]['base'] ?? ''), '/');
-        if ($row['provider'] === 'bedrock' or $base === '') {
+        $res = nv_aigw_fetch_models($row, $key);
+        if ($res === null) {
             nv_jsonOutput(['status' => 'error', 'mess' => $nv_Lang->getModule('upstream_test_unsupported')]);
-        }
-        if ($row['api_format'] === 'anthropic') {
-            $url = (str_ends_with($base, '/v1') ? $base : $base . '/v1') . '/models';
-            $res = UpstreamClient::get($url, ['x-api-key' => $key, 'anthropic-version' => '2023-06-01']);
-        } else {
-            $res = UpstreamClient::get($base . '/models', ['Authorization' => 'Bearer ' . $key]);
         }
         if ($res['errno'] !== 0) {
             nv_jsonOutput(['status' => 'error', 'mess' => $nv_Lang->getModule('upstream_test_fail', nv_htmlspecialchars($res['error']))]);
@@ -110,6 +228,7 @@ if ($is_form) {
         $data = [
             'title' => nv_substr($nv_Request->get_title('title', 'post', ''), 0, 190),
             'provider' => $nv_Request->get_title('provider', 'post', 'openai'),
+            'catalog' => $nv_Request->get_title('catalog', 'post', ''),
             'base_url' => trim($nv_Request->get_title('base_url', 'post', '')),
             'aws_region' => preg_replace('/[^a-z0-9-]/', '', strtolower($nv_Request->get_title('aws_region', 'post', ''))),
             'aws_access_key' => preg_replace('/[^A-Za-z0-9]/', '', $nv_Request->get_title('aws_access_key', 'post', '')),
@@ -129,6 +248,17 @@ if ($is_form) {
         if (!isset($providers[$data['provider']])) {
             nv_jsonOutput(['status' => 'error', 'input' => 'provider', 'mess' => $nv_Lang->getModule('upstream_provider_invalid')]);
         }
+        $entry = ProviderCatalog::get($data['catalog']);
+        if ($entry === null) {
+            $data['catalog'] = '';
+        } else {
+            // Nhà cung cấp trong danh mục luôn đi theo kiểu tương thích
+            $data['provider'] = $providers[$data['provider']]['format'] . '_compat';
+            $data['base_url'] = rtrim($data['base_url'] ?: $entry['bases'][$entry['default']], '/');
+        }
+        if (str_contains($data['base_url'], '{')) {
+            nv_jsonOutput(['status' => 'error', 'input' => 'base_url', 'mess' => $nv_Lang->getModule('upstream_base_placeholder')]);
+        }
         if ($data['base_url'] !== '' and !preg_match('#^https?://[^\s/$.?\#].[^\s]*$#i', $data['base_url'])) {
             nv_jsonOutput(['status' => 'error', 'input' => 'base_url', 'mess' => $nv_Lang->getModule('upstream_base_invalid')]);
         }
@@ -143,7 +273,7 @@ if ($is_form) {
         }
         $hasKey = ($api_key !== '' || (!empty($row) && $row['api_key'] !== ''));
         $hasAws = ($data['aws_access_key'] !== '' and ($aws_secret !== '' or (!empty($row) and $row['aws_secret_key'] !== '')));
-        if (!$hasKey and !($data['provider'] === 'bedrock' and $hasAws)) {
+        if (!$hasKey and empty($entry['no_key']) and !($data['provider'] === 'bedrock' and $hasAws)) {
             nv_jsonOutput(['status' => 'error', 'input' => 'api_key', 'mess' => $nv_Lang->getModule('upstream_key_empty')]);
         }
 
@@ -157,7 +287,7 @@ if ($is_form) {
         $data['extra_headers'] = empty($headers) ? '' : json_encode($headers, JSON_UNESCAPED_UNICODE);
         $data['api_format'] = $providers[$data['provider']]['format'];
 
-        $fields = ['title', 'provider', 'api_format', 'base_url', 'aws_region', 'aws_access_key', 'extra_headers', 'models', 'priority', 'weight', 'max_concurrency', 'timeout', 'status'];
+        $fields = ['title', 'provider', 'catalog', 'api_format', 'base_url', 'aws_region', 'aws_access_key', 'extra_headers', 'models', 'priority', 'weight', 'max_concurrency', 'timeout', 'status'];
         $set = [];
         foreach ($fields as $f) {
             $set[$f] = $data[$f];
@@ -181,11 +311,15 @@ if ($is_form) {
         }
         $sth->execute();
         nv_insert_logs(NV_LANG_DATA, $module_name, $id ? 'Edit upstream' : 'Add upstream', $data['title'], $admin_info['userid']);
-        nv_jsonOutput(['status' => 'success', 'mess' => $nv_Lang->getGlobal('save_success'), 'redirect' => nv_aigw_admin_url($op, [], false)]);
+        $mess = $nv_Lang->getGlobal('save_success');
+        if ($nv_Request->get_bool('add_models', 'post', false)) {
+            $mess .= '. ' . $nv_Lang->getModule('catalog_models_added', ...nv_aigw_add_models($data['models'], $data['catalog'], $data['provider']));
+        }
+        nv_jsonOutput(['status' => 'success', 'mess' => $mess, 'redirect' => nv_aigw_admin_url($op, [], false)]);
     }
 
     if (empty($row)) {
-        $row = ['id' => 0, 'title' => '', 'provider' => 'anthropic', 'base_url' => '', 'aws_region' => 'us-east-1', 'aws_access_key' => '', 'models' => "*", 'priority' => 10, 'weight' => 1, 'max_concurrency' => 0, 'timeout' => 600, 'status' => 1, 'api_key' => '', 'aws_secret_key' => '', 'extra_headers' => ''];
+        $row = ['id' => 0, 'title' => '', 'provider' => 'anthropic', 'catalog' => '', 'base_url' => '', 'aws_region' => 'us-east-1', 'aws_access_key' => '', 'models' => "*", 'priority' => 10, 'weight' => 1, 'max_concurrency' => 0, 'timeout' => 600, 'status' => 1, 'api_key' => '', 'aws_secret_key' => '', 'extra_headers' => ''];
     }
     $row['has_key'] = $row['api_key'] !== '';
     $row['has_secret'] = $row['aws_secret_key'] !== '';
@@ -198,6 +332,9 @@ if ($is_form) {
     $tpl = nv_aigw_admin_tpl('upstream_form.tpl');
     $tpl->assign('ROW', $row);
     $tpl->assign('PROVIDERS', $providers);
+    $catalog = ProviderCatalog::forForm();
+    $tpl->assign('CATALOG', $catalog);
+    $tpl->assign('CATALOG_JSON', json_encode($catalog, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP));
     $tpl->assign('FORM_ACTION', nv_aigw_admin_url($op, $row['id'] ? ['id' => $row['id']] : []));
     $tpl->assign('BACK_URL', nv_aigw_admin_url($op));
     $contents = $tpl->fetch('upstream_form.tpl');
@@ -211,6 +348,7 @@ if ($is_form) {
 $page_title = $nv_Lang->getModule('menu_upstreams');
 $rows = $db->query('SELECT u.*, (SELECT COUNT(*) FROM ' . $aigw_table . '_inflight i WHERE i.upstream_id=u.id) AS inflight FROM ' . $aigw_table . '_upstreams u ORDER BY u.priority ASC, u.id ASC')->fetchAll();
 foreach ($rows as &$r) {
+    $r['catalog_name'] = ProviderCatalog::get((string) $r['catalog'])['name'] ?? '';
     $r['cooling'] = (int) $r['cooldown_until'] > NV_CURRENTTIME;
     $r['cool_left'] = max(0, (int) $r['cooldown_until'] - NV_CURRENTTIME);
     $r['models_list'] = array_slice(array_filter(array_map('trim', preg_split('/[\r\n,]+/', (string) $r['models']))), 0, 6);

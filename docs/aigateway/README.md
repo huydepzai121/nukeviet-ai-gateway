@@ -16,6 +16,7 @@ Module cổng API AI cho NukeViet 5 (nhánh `nukeviet5.0`). Thành viên site t�
 - Tự chuyển sang upstream khác khi gặp lỗi 429/5xx/401 hoặc lỗi ngay đầu luồng, tạm nghỉ upstream lỗi trong một khoảng thời gian.
 - Combo model: một tên model đại diện cho nhiều model, chạy kiểu dự phòng, xoay vòng, Fusion hoặc Smart Router (xem phần Combo model).
 - Bị giới hạn tốc độ hoặc hết hạn mức thì upstream nghỉ tăng dần 2, 4, 8 giây, tối đa 5 phút.
+- Danh mục 61 nhà cung cấp gọi bằng khóa API, kèm danh sách model và giá tham khảo (xem phần Danh mục nhà cung cấp).
 - Tiết kiệm token: rút gọn kết quả công cụ, bắt model trả lời ngắn, thêm lời nhắc riêng (xem phần Tiết kiệm token).
 - Sticky session: cùng một phiên hội thoại ưu tiên quay về cùng upstream để tận dụng prompt cache.
 - Đổi tên model (ví dụ `claude-3-5-sonnet=anthropic.claude-3-5-sonnet-20241022-v2:0` cho Bedrock), hỗ trợ ký tự đại diện `*` và `gpt-4o*`.
@@ -111,6 +112,7 @@ Một số phiên bản có thay đổi bảng dữ liệu. Chạy file SQL tư�
 | 5.0.01 | `docs/aigateway/upgrade-5.0.01.sql` | Bảng combo, cột mức nghỉ của upstream, cột combo trong nhật ký, cấu hình số lượt xoay vòng |
 | 5.0.02 | `docs/aigateway/upgrade-5.0.02.sql` | Cột Smart Router của combo, bảng phiên hội thoại của combo |
 | 5.0.03 | `docs/aigateway/upgrade-5.0.03.sql` | Cấu hình tiết kiệm token và lời nhắc riêng |
+| 5.0.04 | `docs/aigateway/upgrade-5.0.04.sql` | Danh mục nhà cung cấp |
 
 Trong file, đổi `nv5_aigateway` nếu site dùng tiền tố bảng hoặc tên module khác.
 
@@ -127,6 +129,18 @@ Trong file, đổi `nv5_aigateway` nếu site dùng tiền tố bảng hoặc t�
 
    Kiểu xác thực "API Key", rồi dán cùng khóa đó vào ô "SePay API key" trong trang Cấu hình. SePay gửi header `Authorization: Apikey <khóa>`; module so khớp nội dung chuyển khoản (tiền tố mặc định `AIGW`) và số tiền.
 5. Chế độ `wallet`: cài module Ví tiền của NukeViet trước, nhập tên module ví trong Cấu hình. Chi phí dồn lại và được trừ vào ví mỗi khi đủ ngưỡng đã đặt.
+
+## Danh mục nhà cung cấp
+
+Khi thêm upstream, chọn nhà cung cấp trong **Chọn từ danh mục** (DeepSeek, Groq, OpenRouter, Mistral, GLM, MiniMax, Azure, Ollama...) rồi dán khóa API. Địa chỉ và danh sách model được điền sẵn, nút **Tải danh sách model** lấy danh sách mới nhất từ nhà cung cấp.
+
+- Chọn **Thêm model mới vào bảng giá khi lưu** để có giá tham khảo. Hãy kiểm tra lại giá trước khi bán. Model chưa rõ giá được thêm ở trạng thái tắt.
+- Nhà cung cấp có cả hai chuẩn OpenAI và Anthropic thì gateway tự gọi địa chỉ trùng chuẩn của client, miễn là Base URL giữ nguyên như danh mục.
+- Mức suy nghĩ của client (`reasoning_effort`, `thinking`) được đổi sang cách ghi mà từng model hiểu. Có thể ghi ngay trong tên model: `glm-5.3(high)`, `deepseek-v4-pro(none)`, `qwen3.7-plus(8192)`.
+- Cloudflare và Azure cần thay phần trong dấu `{ }` của Base URL bằng thông tin tài khoản. Tên model của Azure là tên bản triển khai.
+- Một số gói dạng Coding Plan chỉ cho dùng cá nhân. Hãy đọc điều khoản của nhà cung cấp trước khi bán lại.
+
+Không có trong danh mục: các gói đăng nhập OAuth, cookie web và các nhà cung cấp chỉ nhận request từ ứng dụng riêng của họ (Kimi Coding, Kimchi, CodeBuddy, Qoder, Cline, Command Code).
 
 ## Combo model
 
@@ -241,6 +255,8 @@ Kết quả trên NukeViet 5 cài thử: **47/47 bài đạt**.
 
 `tests/aigateway/test_token_saver.py` kiểm tra phần tiết kiệm token. Kết quả: **17/17 bài đạt**.
 
+`tests/aigateway/test_catalog.py` kiểm tra danh mục nhà cung cấp. Kết quả: **20/20 bài đạt**.
+
 ## Ảnh chụp màn hình
 
 Trong `docs/aigateway/screenshots/` (`front-*.png` là phía người dùng với theme `aigateway`, `admin-*.png` là trang quản trị). Ảnh được chụp bằng trình duyệt nhẹ (QtWebKit) nên không hiện icon Font Awesome, hiệu ứng làm mờ nền và một số biểu đồ; trên trình duyệt thường các phần này hiển thị bình thường. Số liệu trong ảnh là dữ liệu từ lần chạy kiểm thử với upstream giả.
@@ -255,7 +271,7 @@ Trong `docs/aigateway/screenshots/` (`front-*.png` là phía người dùng vớ
 
 ## Giấy phép
 
-GNU/GPL phiên bản 2 trở lên, như NukeViet. Phần combo, tiết kiệm token, phân loại lỗi và bảng khả năng model chuyển từ [9Router](https://github.com/decolua/9router), Copyright (c) 2024-2026 decolua and contributors, theo giấy phép MIT:
+GNU/GPL phiên bản 2 trở lên, như NukeViet. Phần combo, tiết kiệm token, danh mục nhà cung cấp, giá tham khảo, phân loại lỗi và bảng khả năng model chuyển từ [9Router](https://github.com/decolua/9router), Copyright (c) 2024-2026 decolua and contributors, theo giấy phép MIT:
 
 > Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 >

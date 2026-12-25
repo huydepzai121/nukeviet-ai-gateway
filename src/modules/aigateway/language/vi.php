@@ -594,3 +594,15 @@ $lang_module['preset_name_empty'] = 'Bạn chưa nhập tên mẫu';
 $lang_module['preset_name_dup'] = 'Tên mẫu bị trùng: %s';
 $lang_module['preset_pair_empty'] = 'Hãy điền đủ hai ô của mỗi cặp hỏi đáp trong mẫu %s';
 $lang_module['preset_too_big'] = 'Tổng các mẫu vượt quá 1 MB';
+
+$lang_module['catalog'] = 'Chọn từ danh mục';
+$lang_module['catalog_none'] = 'Tự khai báo';
+$lang_module['catalog_free'] = 'Có gói miễn phí';
+$lang_module['catalog_paid'] = 'Trả phí';
+$lang_module['catalog_help'] = 'Chọn nhà cung cấp để điền sẵn địa chỉ và danh sách model, bạn chỉ cần dán khóa API.';
+$lang_module['catalog_get_key'] = 'Lấy khóa API';
+$lang_module['catalog_fetch'] = 'Tải danh sách model';
+$lang_module['catalog_add_models'] = 'Thêm model mới vào bảng giá khi lưu';
+$lang_module['catalog_add_models_help'] = 'Giá lấy theo bảng giá tham khảo đi kèm module, hãy kiểm tra lại trước khi bán. Model chưa rõ giá được thêm ở trạng thái tắt.';
+$lang_module['catalog_models_added'] = 'Đã thêm %d model vào bảng giá, %d model đang tắt vì chưa rõ giá';
+$lang_module['upstream_base_placeholder'] = 'Hãy thay phần trong dấu { } bằng thông tin tài khoản của bạn';

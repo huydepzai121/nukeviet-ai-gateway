@@ -106,7 +106,7 @@ class H(BaseHTTPRequestHandler):
             body = json.loads(raw) if raw else {}
         except ValueError:
             body = {}
-        log({'t': time.time(), 'method': method, 'path': path, 'mode': mode, 'headers': {k.lower(): v for k, v in self.headers.items()}, 'body': body})
+        log({'t': time.time(), 'method': method, 'path': path, 'query': self.path.partition('?')[2], 'mode': mode, 'headers': {k.lower(): v for k, v in self.headers.items()}, 'body': body})
 
         if mode == 'slow':
             time.sleep(2)

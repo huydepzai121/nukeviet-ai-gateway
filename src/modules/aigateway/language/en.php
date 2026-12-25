@@ -594,3 +594,15 @@ $lang_module['preset_name_empty'] = 'Please enter a preset name';
 $lang_module['preset_name_dup'] = 'Duplicate preset name: %s';
 $lang_module['preset_pair_empty'] = 'Fill in both messages of every pair in preset %s';
 $lang_module['preset_too_big'] = 'The presets exceed 1 MB in total';
+
+$lang_module['catalog'] = 'Pick from the catalog';
+$lang_module['catalog_none'] = 'Enter it myself';
+$lang_module['catalog_free'] = 'Free tier available';
+$lang_module['catalog_paid'] = 'Paid';
+$lang_module['catalog_help'] = 'Pick a provider to fill in the address and model list, then paste your API key.';
+$lang_module['catalog_get_key'] = 'Get an API key';
+$lang_module['catalog_fetch'] = 'Load model list';
+$lang_module['catalog_add_models'] = 'Add new models to the price list on save';
+$lang_module['catalog_add_models_help'] = 'Prices come from the reference list shipped with the module, check them before selling. Models without a known price are added as disabled.';
+$lang_module['catalog_models_added'] = 'Added %d models to the price list, %d disabled because their price is unknown';
+$lang_module['upstream_base_placeholder'] = 'Replace the part in { } with your account details';

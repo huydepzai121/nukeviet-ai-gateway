@@ -21,6 +21,7 @@ use NukeViet\Module\aigateway\Shared\Billing;
 use NukeViet\Module\aigateway\Shared\Combos;
 use NukeViet\Module\aigateway\Shared\Keys;
 use NukeViet\Module\aigateway\Shared\Pricing;
+use NukeViet\Module\aigateway\Shared\ProviderCatalog;
 use NukeViet\Module\aigateway\Shared\Settings;
 use NukeViet\Module\aigateway\Shared\Topup;
 
@@ -52,6 +53,11 @@ class Kernel
     private string $userAgent;
     private int $attempts = 0;
     private ?array $lastUpstream = null;
+
+    /**
+     * Yêu cầu suy nghĩ ghi trong tên model, dạng "model(high)"
+     */
+    private ?array $thinking = null;
 
     public function __construct($db, string $dbPrefix, string $moduleData, $crypt, string $clientIp = '', string $userAgent = '')
     {
@@ -222,7 +228,7 @@ class Kernel
             $candidates = array_merge($candidates, $this->router->candidates($leaf, 'anthropic', null));
         }
         foreach ($candidates as $up) {
-            if ($up['provider'] === 'bedrock' or $up['api_format'] !== 'anthropic' or !empty($up['_busy'])) {
+            if ($up['provider'] === 'bedrock' or $up['catalog'] !== '' or $up['api_format'] !== 'anthropic' or !empty($up['_busy'])) {
                 continue;
             }
             [$url, $headers] = $this->anthropicTarget($up, false);
@@ -274,6 +280,13 @@ class Kernel
         $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
         [$req, $raw] = $this->body();
         $model = trim((string) ($req['model'] ?? ''));
+        // "model(mức)": mức suy nghĩ ghi ngay trong tên model
+        [$clean, $this->thinking] = Thinking::suffix($model);
+        if ($this->thinking !== null) {
+            $model = $clean;
+            $req['model'] = $model;
+            $raw = Json::patchRaw($raw, ['model' => $model]);
+        }
         if ($model === '') {
             throw new ApiError(400, 'invalid_request_error', 'Missing "model"');
         }
@@ -536,6 +549,17 @@ class Kernel
      */
     private function runModel(string $clientFormat, array $req, string $raw, string $model, string $session, int $inflight, bool $inCombo): array
     {
+        [$clean, $level] = Thinking::suffix($model);
+        if ($level !== null) {
+            // Thành viên combo có thể ghi kèm mức suy nghĩ riêng
+            $outer = $this->thinking;
+            $this->thinking = $level;
+            try {
+                return $this->runModel($clientFormat, $req, $raw, $clean, $session, $inflight, $inCombo);
+            } finally {
+                $this->thinking = $outer;
+            }
+        }
         $price = $this->price($model);
         $stream = !empty($req['stream']);
         $candidates = $this->router->candidates($model, $clientFormat, $session);
@@ -621,9 +645,10 @@ class Kernel
         $out = [];
         foreach ($models as $model) {
             try {
-                $price = $this->price($model);
-                [$ready] = self::splitReady($this->router->candidates($model, $clientFormat, null));
-                $seats[$model] = ['price' => $price, 'queue' => array_slice($ready, 0, max(1, (int) $this->config['max_attempts'])), 'up' => null, 'prep' => null];
+                [$name, $level] = Thinking::suffix($model);
+                $price = $this->price($name);
+                [$ready] = self::splitReady($this->router->candidates($name, $clientFormat, null));
+                $seats[$model] = ['price' => $price, 'thinking' => $level ?? $this->thinking, 'queue' => array_slice($ready, 0, max(1, (int) $this->config['max_attempts'])), 'up' => null, 'prep' => null];
             } catch (ApiError $e) {
                 // Model không dùng được, bỏ khỏi hội đồng
             }
@@ -632,11 +657,15 @@ class Kernel
             while ($up = array_shift($seats[$model]['queue'])) {
                 $this->attempts++;
                 $this->lastUpstream = $up;
+                $outer = $this->thinking;
+                $this->thinking = $seats[$model]['thinking'];
                 try {
                     $prep = $this->buildRequest($clientFormat, $req, $raw, $up, false);
                 } catch (ApiError $e) {
                     $this->router->markFailure((int) $up['id'], 0, $e->getMessage());
                     continue;
+                } finally {
+                    $this->thinking = $outer;
                 }
                 $seats[$model]['up'] = $up;
                 $seats[$model]['prep'] = $prep;
@@ -717,16 +746,24 @@ class Kernel
     private function anthropicTarget(array $up, bool $stream): array
     {
         $base = rtrim($up['base_url'] ?: self::DEFAULT_BASE['anthropic'], '/');
-        $url = str_ends_with($base, '/v1') ? $base . '/messages' : $base . '/v1/messages';
+        $entry = ProviderCatalog::get((string) $up['catalog']);
+        $url = (str_ends_with($base, '/v1') ? $base . '/messages' : $base . '/v1/messages') . ($entry['suffix'] ?? '');
         $headers = [
             'Content-Type' => 'application/json',
             'anthropic-version' => $this->headers['anthropic-version'] ?? '2023-06-01'
         ];
         $apiKey = $this->secret((string) $up['api_key']);
         if ($apiKey !== '') {
-            $headers['x-api-key'] = $apiKey;
+            if (!empty($entry['bearer'])) {
+                $headers['Authorization'] = 'Bearer ' . $apiKey;
+            } else {
+                $headers['x-api-key'] = $apiKey;
+            }
         }
         $beta = $this->betaList();
+        if (empty($beta) and $entry !== null) {
+            $beta = ['interleaved-thinking-2025-05-14'];
+        }
         if (!empty($beta)) {
             $headers['anthropic-beta'] = implode(',', $beta);
         }
@@ -762,6 +799,7 @@ class Kernel
         $provider = $up['provider'];
         $upFormat = in_array($provider, ['anthropic', 'bedrock'], true) ? 'anthropic' : ($provider === 'gemini' ? 'openai' : $up['api_format']);
         $upModel = (string) $up['upstream_model'];
+        $entry = ProviderCatalog::get((string) $up['catalog']);
 
         // Thân request theo định dạng của upstream
         if ($clientFormat === 'responses') {
@@ -774,7 +812,7 @@ class Kernel
             }
             $body = Json::patchRaw($raw, $set);
         } elseif ($clientFormat === 'anthropic') {
-            $arr = Requests::anthropicToOpenai($req, $provider);
+            $arr = Requests::anthropicToOpenai($req, $provider, !empty($entry['quirks']['preserveCacheControl']));
             $arr['model'] = $upModel;
             $body = Json::encode($arr);
         } else {
@@ -785,6 +823,13 @@ class Kernel
         $off = $this->headers['x-aigw-token-saver'] ?? ($this->headers['x-9router-token-saver'] ?? '');
         $body = TokenSaver::apply($body, $upFormat, $this->config, strtolower($off) !== 'off');
         $timeout = max(30, (int) $up['timeout']);
+        if ($upFormat !== 'responses' and ($entry !== null or $this->thinking !== null)) {
+            $body = ProviderRules::apply($body, $upFormat, $up, (string) ($up['client_model'] ?? $upModel), Thinking::intent($req, $this->thinking), $stream);
+        }
+        if (!$stream and !empty($entry['force_stream']) and $upFormat === 'openai') {
+            // Nhà cung cấp chỉ trả luồng: readPlain() ghép lại thành một câu trả lời
+            $body = Json::patchRaw($body, ['stream' => true, 'stream_options' => ['include_usage' => true]]);
+        }
 
         if ($provider === 'bedrock') {
             return $this->bedrockRequest($up, $body, $stream, $timeout);
@@ -795,17 +840,21 @@ class Kernel
             return ['url' => $url, 'headers' => $headers, 'body' => $body, 'format' => 'anthropic', 'transport' => 'sse', 'timeout' => $timeout];
         }
 
-        $base = rtrim($up['base_url'] ?: (self::DEFAULT_BASE[$provider] ?? self::DEFAULT_BASE['openai']), '/');
-        $headers = ['Content-Type' => 'application/json'];
-        $apiKey = $this->secret((string) $up['api_key']);
-        if ($apiKey !== '') {
-            $headers['Authorization'] = 'Bearer ' . $apiKey;
-        }
+        [$base, $headers] = $this->openaiTarget($up);
         $stream && $headers['Accept'] = 'text/event-stream';
+        $url = $base . ($upFormat === 'responses' ? '/responses' : '/chat/completions');
+        if ($up['catalog'] === 'azure') {
+            // Azure đặt tên bản triển khai trong đường dẫn, phiên bản API trong tham số
+            [$host, $query] = explode('?', $base, 2) + [1 => 'api-version=2024-10-01-preview'];
+            $url = rtrim($host, '/') . '/openai/deployments/' . rawurlencode($upModel) . '/chat/completions?' . $query;
+            $headers['api-key'] = $this->secret((string) $up['api_key']);
+            unset($headers['Authorization']);
+        }
 
         return [
-            'url' => $base . ($upFormat === 'responses' ? '/responses' : '/chat/completions'),
-            'headers' => $headers + $this->extraHeaders($up),
+            'url' => $url,
+            'headers' => $headers,
+            'lift' => !empty($entry['quirks']['reasoningAliasFields']),
             'body' => $body,
             'format' => $upFormat,
             'transport' => 'sse',
@@ -873,6 +922,9 @@ class Kernel
     {
         if ($res['errno'] !== 0 or $res['status'] < 200 or $res['status'] >= 300) {
             return $this->failure($res);
+        }
+        if ($prep['format'] === 'openai' and str_starts_with(ltrim($res['body']), 'data:')) {
+            $res['body'] = Json::encode(Responses::joinOpenaiStream($res['body']));
         }
         $json = json_decode($res['body'], true);
         if (!is_array($json)) {
@@ -1034,6 +1086,9 @@ class Kernel
                         if (!$wantUsage and array_key_exists('usage', $data)) {
                             unset($data['usage']);
                             $dataRaw = Json::encode($data);
+                        }
+                        if (!empty($prep['lift'])) {
+                            $dataRaw = Responses::liftReasoning($data, $dataRaw);
                         }
                         $state['ttft'] = $state['ttft'] ?: (int) (microtime(true) * 1000);
                         $out->event(null, $dataRaw);

@@ -21,7 +21,7 @@
             <div class="card h-100 aigw-upstream{if not $row.status} opacity-75{/if}">
                 <div class="card-body">
                     <div class="d-flex align-items-start mb-2">
-                        <span class="aigw-provider aigw-provider-{$row.provider} me-2">{$LANG->getModule("provider_{$row.provider}")}</span>
+                        <span class="aigw-provider aigw-provider-{$row.provider} me-2">{if $row.catalog_name}{$row.catalog_name|escape:'html'}{else}{$LANG->getModule("provider_{$row.provider}")}{/if}</span>
                         <div class="ms-auto form-check form-switch mb-0">
                             <input class="form-check-input" type="checkbox" role="switch" aria-label="{$LANG->getModule('status')}" data-aigw-action="toggle" data-id="{$row.id}"{if $row.status} checked{/if}>
                         </div>
