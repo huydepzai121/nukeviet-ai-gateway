@@ -24,6 +24,10 @@ def add(catalog, models, **extra):
 
 def ids(page, name):
     html = t.web.get(ADMIN + page).text
+    if page == 'upstreams':
+        # Mỗi upstream là một thẻ, nút xóa nằm sau tên
+        cards = re.split(r'(?=aigw-provider aigw-provider-)', html)[1:]
+        return [m.group(1) for card in cards if name in card for m in [re.search(r'data-aigw-action="delete" data-id="(\d+)"', card)] if m]
     return [m.group(1) for row in re.findall(r'<tr.*?</tr>', html, re.S) if name in row for m in [re.search(r'data-id="(\d+)"', row)] if m]
 
 

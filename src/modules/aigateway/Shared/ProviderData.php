@@ -16,7 +16,8 @@ if (!defined('NV_MAINFILE')) {
 
 /**
  * Danh mục nhà cung cấp gọi bằng khóa API, chuyển từ 9Router v0.6.5 (open-sse/providers/registry).
- * models: tên model => [tên hiển thị, tên gửi lên nhà cung cấp, các định dạng hỗ trợ]
+ * models: tên model => [tên hiển thị, tên gửi lên nhà cung cấp, các định dạng hỗ trợ].
+ * media: endpoint ngoài chat, loại => [url, headers, models => [tên hiển thị, có cần input_type không]]
  * Copyright (c) 2024-2026 decolua and contributors, giấy phép MIT
  */
 class ProviderData
@@ -247,6 +248,14 @@ class ProviderData
             'default' => 'openai',
             'bases' => ['openai' => 'https://api.fireworks.ai/inference/v1'],
             'models_url' => 'https://api.fireworks.ai/inference/v1/models',
+            'media' => [
+                'embedding' => [
+                    'url' => 'https://api.fireworks.ai/inference/v1/embeddings',
+                    'models' => [
+                        'nomic-ai/nomic-embed-text-v1.5' => ['Nomic Embed Text v1.5']
+                    ]
+                ]
+            ],
             'models' => [
                 'accounts/fireworks/models/deepseek-v3p1' => ['DeepSeek V3.1'],
                 'accounts/fireworks/models/deepseek-v4p1-flash-1214' => ['DeepSeek V4.1 Flash 1214'],
@@ -337,6 +346,28 @@ class ProviderData
                 'NousResearch/Hermes-3-Llama-3.1-70B' => ['Hermes 3 70B']
             ]
         ],
+        'jina-ai' => [
+            'name' => 'Jina AI',
+            'color' => '#2563EB',
+            'text' => 'JA',
+            'website' => 'https://jina.ai',
+            'key_url' => 'https://jina.ai/?sui=apikey',
+            'note' => '10M free tokens on signup (non-commercial), no credit card required.',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://api.jina.ai/v1'],
+            'media_only' => true,
+            'media' => [
+                'embedding' => [
+                    'url' => 'https://api.jina.ai/v1/embeddings',
+                    'models' => [
+                        'jina-embeddings-v3' => ['Jina Embeddings v3'],
+                        'jina-embeddings-v2-base-en' => ['Jina Embeddings v2 Base EN'],
+                        'jina-embeddings-v2-base-code' => ['Jina Embeddings v2 Base Code']
+                    ]
+                ]
+            ],
+            'models' => []
+        ],
         'minimax-cn' => [
             'name' => 'Minimax (China)',
             'color' => '#DC2626',
@@ -391,6 +422,14 @@ class ProviderData
             'bases' => ['openai' => 'https://api.mistral.ai/v1'],
             'quirks' => ['dropClientMetadata' => true],
             'models_url' => 'https://api.mistral.ai/v1/models',
+            'media' => [
+                'embedding' => [
+                    'url' => 'https://api.mistral.ai/v1/embeddings',
+                    'models' => [
+                        'mistral-embed' => ['Mistral Embed']
+                    ]
+                ]
+            ],
             'models' => [
                 'mistral-large-latest' => ['Mistral Large 4'],
                 'mistral-5-nano' => ['Mistral 5 Nano (Preview)'],
@@ -409,6 +448,14 @@ class ProviderData
             'default' => 'openai',
             'bases' => ['openai' => 'https://api.studio.nebius.ai/v1'],
             'models_url' => 'https://api.studio.nebius.ai/v1/models',
+            'media' => [
+                'embedding' => [
+                    'url' => 'https://api.tokenfactory.nebius.com/v1/embeddings',
+                    'models' => [
+                        'Qwen/Qwen3-Embedding-8B' => ['Qwen3 Embedding 8B']
+                    ]
+                ]
+            ],
             'models' => [
                 'meta-llama/Llama-3.3-70B-Instruct' => ['Llama 3.3 70B Instruct']
             ]
@@ -425,6 +472,21 @@ class ProviderData
             'bases' => ['openai' => 'https://integrate.api.nvidia.com/v1'],
             'quirks' => ['dropClientMetadata' => true, 'forceNonEmptyContentModels' => ['nvidia/nemotron-3.5-lightning-30b-a3b']],
             'models_url' => 'https://integrate.api.nvidia.com/v1/models',
+            'media' => [
+                'embedding' => [
+                    'url' => 'https://integrate.api.nvidia.com/v1/embeddings',
+                    'models' => [
+                        'nvidia/nemotron-3.5-embed-8b' => ['Nemotron 3.5 Embed 8B', true],
+                        'nvidia/nemotron-3.5-embed-1b' => ['Nemotron 3.5 Embed 1B', true],
+                        'nvidia/nemotron-3-embed-1b' => ['Nemotron 3 Embed 1B', true],
+                        'nvidia/nv-embedqa-mistral-7b-v2' => ['NV EmbedQA Mistral 7B v2', true],
+                        'nvidia/embed-qa-4' => ['Embed QA 4', true],
+                        'nvidia/llama-3.2-nemoretriever-1b-vlm-embed-v1' => ['Llama 3.2 Nemoretriever 1B VLM Embed v1', true],
+                        'nvidia/llama-3.2-nv-embedqa-1b-v1' => ['Llama 3.2 NV EmbedQA 1B v1', true],
+                        'nvidia/nvclip' => ['NVCLIP']
+                    ]
+                ]
+            ],
             'models' => [
                 'nvidia/nemotron-3.5-lightning-30b-a3b' => ['Nemotron 3.5 Lightning'],
                 'qwen/qwen4-35b-a3b' => ['Qwen4 35B A3B'],
@@ -459,6 +521,110 @@ class ProviderData
             'default' => 'openai',
             'bases' => ['openai' => 'http://localhost:11434/v1'],
             'no_key' => true,
+            'media' => [
+                'embedding' => [
+                    'url' => 'http://localhost:11434/v1/embeddings',
+                    'models' => [
+                        'nomic-embed-text' => ['Nomic Embed Text'],
+                        'nomic-embed-text:latest' => ['Nomic Embed Text (Latest)'],
+                        'nomic-embed-text:v1.5' => ['Nomic Embed Text v1.5'],
+                        'nomic-embed-text:137m-v1.5-fp16' => ['Nomic Embed Text 137M v1.5 (FP16)'],
+                        'nomic-embed-text-v2-moe' => ['Nomic Embed Text v2 MoE'],
+                        'nomic-embed-text-v2-moe:latest' => ['Nomic Embed Text v2 MoE (Latest)'],
+                        'qwen3-embedding' => ['Qwen3 Embedding'],
+                        'qwen3-embedding:latest' => ['Qwen3 Embedding (Latest)'],
+                        'qwen3-embedding:8b' => ['Qwen3 Embedding 8B'],
+                        'qwen3-embedding:8b-q4_K_M' => ['Qwen3 Embedding 8B (Q4_K_M)'],
+                        'qwen3-embedding:8b-q8_0' => ['Qwen3 Embedding 8B (Q8_0)'],
+                        'qwen3-embedding:8b-fp16' => ['Qwen3 Embedding 8B (FP16)'],
+                        'qwen3-embedding:4b' => ['Qwen3 Embedding 4B'],
+                        'qwen3-embedding:4b-q4_K_M' => ['Qwen3 Embedding 4B (Q4_K_M)'],
+                        'qwen3-embedding:4b-q8_0' => ['Qwen3 Embedding 4B (Q8_0)'],
+                        'qwen3-embedding:4b-fp16' => ['Qwen3 Embedding 4B (FP16)'],
+                        'qwen3-embedding:0.6b' => ['Qwen3 Embedding 0.6B'],
+                        'qwen3-embedding:0.6b-q8_0' => ['Qwen3 Embedding 0.6B (Q8_0)'],
+                        'qwen3-embedding:0.6b-fp16' => ['Qwen3 Embedding 0.6B (FP16)'],
+                        'bge-m3' => ['BGE M3'],
+                        'bge-m3:latest' => ['BGE M3 (Latest)'],
+                        'bge-m3:567m' => ['BGE M3 567M'],
+                        'bge-m3:567m-fp16' => ['BGE M3 567M (FP16)'],
+                        'bge-large' => ['BGE Large'],
+                        'bge-large:latest' => ['BGE Large (Latest)'],
+                        'bge-large:335m' => ['BGE Large 335M'],
+                        'bge-large:335m-en-v1.5-fp16' => ['BGE Large 335M EN v1.5 (FP16)'],
+                        'mxbai-embed-large' => ['mxbai Embed Large'],
+                        'mxbai-embed-large:latest' => ['mxbai Embed Large (Latest)'],
+                        'mxbai-embed-large:335m' => ['mxbai Embed Large 335M'],
+                        'mxbai-embed-large:v1' => ['mxbai Embed Large v1'],
+                        'mxbai-embed-large:335m-v1-fp16' => ['mxbai Embed Large 335M v1 (FP16)'],
+                        'embeddinggemma' => ['EmbeddingGemma'],
+                        'embeddinggemma:latest' => ['EmbeddingGemma (Latest)'],
+                        'embeddinggemma:300m' => ['EmbeddingGemma 300M'],
+                        'embeddinggemma:300m-bf16' => ['EmbeddingGemma 300M (BF16)'],
+                        'embeddinggemma:300m-qat-q4_0' => ['EmbeddingGemma 300M (QAT Q4_0)'],
+                        'embeddinggemma:300m-qat-q8_0' => ['EmbeddingGemma 300M (QAT Q8_0)'],
+                        'embeddinggemma-2' => ['EmbeddingGemma 2'],
+                        'embeddinggemma-2:latest' => ['EmbeddingGemma 2 (Latest)'],
+                        'embeddinggemma-2:740m' => ['EmbeddingGemma 2 740M'],
+                        'embeddinggemma-2:740m-bf16' => ['EmbeddingGemma 2 740M (BF16)'],
+                        'embeddinggemma-2:740m-q8_0' => ['EmbeddingGemma 2 740M (Q8_0)'],
+                        'embeddinggemma-2:570m' => ['EmbeddingGemma 2 570M'],
+                        'embeddinggemma-2:570m-bf16-text-audio' => ['EmbeddingGemma 2 570M Audio (BF16)'],
+                        'embeddinggemma-2:570m-q8_0-text-audio' => ['EmbeddingGemma 2 570M Audio (Q8_0)'],
+                        'embeddinggemma-2:440m' => ['EmbeddingGemma 2 440M'],
+                        'embeddinggemma-2:440m-bf16-text-vision' => ['EmbeddingGemma 2 440M Vision (BF16)'],
+                        'embeddinggemma-2:440m-q8_0-text-vision' => ['EmbeddingGemma 2 440M Vision (Q8_0)'],
+                        'embeddinggemma-2:270m' => ['EmbeddingGemma 2 270M'],
+                        'embeddinggemma-2:270m-bf16-text' => ['EmbeddingGemma 2 270M Text (BF16)'],
+                        'embeddinggemma-2:270m-q8_0-text' => ['EmbeddingGemma 2 270M Text (Q8_0)'],
+                        'all-minilm' => ['All-MiniLM'],
+                        'all-minilm:latest' => ['All-MiniLM (Latest)'],
+                        'all-minilm:33m' => ['All-MiniLM 33M (L12)'],
+                        'all-minilm:22m' => ['All-MiniLM 22M (L6)'],
+                        'all-minilm:l12-v2' => ['All-MiniLM L12 v2'],
+                        'all-minilm:l6-v2' => ['All-MiniLM L6 v2'],
+                        'all-minilm:33m-l12-v2-fp16' => ['All-MiniLM 33M L12 v2 (FP16)'],
+                        'all-minilm:22m-l6-v2-fp16' => ['All-MiniLM 22M L6 v2 (FP16)'],
+                        'snowflake-arctic-embed' => ['Snowflake Arctic Embed'],
+                        'snowflake-arctic-embed:latest' => ['Snowflake Arctic Embed (Latest)'],
+                        'snowflake-arctic-embed:335m' => ['Snowflake Arctic Embed 335M (L)'],
+                        'snowflake-arctic-embed:137m' => ['Snowflake Arctic Embed 137M (M-Long)'],
+                        'snowflake-arctic-embed:110m' => ['Snowflake Arctic Embed 110M (M)'],
+                        'snowflake-arctic-embed:33m' => ['Snowflake Arctic Embed 33M (S)'],
+                        'snowflake-arctic-embed:22m' => ['Snowflake Arctic Embed 22M (XS)'],
+                        'snowflake-arctic-embed:l' => ['Snowflake Arctic Embed L'],
+                        'snowflake-arctic-embed:m' => ['Snowflake Arctic Embed M'],
+                        'snowflake-arctic-embed:m-long' => ['Snowflake Arctic Embed M-Long'],
+                        'snowflake-arctic-embed:s' => ['Snowflake Arctic Embed S'],
+                        'snowflake-arctic-embed:xs' => ['Snowflake Arctic Embed XS'],
+                        'snowflake-arctic-embed:335m-l-fp16' => ['Snowflake Arctic Embed 335M L (FP16)'],
+                        'snowflake-arctic-embed:137m-m-long-fp16' => ['Snowflake Arctic Embed 137M M-Long (FP16)'],
+                        'snowflake-arctic-embed:110m-m-fp16' => ['Snowflake Arctic Embed 110M M (FP16)'],
+                        'snowflake-arctic-embed:33m-s-fp16' => ['Snowflake Arctic Embed 33M S (FP16)'],
+                        'snowflake-arctic-embed:22m-xs-fp16' => ['Snowflake Arctic Embed 22M XS (FP16)'],
+                        'snowflake-arctic-embed2' => ['Snowflake Arctic Embed 2'],
+                        'snowflake-arctic-embed2:latest' => ['Snowflake Arctic Embed 2 (Latest)'],
+                        'snowflake-arctic-embed2:568m' => ['Snowflake Arctic Embed 2 568M'],
+                        'snowflake-arctic-embed2:568m-l-fp16' => ['Snowflake Arctic Embed 2 568M L (FP16)'],
+                        'granite-embedding' => ['Granite Embedding'],
+                        'granite-embedding:latest' => ['Granite Embedding (Latest)'],
+                        'granite-embedding:278m' => ['Granite Embedding 278M (Multilingual)'],
+                        'granite-embedding:30m' => ['Granite Embedding 30M (EN)'],
+                        'granite-embedding:30m-en' => ['Granite Embedding 30M EN'],
+                        'granite-embedding:278m-fp16' => ['Granite Embedding 278M (FP16)'],
+                        'granite-embedding:30m-en-fp16' => ['Granite Embedding 30M EN (FP16)'],
+                        'paraphrase-multilingual' => ['Paraphrase Multilingual'],
+                        'paraphrase-multilingual:latest' => ['Paraphrase Multilingual (Latest)'],
+                        'paraphrase-multilingual:278m' => ['Paraphrase Multilingual 278M'],
+                        'paraphrase-multilingual:278m-mpnet-base-v2-fp16' => ['Paraphrase Multilingual 278M (FP16)'],
+                        'laya' => ['Laya'],
+                        'laya:latest' => ['Laya (Latest)'],
+                        'laya:421m-english-bf16' => ['Laya 421M English (BF16)'],
+                        'laya:322m-multilingual-bf16' => ['Laya 322M Multilingual (BF16)'],
+                        'laya:421m-typed-decisions-bf16' => ['Laya 421M Decisions (BF16)']
+                    ]
+                ]
+            ],
             'models' => []
         ],
         'ollama' => [
@@ -657,6 +823,21 @@ class ProviderData
             'bases' => ['openai' => 'https://openrouter.ai/api/v1'],
             'thinking' => 'openai',
             'models_url' => 'https://openrouter.ai/api/v1/models',
+            'media' => [
+                'embedding' => [
+                    'url' => 'https://openrouter.ai/api/v1/embeddings',
+                    'headers' => ['HTTP-Referer' => 'https://endpoint-proxy.local', 'X-Title' => 'Endpoint Proxy'],
+                    'models' => [
+                        'openai/text-embedding-3-large' => ['OpenAI Text Embedding 3 Large'],
+                        'openai/text-embedding-3-small' => ['OpenAI Text Embedding 3 Small'],
+                        'openai/text-embedding-ada-002' => ['OpenAI Text Embedding Ada 002'],
+                        'qwen/qwen3-embedding-8b' => ['Qwen3 Embedding 8B'],
+                        'perplexity/pplx-embed-v1-4b' => ['Perplexity Embed V1 4B'],
+                        'perplexity/pplx-embed-v1-0.6b' => ['Perplexity Embed V1 0.6B'],
+                        'nvidia/llama-nemotron-embed-vl-1b-v2:free' => ['NVIDIA Nemotron Embed VL 1B V2 (Free)']
+                    ]
+                ]
+            ],
             'models' => []
         ],
         'perplexity' => [
@@ -671,6 +852,30 @@ class ProviderData
             'models' => [
                 'sonar-pro' => ['Sonar Pro'],
                 'sonar' => ['Sonar']
+            ]
+        ],
+        'perplexity-agent' => [
+            'name' => 'Perplexity Agent',
+            'color' => '#20808D',
+            'text' => 'PA',
+            'website' => 'https://www.perplexity.ai',
+            'key_url' => 'https://www.perplexity.ai/settings/api',
+            'note' => 'Perplexity Agent API exposes GPT, Claude, Gemini, Grok, GLM, Kimi, and Sonar models through one OpenAI-compatible Responses API.',
+            'default' => 'responses',
+            'bases' => ['responses' => 'https://api.perplexity.ai/v1'],
+            'models_url' => 'https://api.perplexity.ai/v1/models',
+            'models' => [
+                'perplexity/sonar' => ['Perplexity Sonar'],
+                'openai/gpt-5.5' => ['GPT-5.5'],
+                'openai/gpt-5.4' => ['GPT-5.4'],
+                'openai/gpt-5.4-mini' => ['GPT-5.4 Mini'],
+                'anthropic/claude-sonnet-4-6' => ['Claude Sonnet 4.6'],
+                'anthropic/claude-opus-4-8' => ['Claude Opus 4.8'],
+                'google/gemini-3.1-pro-preview' => ['Gemini 3.1 Pro'],
+                'xai/grok-4.20-reasoning' => ['Grok 4.20 Reasoning'],
+                'perplexity/glm-5.2' => ['GLM 5.2'],
+                'perplexity/kimi-k2.7-code' => ['Kimi K2.7 Code'],
+                'nvidia/nemotron-3-super-120b-a12b' => ['Nemotron 3 Super 120B']
             ]
         ],
         'siliconflow' => [
@@ -732,6 +937,15 @@ class ProviderData
             'default' => 'openai',
             'bases' => ['openai' => 'https://api.together.xyz/v1'],
             'models_url' => 'https://api.together.xyz/v1/models',
+            'media' => [
+                'embedding' => [
+                    'url' => 'https://api.together.xyz/v1/embeddings',
+                    'models' => [
+                        'BAAI/bge-large-en-v1.5' => ['BGE Large EN v1.5'],
+                        'togethercomputer/m2-bert-80M-8k-retrieval' => ['M2 BERT 80M 8K']
+                    ]
+                ]
+            ],
             'models' => [
                 'meta-llama/Llama-3.3-70B-Instruct-Turbo' => ['Llama 3.3 70B Turbo'],
                 'deepseek-ai/DeepSeek-V4.1-Flash-1214' => ['DeepSeek V4.1 Flash 1214'],
@@ -755,6 +969,16 @@ class ProviderData
             'bases' => ['openai' => 'https://api.venice.ai/api/v1'],
             'thinking' => 'openai',
             'models_url' => 'https://api.venice.ai/api/v1/models',
+            'media' => [
+                'embedding' => [
+                    'url' => 'https://api.venice.ai/api/v1/embeddings',
+                    'models' => [
+                        'text-embedding-3-large' => ['Text Embedding 3 Large'],
+                        'text-embedding-bge-m3' => ['BGE-M3 Embedding'],
+                        'text-embedding-qwen3-8b' => ['Qwen3 8B Embedding']
+                    ]
+                ]
+            ],
             'models' => [
                 'venice-uncensored-1-2' => ['Venice Uncensored 1.2'],
                 'zai-org-glm-5' => ['GLM-5'],
@@ -778,6 +1002,12 @@ class ProviderData
             'bases' => ['openai' => 'https://ai-gateway.vercel.sh/v1'],
             'thinking' => 'openai',
             'models_url' => 'https://ai-gateway.vercel.sh/v1/models',
+            'media' => [
+                'embedding' => [
+                    'url' => 'https://ai-gateway.vercel.sh/v1/embeddings',
+                    'models' => []
+                ]
+            ],
             'models' => []
         ],
         'volcengine-ark' => [
@@ -804,6 +1034,31 @@ class ProviderData
                 'MiniMax-M2.7' => ['MiniMax-M2.7'],
                 'Kimi-K2.6' => ['Kimi-K2.6']
             ]
+        ],
+        'voyage-ai' => [
+            'name' => 'Voyage AI',
+            'color' => '#0EA5E9',
+            'text' => 'VG',
+            'website' => 'https://www.voyageai.com',
+            'key_url' => 'https://dash.voyageai.com/api-keys',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://api.voyageai.com/v1'],
+            'media_only' => true,
+            'media' => [
+                'embedding' => [
+                    'url' => 'https://api.voyageai.com/v1/embeddings',
+                    'models' => [
+                        'voyage-3-large' => ['Voyage 3 Large'],
+                        'voyage-3.5' => ['Voyage 3.5'],
+                        'voyage-3.5-lite' => ['Voyage 3.5 Lite'],
+                        'voyage-code-3' => ['Voyage Code 3'],
+                        'voyage-finance-2' => ['Voyage Finance 2'],
+                        'voyage-law-2' => ['Voyage Law 2'],
+                        'voyage-multilingual-2' => ['Voyage Multilingual 2']
+                    ]
+                ]
+            ],
+            'models' => []
         ],
         'xai' => [
             'name' => 'xAI (Grok)',
@@ -1094,6 +1349,12 @@ class ProviderData
             'bases' => ['openai' => 'https://api.tokenrouter.com/v1'],
             'thinking' => 'tokenrouter',
             'models_url' => 'https://api.tokenrouter.com/v1/models',
+            'media' => [
+                'embedding' => [
+                    'url' => 'https://api.tokenrouter.com/v1/embeddings',
+                    'models' => []
+                ]
+            ],
             'models' => [
                 'anthropic/claude-haiku-4.5' => ['Claude Haiku 4.5'],
                 'anthropic/claude-sonnet-4.6' => ['Claude Sonnet 4.6'],

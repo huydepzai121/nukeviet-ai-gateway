@@ -20,7 +20,12 @@ if (!defined('NV_MAINFILE')) {
  */
 class Json
 {
-    private const OBJECT_KEYS = ['properties', 'input', 'input_schema', 'parameters', 'metadata', 'schema', 'definitions', '$defs', 'patternProperties', 'extra_body'];
+    private const OBJECT_KEYS = ['properties', 'input', 'input_schema', 'parameters', 'metadata', 'schema', 'definitions', '$defs', 'patternProperties', 'extra_body', 'additionalProperties'];
+
+    /**
+     * Khóa chứa các schema con theo tên: schema con rỗng nghĩa là nhận mọi giá trị
+     */
+    private const SCHEMA_MAPS = ['properties', 'definitions', '$defs', 'patternProperties'];
 
     public static function encode($data): string
     {
@@ -35,8 +40,14 @@ class Json
         if (empty($data)) {
             return ($key !== null and in_array($key, self::OBJECT_KEYS, true)) ? new \stdClass() : $data;
         }
+        $isMap = in_array($key, self::SCHEMA_MAPS, true);
         foreach ($data as $k => $v) {
-            if (is_array($v)) {
+            if ($v === [] and $isMap) {
+                $data[$k] = new \stdClass();
+            } elseif ($k === 'input' and !$isMap and $v !== [] and is_array($v) and !array_is_list($v)) {
+                // Tham số thật của lần gọi công cụ: mảng rỗng ở đây là danh sách rỗng, giữ nguyên
+                continue;
+            } elseif (is_array($v)) {
                 $data[$k] = self::objectify($v, is_string($k) ? $k : null);
             }
         }

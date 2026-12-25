@@ -3,7 +3,8 @@
 Upstream giả để thử AI Gateway, không gọi nhà cung cấp thật.
 
 Hỗ trợ:
-  OpenAI:    GET /v1/models, POST /v1/chat/completions, POST /v1/responses, POST /v1/systemone
+  OpenAI:    GET /v1/models, POST /v1/chat/completions, POST /v1/responses, POST /v1/embeddings, POST /v1/systemone
+  Gemini:    POST /v1beta/models/{id}:embedContent, :batchEmbedContents
   Anthropic: POST /v1/messages, POST /v1/messages/count_tokens
   Bedrock:   POST /model/{id}/invoke, POST /model/{id}/invoke-with-response-stream (AWS event stream)
 
@@ -125,8 +126,18 @@ class H(BaseHTTPRequestHandler):
             return self.send_json(200, {'object': 'list', 'data': [{'id': 'mock-gpt', 'object': 'model'}, {'id': 'mock-claude', 'object': 'model'}]})
         if path.endswith('/chat/completions'):
             return self.openai_chat(body, mode)
-        if path.endswith('/responses'):
+        if path.endswith('/responses') or path.endswith('/responses/compact'):
             return self.openai_responses(body, mode)
+        if path.endswith('/embeddings'):
+            texts = body.get('input') if isinstance(body.get('input'), list) else [body.get('input')]
+            out = {'object': 'list', 'model': body.get('model'), 'data': [{'object': 'embedding', 'index': i, 'embedding': [0.1, 0.2]} for i in range(len(texts))]}
+            if body.get('model') != 'mock-embed-nousage':
+                out['usage'] = {'prompt_tokens': 700, 'total_tokens': 700}
+            return self.send_json(200, out)
+        if path.endswith(':embedContent'):
+            return self.send_json(200, {'embedding': {'values': [0.3, 0.4]}})
+        if path.endswith(':batchEmbedContents'):
+            return self.send_json(200, {'embeddings': [{'values': [0.3, 0.4]} for _ in body.get('requests', [])]})
         if path.endswith('/systemone'):
             # Câu hỏi có "dùng <model> <độ tin cậy>" thì chọn đúng model đó
             m = re.search(r'dùng (\S+) ([\d.]+)', str(body.get('state')))
@@ -187,13 +198,25 @@ class H(BaseHTTPRequestHandler):
         model = body.get('model', 'mock')
         usage = {'input_tokens': 100, 'output_tokens': 25, 'total_tokens': 125, 'input_tokens_details': {'cached_tokens': 10}}
         out = [{'type': 'message', 'id': 'msg_1', 'role': 'assistant', 'status': 'completed', 'content': [{'type': 'output_text', 'text': REPLY, 'annotations': []}]}]
+        tool = wants_tool(body)
+        if tool:
+            out = [{'type': 'function_call', 'id': 'fc_1', 'call_id': 'call_1', 'name': 'get_weather', 'arguments': '{"city":"Hà Nội"}'}]
         resp = {'id': 'resp_1', 'object': 'response', 'created_at': int(time.time()), 'status': 'completed', 'model': model, 'output': out, 'usage': usage}
         if not body.get('stream'):
             return self.send_json(200, resp)
         self.start_stream()
         self.sse('response.created', {'type': 'response.created', 'response': dict(resp, status='in_progress', output=[], usage=None)})
-        for w in REPLY.split(' '):
-            self.sse('response.output_text.delta', {'type': 'response.output_text.delta', 'item_id': 'msg_1', 'output_index': 0, 'content_index': 0, 'delta': w + ' '})
+        if mode == 'earlyerr':
+            self.sse('response.failed', {'type': 'response.failed', 'response': dict(resp, status='failed', output=[], error={'code': 'server_error', 'message': 'boom before output (mock)'})})
+            return self.end_stream()
+        self.sse('response.output_item.added', {'type': 'response.output_item.added', 'output_index': 0, 'item': dict(out[0], arguments='') if tool else dict(out[0], content=[])})
+        if tool:
+            for part in ('{"city":', '"Hà Nội"}'):
+                self.sse('response.function_call_arguments.delta', {'type': 'response.function_call_arguments.delta', 'item_id': 'fc_1', 'output_index': 0, 'delta': part})
+        else:
+            for w in REPLY.split(' '):
+                self.sse('response.output_text.delta', {'type': 'response.output_text.delta', 'item_id': 'msg_1', 'output_index': 0, 'content_index': 0, 'delta': w + ' '})
+        self.sse('response.output_item.done', {'type': 'response.output_item.done', 'output_index': 0, 'item': out[0]})
         self.sse('response.completed', {'type': 'response.completed', 'response': resp})
         self.end_stream()
 

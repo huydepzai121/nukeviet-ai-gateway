@@ -136,7 +136,7 @@ class Thinking
     /**
      * Ghi yêu cầu suy nghĩ vào thân request gửi lên nhà cung cấp
      *
-     * @param string $wire openai|anthropic
+     * @param string $wire openai|anthropic|responses
      * @param array|null $entry Dòng của nhà cung cấp trong danh mục
      */
     public static function apply(object $body, string $wire, string $provider, ?array $entry, string $model, ?array $cfg): void
@@ -163,7 +163,7 @@ class Thinking
         if ($own !== null) {
             return $own;
         }
-        if ($caps['f'] !== null and !($wire === 'openai' and in_array($caps['f'], self::NATIVE_ONLY, true))) {
+        if ($caps['f'] !== null and !($wire !== 'anthropic' and in_array($caps['f'], self::NATIVE_ONLY, true))) {
             return $caps['f'];
         }
 

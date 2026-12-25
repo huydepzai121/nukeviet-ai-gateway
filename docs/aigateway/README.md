@@ -8,15 +8,15 @@ Module cổng API AI cho NukeViet 5 (nhánh `nukeviet5.0`). Thành viên site t�
 
 **Cổng API** (base URL `https://domain/v1`, dùng chung cho chuẩn OpenAI và Anthropic)
 - `POST /v1/messages`, `POST /v1/messages/count_tokens` theo chuẩn Anthropic.
-- `POST /v1/chat/completions`, `POST /v1/responses`, `GET /v1/models` theo chuẩn OpenAI.
+- `POST /v1/chat/completions`, `POST /v1/responses`, `POST /v1/responses/compact`, `POST /v1/embeddings`, `GET /v1/models` theo chuẩn OpenAI.
 - `POST /v1/systemone` cho model ra quyết định (Jev, Clef, Drex), chuyển thẳng câu hỏi và câu trả lời.
-- Hỗ trợ stream (SSE) và chuyển đổi qua lại giữa hai chuẩn, kể cả tool calling: client Anthropic gọi được upstream OpenAI và ngược lại.
+- Hỗ trợ stream (SSE) và chuyển đổi qua lại giữa ba chuẩn Chat Completions, Responses và Anthropic Messages, kể cả tool calling: client dùng chuẩn nào cũng gọi được mọi upstream.
 - Nhà cung cấp: Anthropic, OpenAI, Google Gemini (qua endpoint tương thích OpenAI), AWS Bedrock (ký SigV4 hoặc API key Bedrock, đọc luồng eventstream), và mọi base URL tương thích OpenAI hoặc Anthropic.
 - Nhiều upstream, có ưu tiên và trọng số, giới hạn số luồng song song cho từng upstream.
 - Tự chuyển sang upstream khác khi gặp lỗi 429/5xx/401 hoặc lỗi ngay đầu luồng, tạm nghỉ upstream lỗi trong một khoảng thời gian.
 - Combo model: một tên model đại diện cho nhiều model, chạy kiểu dự phòng, xoay vòng, Fusion hoặc Smart Router (xem phần Combo model).
 - Bị giới hạn tốc độ hoặc hết hạn mức thì upstream nghỉ tăng dần 2, 4, 8 giây, tối đa 5 phút.
-- Danh mục 61 nhà cung cấp gọi bằng khóa API, kèm danh sách model và giá tham khảo (xem phần Danh mục nhà cung cấp).
+- Danh mục 64 nhà cung cấp gọi bằng khóa API, kèm danh sách model và giá tham khảo (xem phần Danh mục nhà cung cấp).
 - Tiết kiệm token: rút gọn kết quả công cụ, bắt model trả lời ngắn, thêm lời nhắc riêng (xem phần Tiết kiệm token).
 - Sticky session: cùng một phiên hội thoại ưu tiên quay về cùng upstream để tận dụng prompt cache.
 - Đổi tên model (ví dụ `claude-3-5-sonnet=anthropic.claude-3-5-sonnet-20241022-v2:0` cho Bedrock), hỗ trợ ký tự đại diện `*` và `gpt-4o*`.
@@ -226,6 +226,23 @@ print(client.messages.create(model="claude-sonnet-4-5", max_tokens=256, messages
 
 Khóa có thể gửi qua `Authorization: Bearer`, `x-api-key` hoặc `x-goog-api-key`.
 
+## Responses API và embeddings
+
+`/v1/responses` chọn cách gọi theo loại upstream:
+
+| Loại upstream | Cách xử lý |
+|---|---|
+| OpenAI, Tương thích OpenAI Responses | Chuyển thẳng, không sửa nội dung |
+| Tương thích OpenAI, Gemini | Đổi sang Chat Completions rồi đổi câu trả lời về Responses |
+| Anthropic, Tương thích Anthropic, Bedrock | Đổi sang Anthropic Messages rồi đổi về Responses |
+| Trong danh mục | Chuyển thẳng nếu nhà cung cấp có Responses API cho model đó, không thì chuyển đổi |
+
+Chiều ngược lại, upstream chỉ có Responses API (loại **Tương thích OpenAI Responses**, Perplexity Agent, các model GPT, Grok, Muse của OpenCode và Meta) phục vụ được cả client Chat Completions và Anthropic. Nhóm công cụ (`namespace`) và công cụ nhận văn bản tự do (`custom`) của Codex CLI được khai báo thành hàm thường khi gửi đi, câu trả lời được đổi lại đúng tên và loại ban đầu.
+
+Trước đây upstream **Tương thích OpenAI** nhận nguyên request `/v1/responses`. Nay request được đổi sang Chat Completions, vì phần lớn máy chủ loại này không có Responses API. Máy chủ nào có và bạn muốn chuyển thẳng thì đổi loại upstream sang **Tương thích OpenAI Responses**.
+
+`/v1/embeddings` dùng được với OpenAI, Gemini, Tương thích OpenAI và các nhà cung cấp trong danh mục có embeddings (Voyage AI, Jina AI, Mistral, NVIDIA, OpenRouter, Together, Fireworks, Nebius, Venice, TokenRouter, Vercel AI Gateway, Ollama Local). Tiền tính theo giá đầu vào của model. Nhà cung cấp không báo số token (Gemini) thì hệ thống ước lượng 3,5 ký tự một token. Model embeddings không có trong giá tham khảo nên được thêm ở trạng thái tắt, bạn nhập giá rồi bật. Combo không áp dụng cho embeddings.
+
 ## Kiểm thử
 
 `tests/aigateway/mock_upstream.py` là upstream giả mô phỏng OpenAI, Anthropic và Bedrock (gồm cả eventstream có CRC), cùng các chế độ lỗi `/fail500`, `/fail503`, `/fail429`, `/fail401`, `/bad400`, `/earlyerr`, `/empty`, `/slow`. Không gọi nhà cung cấp thật nào và không tốn tiền.
@@ -257,13 +274,15 @@ Kết quả trên NukeViet 5 cài thử: **47/47 bài đạt**.
 
 `tests/aigateway/test_catalog.py` kiểm tra danh mục nhà cung cấp. Kết quả: **20/20 bài đạt**.
 
+`tests/aigateway/test_responses.py` kiểm tra `/v1/responses` trên mọi loại upstream, upstream chỉ có Responses API và `/v1/embeddings`. Kết quả: **41/41 bài đạt**.
+
 ## Ảnh chụp màn hình
 
 Trong `docs/aigateway/screenshots/` (`front-*.png` là phía người dùng với theme `aigateway`, `admin-*.png` là trang quản trị). Ảnh được chụp bằng trình duyệt nhẹ (QtWebKit) nên không hiện icon Font Awesome, hiệu ứng làm mờ nền và một số biểu đồ; trên trình duyệt thường các phần này hiển thị bình thường. Số liệu trong ảnh là dữ liệu từ lần chạy kiểm thử với upstream giả.
 
 ## Lưu ý và giới hạn
 
-- `/v1/responses` chỉ chuyển tới upstream chuẩn OpenAI (OpenAI hoặc tương thích OpenAI có hỗ trợ Responses API), chưa chuyển đổi sang Anthropic hay Bedrock.
+- Khi `/v1/responses` phải chuyển đổi, công cụ dựng sẵn của OpenAI (`web_search`, `file_search`...) và `previous_response_id` bị bỏ vì upstream không có chức năng tương ứng. Client cần gửi đủ lịch sử hội thoại trong `input` như Codex CLI vẫn làm.
 - Điểm vào `aigw.php` nạp `mainfile.php` của NukeViet nên vẫn có thể đặt cookie phiên; gateway không dùng phiên và đóng phiên ngay để request chạy song song.
 - Số token của `count_tokens` lấy từ upstream Anthropic; với upstream OpenAI là ước lượng.
 - Giới hạn tốc độ dùng bảng MySQL, phù hợp một máy chủ hoặc vài máy dùng chung CSDL.
@@ -271,7 +290,7 @@ Trong `docs/aigateway/screenshots/` (`front-*.png` là phía người dùng vớ
 
 ## Giấy phép
 
-GNU/GPL phiên bản 2 trở lên, như NukeViet. Phần combo, tiết kiệm token, danh mục nhà cung cấp, giá tham khảo, phân loại lỗi và bảng khả năng model chuyển từ [9Router](https://github.com/decolua/9router), Copyright (c) 2024-2026 decolua and contributors, theo giấy phép MIT:
+GNU/GPL phiên bản 2 trở lên, như NukeViet. Phần combo, chuyển đổi Responses API, embeddings, tiết kiệm token, danh mục nhà cung cấp, giá tham khảo, phân loại lỗi và bảng khả năng model chuyển từ [9Router](https://github.com/decolua/9router), Copyright (c) 2024-2026 decolua and contributors, theo giấy phép MIT:
 
 > Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 >

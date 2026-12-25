@@ -30,7 +30,7 @@ class ProviderRules
     private const REASONING_FIELDS = ['reasoning_content', 'reasoning', 'reasoning_details'];
 
     /**
-     * @param string $wire openai|anthropic, định dạng của thân request
+     * @param string $wire openai|anthropic|responses, định dạng của thân request
      * @param string $clientModel Tên model client gọi
      */
     public static function apply(string $raw, string $wire, array $up, string $clientModel, ?array $intent, bool $stream): string
@@ -46,8 +46,10 @@ class ProviderRules
         if ($entry !== null) {
             if ($wire === 'openai') {
                 self::openai($body, $id, $entry, $model, $clientModel, $stream);
-            } else {
+            } elseif ($wire === 'anthropic') {
                 self::anthropic($body, $id, $entry, $model);
+            } else {
+                self::responses($body, $id);
             }
             self::echoReasoning($body, $entry, $model);
         }
@@ -124,6 +126,20 @@ class ProviderRules
                     unset($body->stop);
                 }
                 break;
+        }
+    }
+
+    /**
+     * OpenCode chuyển request qua nhiều tài khoản nên không đọc được phần suy nghĩ mã hóa của lượt trước
+     */
+    private static function responses(object $body, string $id): void
+    {
+        if (!in_array($id, ['opencode-go', 'opencode-zen'], true)) {
+            return;
+        }
+        $body->store = false;
+        if (is_array($body->input ?? null)) {
+            $body->input = array_values(array_filter($body->input, fn ($item) => ($item->type ?? '') !== 'reasoning'));
         }
     }
 
