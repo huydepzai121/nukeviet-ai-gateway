@@ -119,6 +119,7 @@ $tpl->assign('WALLET_READY', $aigw_billing->walletReady());
 $tpl->assign('WEBHOOK_URL', nv_aigw_webhook_url());
 $tpl->assign('REWRITE_APACHE', nv_aigw_apache_rule_exists());
 $tpl->assign('REWRITE_WORKS', nv_aigw_base_url_works());
+$tpl->assign('REWRITE_BETA', nv_aigw_base_url_works('beta'));
 $tpl->assign('NGINX_RULE', nv_aigw_nginx_rule());
 $tpl->assign('APACHE_RULE', nv_aigw_apache_rule());
 $contents = $tpl->fetch('config.tpl');

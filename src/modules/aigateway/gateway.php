@@ -35,7 +35,7 @@ if (!empty($_SERVER['PATH_INFO'])) {
 } elseif (isset($_GET['_p'])) {
     $aigw_path = (string) $_GET['_p'];
 }
-$aigw_path = preg_replace('#[^a-zA-Z0-9/_\-.:@]#', '', $aigw_path);
+$aigw_path = preg_replace('#[^a-zA-Z0-9/_\-.:@()]#', '', $aigw_path);
 
 $kernel = new NukeViet\Module\aigateway\Gateway\Kernel(
     $db,

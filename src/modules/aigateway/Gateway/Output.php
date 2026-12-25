@@ -10,6 +10,8 @@ declare(strict_types=1);
 
 namespace NukeViet\Module\aigateway\Gateway;
 
+use NukeViet\Module\aigateway\Gateway\Convert\Dialect;
+
 if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
 }
@@ -22,6 +24,9 @@ class Output
     public bool $started = false;
     public bool $aborted = false;
     public int $firstByteAt = 0;
+
+    /** Định dạng riêng của client Gemini, Ollama. null thì gửi nguyên câu trả lời */
+    public ?Dialect $dialect = null;
 
     /**
      * Thời gian tối đa giữ luồng để chờ nội dung, quá hạn thì gửi luôn (giống 9Router)
@@ -65,6 +70,10 @@ class Output
         }
         $this->discard();
         $this->started = true;
+        if ($this->dialect !== null) {
+            $arr = json_decode(is_string($data) ? $data : Json::encode($data), true);
+            $data = is_array($arr) ? (string) json_encode($this->dialect->json($status, $arr), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : $data;
+        }
         http_response_code($status);
         header('Content-Type: application/json; charset=utf-8');
         header('Cache-Control: no-store');
@@ -179,7 +188,7 @@ class Output
         $this->started = true;
         $this->firstByteAt = (int) (microtime(true) * 1000);
         http_response_code(200);
-        header('Content-Type: text/event-stream; charset=utf-8');
+        header('Content-Type: ' . ($this->dialect->type ?? 'text/event-stream; charset=utf-8'));
         header('Cache-Control: no-cache');
         header('Connection: keep-alive');
         header('X-Accel-Buffering: no');
@@ -208,8 +217,19 @@ class Output
             return;
         }
         $this->startSse();
-        echo $text;
+        echo $this->dialect === null ? $text : $this->dialect->stream($text);
         $this->flush();
+    }
+
+    /**
+     * Gửi phần cuối luồng của định dạng riêng, gọi khi đã nhận đủ câu trả lời
+     */
+    public function finish(): void
+    {
+        if ($this->dialect !== null and $this->started and !$this->aborted) {
+            echo $this->dialect->finish();
+            $this->flush();
+        }
     }
 
     private function flush(): void

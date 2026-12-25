@@ -86,7 +86,7 @@ function nv_aigw_find_user(string $q): array
 }
 
 /**
- * Khối rule Apache đưa /v1/* về aigw.php, đặt ngoài khối NUKEVIET_* nên hệ thống không ghi đè khi lưu cấu hình rewrite
+ * Khối rule Apache đưa /v1/* và /v1beta/* về aigw.php, đặt ngoài khối NUKEVIET_* nên hệ thống không ghi đè khi lưu cấu hình rewrite
  */
 function nv_aigw_apache_rule(): string
 {
@@ -94,7 +94,7 @@ function nv_aigw_apache_rule(): string
         . "<IfModule mod_rewrite.c>\n"
         . "  RewriteEngine On\n"
         . '  RewriteBase ' . NV_BASE_SITEURL . "\n"
-        . "  RewriteRule ^v1(/.*)?$ aigw.php?_p=v1$1 [L,QSA]\n"
+        . "  RewriteRule ^(v1(?:beta)?(?:/.*)?)$ aigw.php?_p=$1 [L,QSA]\n"
         . "</IfModule>\n"
         . "#AIGATEWAY_END\n";
 }
@@ -109,6 +109,9 @@ function nv_aigw_nginx_rule(): string
     return "location ^~ {$base}v1/ {\n"
         . "    rewrite ^{$base}v1/(.*)\$ {$base}aigw.php?_p=v1/\$1 last;\n"
         . "}\n"
+        . "location ^~ {$base}v1beta/ {\n"
+        . "    rewrite ^{$base}v1beta/(.*)\$ {$base}aigw.php?_p=v1beta/\$1 last;\n"
+        . "}\n"
         . "location = {$base}aigw.php {\n"
         . "    include fastcgi_params;\n"
         . "    fastcgi_param SCRIPT_FILENAME \$document_root{$base}aigw.php;\n"
@@ -119,7 +122,7 @@ function nv_aigw_nginx_rule(): string
 }
 
 /**
- * Trạng thái rule rewrite trong .htaccess: null nếu máy chủ không phải Apache
+ * Trạng thái rule rewrite trong .htaccess: null nếu máy chủ không phải Apache, false khi chưa có hoặc là bản cũ thiếu /v1beta
  */
 function nv_aigw_apache_rule_exists(): ?bool
 {
@@ -130,7 +133,7 @@ function nv_aigw_apache_rule_exists(): ?bool
     }
     $file = NV_ROOTDIR . '/.htaccess';
 
-    return file_exists($file) and str_contains((string) file_get_contents($file), '#AIGATEWAY_START');
+    return file_exists($file) and str_contains((string) file_get_contents($file), 'aigw.php?_p=$1');
 }
 
 /**
@@ -155,13 +158,15 @@ function nv_aigw_apache_rule_write(): bool
 
 /**
  * Gọi thử base URL từ máy chủ để xem rule rewrite đã chạy chưa
+ *
+ * @param string $suffix Rỗng là /v1, beta là /v1beta cho client Gemini
  */
-function nv_aigw_base_url_works(): bool
+function nv_aigw_base_url_works(string $suffix = ''): bool
 {
     if (!function_exists('curl_init')) {
         return false;
     }
-    $ch = curl_init(nv_aigw_gateway_url() . '/status');
+    $ch = curl_init(nv_aigw_gateway_url() . $suffix . '/status');
     curl_setopt_array($ch, [
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_TIMEOUT => 4,

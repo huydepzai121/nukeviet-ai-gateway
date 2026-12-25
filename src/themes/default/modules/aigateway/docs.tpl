@@ -54,6 +54,9 @@ x-api-key: sk-aigw-...</code></pre></div>
                                     <tr><td><span class="aigw-method aigw-method-post">POST</span></td><td><code>/v1/responses</code></td><td>OpenAI Responses</td></tr>
                                     <tr><td><span class="aigw-method aigw-method-post">POST</span></td><td><code>/v1/messages</code></td><td>Anthropic Messages</td></tr>
                                     <tr><td><span class="aigw-method aigw-method-post">POST</span></td><td><code>/v1/messages/count_tokens</code></td><td>Anthropic</td></tr>
+                                    <tr><td><span class="aigw-method aigw-method-post">POST</span></td><td><code>/v1beta/models/{literal}{model}{/literal}:generateContent</code></td><td>Google Gemini</td></tr>
+                                    <tr><td><span class="aigw-method aigw-method-post">POST</span></td><td><code>/v1beta/models/{literal}{model}{/literal}:streamGenerateContent</code></td><td>Google Gemini (stream)</td></tr>
+                                    <tr><td><span class="aigw-method aigw-method-post">POST</span></td><td><code>/v1/api/chat</code></td><td>Ollama</td></tr>
                                     <tr><td><span class="aigw-method aigw-method-post">POST</span></td><td><code>/v1/embeddings</code></td><td>OpenAI Embeddings</td></tr>
                                     <tr><td><span class="aigw-method aigw-method-post">POST</span></td><td><code>/v1/images/generations</code></td><td>{$LANG->getModule('kind_image')}</td></tr>
                                     <tr><td><span class="aigw-method aigw-method-post">POST</span></td><td><code>/v1/audio/speech</code></td><td>{$LANG->getModule('kind_tts')}</td></tr>

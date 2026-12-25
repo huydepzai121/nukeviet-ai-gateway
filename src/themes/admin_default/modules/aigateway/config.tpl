@@ -27,7 +27,16 @@
                                 <span class="badge text-bg-danger">{$LANG->getModule('rewrite_fail')}</span>
                                 {/if}
                             </div>
-                            {if not $REWRITE_WORKS}
+                            <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+                                <span class="small text-body-secondary">{$LANG->getModule('rewrite_beta')}:</span>
+                                <code>{$GATEWAY_URL|escape:'html'}beta</code>
+                                {if $REWRITE_BETA}
+                                <span class="badge text-bg-success">{$LANG->getModule('rewrite_ok')}</span>
+                                {else}
+                                <span class="badge text-bg-warning">{$LANG->getModule('rewrite_fail')}</span>
+                                {/if}
+                            </div>
+                            {if not $REWRITE_WORKS or not $REWRITE_BETA}
                             <div class="small mb-2">{$LANG->getModule('rewrite_help')}</div>
                             {if $REWRITE_APACHE === false}
                             <button type="button" class="btn btn-sm btn-primary mb-2" data-aigw-action="rewrite"><i class="fa-solid fa-wand-magic-sparkles" data-icon="fa-wand-magic-sparkles"></i> {$LANG->getModule('rewrite_write')}</button>
