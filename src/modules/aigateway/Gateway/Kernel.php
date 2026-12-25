@@ -782,6 +782,8 @@ class Kernel
             $arr['model'] = $upModel;
             $body = Json::encode($arr);
         }
+        $off = $this->headers['x-aigw-token-saver'] ?? ($this->headers['x-9router-token-saver'] ?? '');
+        $body = TokenSaver::apply($body, $upFormat, $this->config, strtolower($off) !== 'off');
         $timeout = max(30, (int) $up['timeout']);
 
         if ($provider === 'bedrock') {
