@@ -18,6 +18,7 @@ use NukeViet\Module\aigateway\Gateway\Convert\Requests;
 use NukeViet\Module\aigateway\Gateway\Convert\Responses;
 use NukeViet\Module\aigateway\Gateway\Convert\Usage;
 use NukeViet\Module\aigateway\Shared\Billing;
+use NukeViet\Module\aigateway\Shared\Combos;
 use NukeViet\Module\aigateway\Shared\Keys;
 use NukeViet\Module\aigateway\Shared\Pricing;
 use NukeViet\Module\aigateway\Shared\Settings;
@@ -49,6 +50,8 @@ class Kernel
     private Billing $billing;
     private string $clientIp;
     private string $userAgent;
+    private int $attempts = 0;
+    private ?array $lastUpstream = null;
 
     public function __construct($db, string $dbPrefix, string $moduleData, $crypt, string $clientIp = '', string $userAgent = '')
     {
@@ -166,6 +169,11 @@ class Kernel
     {
         $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
         $list = [];
+        foreach (Combos::all($this->db, $this->table) as $combo) {
+            if ((int) $combo['is_public'] === 1 and Keys::modelAllowed((string) $key['allowed_models'], $combo['name'])) {
+                $list[] = ['model' => $combo['name'], 'title' => $combo['title'], 'vendor' => 'combo', 'add_time' => $combo['add_time']];
+            }
+        }
         foreach (Pricing::all($this->db, $this->table) as $row) {
             if ((int) $row['status'] !== 1 or (int) $row['is_public'] !== 1 or !Keys::modelAllowed((string) $key['allowed_models'], $row['model'])) {
                 continue;
@@ -207,7 +215,11 @@ class Kernel
         $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
         [$req, $raw] = $this->body();
         $model = (string) ($req['model'] ?? '');
-        foreach ($this->router->candidates($model, 'anthropic', null) as $up) {
+        $candidates = [];
+        foreach (ComboRunner::leaves(Combos::all($this->db, $this->table), $model) as $leaf) {
+            $candidates = array_merge($candidates, $this->router->candidates($leaf, 'anthropic', null));
+        }
+        foreach ($candidates as $up) {
             if ($up['provider'] === 'bedrock' or $up['api_format'] !== 'anthropic' or !empty($up['_busy'])) {
                 continue;
             }
@@ -266,9 +278,10 @@ class Kernel
         if (!Keys::modelAllowed((string) $key['allowed_models'], $model)) {
             throw new ApiError(403, 'permission_error', 'This API key is not allowed to use model ' . $model);
         }
-        $price = Pricing::find($this->db, $this->table, $model);
-        if ($price === null and empty($this->config['allow_unknown_models'])) {
-            throw new ApiError(404, 'not_found_error', 'Model ' . $model . ' is not available');
+        $combos = Combos::all($this->db, $this->table);
+        $isCombo = isset($combos[$model]);
+        if (!$isCombo) {
+            $this->price($model);
         }
         $userid = (int) $key['userid'];
         if (!$this->billing->canSpend($userid)) {
@@ -280,47 +293,157 @@ class Kernel
 
         $stream = !empty($req['stream']);
         $session = $this->sessionHash($req, $key, $model);
+        $this->attempts = 0;
+        $this->lastUpstream = null;
+        if ($isCombo) {
+            $runner = new ComboRunner(
+                $this->db,
+                $this->table,
+                $combos,
+                (int) $this->config['combo_sticky_limit'],
+                function (array $q, string $r, string $m) use ($clientFormat, $session, $inflight) {
+                    try {
+                        return $this->runModel($clientFormat, $q, $r, $m, $session, $inflight, true);
+                    } catch (ApiError $e) {
+                        return ComboRunner::fail($e->status, $e->getMessage());
+                    }
+                },
+                fn (array $q, string $r, array $models) => $this->runPanel($clientFormat, $q, $r, $models)
+            );
+            $result = $runner->run($model, $req, $raw);
+        } else {
+            $result = $this->runModel($clientFormat, $req, $raw, $model, $session, $inflight, false);
+        }
+
+        $statusCode = 200;
+        if ($result['ok']) {
+            if (isset($result['body'])) {
+                $this->out->json(200, $result['body']);
+            } else {
+                $this->out->release();
+            }
+        } else {
+            $status = (int) $result['status'];
+            if (($result['errno'] ?? 0) !== 0 or $status === 0) {
+                $status = 502;
+            }
+            if (!$this->out->started and !empty($result['retry_at'])) {
+                header('Retry-After: ' . max(1, (int) $result['retry_at'] - time()));
+            }
+            $this->out->error($errFormat, $status, $result['type'] ?? self::errorType($status), (string) $result['message']);
+            $statusCode = $status;
+        }
+
+        // Tính tiền theo model thật sự trả lời; fusion cộng cả hội đồng và giám khảo
+        $usageArr = (new Usage())->toArray();
+        $costUsd = 0.0;
+        foreach ($result['spent'] ?? [] as $spent) {
+            $costUsd += Pricing::costUsd($spent['price'], $spent['usage']);
+            foreach ($spent['usage'] as $k => $v) {
+                $usageArr[$k] += $v;
+            }
+        }
+        $charge = $costUsd > 0 ? Pricing::toCharge($costUsd, $this->config) : 0.0;
+        if ($charge > 0) {
+            $this->billing->charge($userid, $charge);
+        }
+        $this->updateKey($key, $usageArr, $charge);
+        $up = $result['upstream'] ?? $this->lastUpstream;
+        $ttft = (int) ($result['ttft'] ?? 0);
+        $this->log([
+            'key_id' => (int) $key['id'],
+            'userid' => $userid,
+            'upstream_id' => (int) ($up['id'] ?? 0),
+            'endpoint' => $clientFormat === 'anthropic' ? 'messages' : ($clientFormat === 'responses' ? 'responses' : 'chat'),
+            'model' => $result['model'] ?? $model,
+            'combo' => $isCombo ? $model : '',
+            'upstream_model' => $up['upstream_model'] ?? '',
+            'is_stream' => $stream ? 1 : 0,
+            'status_code' => $statusCode,
+            'attempts' => min(255, $this->attempts),
+            'usage' => $usageArr,
+            'cost_usd' => $costUsd,
+            'charged' => $charge,
+            'duration_ms' => (int) round((microtime(true) - $started) * 1000),
+            'ttft_ms' => $ttft > 0 ? max(0, $ttft - (int) round($started * 1000)) : 0,
+            'error' => $result['ok'] ? ($this->out->aborted ? 'client disconnected' : '') : (string) $result['message']
+        ]);
+        $this->limiter->release($inflight);
+    }
+
+    /**
+     * Giá của model, model chưa khai báo thì từ chối (trừ khi cấu hình cho phép)
+     *
+     * @throws ApiError
+     */
+    private function price(string $model): ?array
+    {
+        $price = Pricing::find($this->db, $this->table, $model);
+        if ($price === null and empty($this->config['allow_unknown_models'])) {
+            throw new ApiError(404, 'not_found_error', 'Model ' . $model . ' is not available');
+        }
+
+        return $price;
+    }
+
+    /**
+     * Gọi một model, lần lượt qua các upstream phục vụ model đó
+     *
+     * @param bool $inCombo Trong combo: bỏ qua upstream đang nghỉ và giữ luồng tới khi có nội dung
+     * @return array outcome, xem ComboRunner
+     * @throws ApiError
+     */
+    private function runModel(string $clientFormat, array $req, string $raw, string $model, string $session, int $inflight, bool $inCombo): array
+    {
+        $price = $this->price($model);
+        $stream = !empty($req['stream']);
         $candidates = $this->router->candidates($model, $clientFormat, $session);
         if (empty($candidates)) {
             throw new ApiError(404, 'not_found_error', 'No upstream is configured for model ' . $model);
         }
+        if ($inCombo) {
+            [$candidates, $resting] = self::splitReady($candidates);
+            if (empty($candidates)) {
+                return $resting;
+            }
+        }
 
         $maxAttempts = max(1, (int) $this->config['max_attempts']);
-        $attempts = 0;
-        $usage = new Usage();
-        $last = ['status' => 503, 'type' => 'overloaded_error', 'message' => 'All upstreams are unavailable'];
-        $okUpstream = null;
-        $ttft = 0;
-        $statusCode = 0;
-
-        foreach ($candidates as $up) {
-            if ($attempts >= $maxAttempts) {
-                break;
-            }
-            $attempts++;
+        $last = ComboRunner::fail(503, 'All upstreams are unavailable');
+        foreach (array_slice($candidates, 0, $maxAttempts) as $up) {
+            $this->attempts++;
+            $this->lastUpstream = $up;
             $upId = (int) $up['id'];
             $this->limiter->setUpstream($inflight, $upId);
             try {
                 $prep = $this->buildRequest($clientFormat, $req, $raw, $up, $stream);
             } catch (ApiError $e) {
                 $this->router->markFailure($upId, 0, $e->getMessage());
-                $last = ['status' => 502, 'type' => 'api_error', 'message' => $e->getMessage()];
+                $last = ComboRunner::fail(502, $e->getMessage());
                 continue;
             }
             $usage = new Usage();
-            $result = $stream
-                ? $this->runStream($clientFormat, $prep, $up, $model, $req, $usage)
-                : $this->runPlain($clientFormat, $prep, $up, $model, $usage);
-            $statusCode = $result['status'];
-
-            if ($result['ok']) {
-                $okUpstream = $up;
-                $ttft = $result['ttft'] ?? 0;
-                $this->router->markSuccess($upId);
-                break;
+            if ($stream) {
+                $inCombo && $this->out->hold();
+                $result = $this->runStream($clientFormat, $prep, $up, $model, $req, $usage);
+            } else {
+                $result = $this->runPlain($clientFormat, $prep, $model, $usage);
             }
+            if ($result['ok']) {
+                $this->router->markSuccess($upId);
+                $this->router->stickySet($session, $upId);
+
+                return $result + [
+                    'model' => $model,
+                    'upstream' => $up,
+                    'spent' => [['price' => $price, 'usage' => $usage->toArray()]],
+                    'empty' => $stream && $this->out->holding,
+                    'finish' => $this->out->heldFinish
+                ];
+            }
+            $this->out->discard();
             $last = $result;
-            $retry = Router::retryable($result['status'], $result['errno'] ?? 0);
+            $retry = Router::retryable($result['status'], $result['errno'] ?? 0, $result['message']);
             if ($retry) {
                 $this->router->markFailure($upId, $result['status'], $result['message']);
             }
@@ -329,45 +452,80 @@ class Kernel
             }
         }
 
-        if (!$this->out->started) {
-            $type = $last['type'] ?? self::errorType((int) $last['status']);
-            $status = (int) $last['status'] ?: 502;
-            if (($last['errno'] ?? 0) !== 0 or $status === 0) {
-                $status = 502;
-            }
-            $this->out->error($errFormat, $status, $type, (string) $last['message']);
-            $statusCode = $status;
-        }
+        return $last;
+    }
 
-        // Tính tiền và ghi log
-        $usageArr = $usage->toArray();
-        $costUsd = $usage->seen ? Pricing::costUsd($price, $usageArr) : 0.0;
-        $charge = $costUsd > 0 ? Pricing::toCharge($costUsd, $this->config) : 0.0;
-        if ($charge > 0) {
-            $this->billing->charge($userid, $charge);
+    /**
+     * Bỏ các upstream đang nghỉ hoặc hết chỗ
+     *
+     * @return array [upstream sẵn sàng, outcome lỗi dùng khi không còn upstream nào]
+     */
+    private static function splitReady(array $candidates): array
+    {
+        $ready = array_values(array_filter($candidates, fn ($up) => !$up['_cooling']));
+        $until = array_filter(array_map(fn ($up) => (int) $up['cooldown_until'], $candidates), fn ($t) => $t > time());
+
+        return [$ready, ComboRunner::fail(503, 'All upstreams of this model are cooling down', empty($until) ? time() + 1 : min($until))];
+    }
+
+    /**
+     * Hội đồng fusion: hỏi các model cùng lúc, đủ số câu trả lời tối thiểu thì chỉ chờ thêm một khoảng ngắn
+     *
+     * @param string[] $models
+     * @return array outcome theo tên model
+     */
+    private function runPanel(string $clientFormat, array $req, string $raw, array $models): array
+    {
+        $seats = [];
+        $out = [];
+        foreach ($models as $model) {
+            try {
+                $price = $this->price($model);
+                [$ready] = self::splitReady($this->router->candidates($model, $clientFormat, null));
+                $seats[$model] = ['price' => $price, 'queue' => array_slice($ready, 0, max(1, (int) $this->config['max_attempts'])), 'up' => null, 'prep' => null];
+            } catch (ApiError $e) {
+                // Model không dùng được, bỏ khỏi hội đồng
+            }
         }
-        $this->updateKey($key, $usageArr, $charge);
-        if ($okUpstream !== null) {
-            $this->router->stickySet($session, (int) $okUpstream['id']);
-        }
-        $this->log([
-            'key_id' => (int) $key['id'],
-            'userid' => $userid,
-            'upstream_id' => $okUpstream ? (int) $okUpstream['id'] : (isset($up) ? (int) $up['id'] : 0),
-            'endpoint' => $clientFormat === 'anthropic' ? 'messages' : ($clientFormat === 'responses' ? 'responses' : 'chat'),
-            'model' => $model,
-            'upstream_model' => $okUpstream['upstream_model'] ?? ($up['upstream_model'] ?? ''),
-            'is_stream' => $stream ? 1 : 0,
-            'status_code' => $okUpstream ? 200 : $statusCode,
-            'attempts' => $attempts,
-            'usage' => $usageArr,
-            'cost_usd' => $costUsd,
-            'charged' => $charge,
-            'duration_ms' => (int) round((microtime(true) - $started) * 1000),
-            'ttft_ms' => $ttft > 0 ? max(0, $ttft - (int) round($started * 1000)) : 0,
-            'error' => $okUpstream ? ($this->out->aborted ? 'client disconnected' : '') : (string) $last['message']
-        ]);
-        $this->limiter->release($inflight);
+        $next = function (string $model) use (&$seats, $clientFormat, $req, $raw): ?array {
+            while ($up = array_shift($seats[$model]['queue'])) {
+                $this->attempts++;
+                $this->lastUpstream = $up;
+                try {
+                    $prep = $this->buildRequest($clientFormat, $req, $raw, $up, false);
+                } catch (ApiError $e) {
+                    $this->router->markFailure((int) $up['id'], 0, $e->getMessage());
+                    continue;
+                }
+                $seats[$model]['up'] = $up;
+                $seats[$model]['prep'] = $prep;
+
+                return $prep;
+            }
+
+            return null;
+        };
+        $done = function (string $model, array $res) use (&$seats, &$out, $clientFormat): string {
+            $up = $seats[$model]['up'];
+            $usage = new Usage();
+            $result = $this->readPlain($clientFormat, $seats[$model]['prep'], $model, $usage, $res);
+            if ($result['ok']) {
+                $this->router->markSuccess((int) $up['id']);
+                $out[$model] = $result + ['model' => $model, 'upstream' => $up, 'spent' => [['price' => $seats[$model]['price'], 'usage' => $usage->toArray()]]];
+
+                return 'ok';
+            }
+            if (Router::retryable($result['status'], $result['errno'], $result['message'])) {
+                $this->router->markFailure((int) $up['id'], $result['status'], $result['message']);
+
+                return 'retry';
+            }
+
+            return 'fail';
+        };
+        UpstreamClient::pool(array_keys($seats), $next, $done, min(ComboRunner::MIN_PANEL, count($models)), ComboRunner::STRAGGLER_GRACE_MS, ComboRunner::PANEL_TIMEOUT_MS);
+
+        return $out;
     }
 
     private static function errorType(int $status): string
@@ -560,9 +718,16 @@ class Kernel
     /**
      * Request không stream
      */
-    private function runPlain(string $clientFormat, array $prep, array $up, string $model, Usage $usage): array
+    private function runPlain(string $clientFormat, array $prep, string $model, Usage $usage): array
     {
-        $res = UpstreamClient::send($prep['url'], $prep['headers'], $prep['body'], $prep['timeout']);
+        return $this->readPlain($clientFormat, $prep, $model, $usage, UpstreamClient::send($prep['url'], $prep['headers'], $prep['body'], $prep['timeout']));
+    }
+
+    /**
+     * Đọc phản hồi không stream, đổi sang định dạng của client
+     */
+    private function readPlain(string $clientFormat, array $prep, string $model, Usage $usage, array $res): array
+    {
         if ($res['errno'] !== 0 or $res['status'] < 200 or $res['status'] >= 300) {
             return $this->failure($res);
         }
@@ -580,9 +745,14 @@ class Kernel
             $usage->addOpenai($json['usage'] ?? []);
             $body = $clientFormat === 'openai' ? $res['body'] : Responses::openaiToAnthropic($json, $model);
         }
-        $this->out->json(200, $body);
 
-        return ['ok' => true, 'status' => 200, 'ttft' => (int) (microtime(true) * 1000)];
+        return [
+            'ok' => true,
+            'status' => 200,
+            'ttft' => (int) (microtime(true) * 1000),
+            'body' => is_string($body) ? $body : Json::encode($body),
+            'zero' => ComboRunner::isZeroContent(is_string($body) ? $json : $body)
+        ];
     }
 
     private function failure(array $res): array
@@ -741,7 +911,11 @@ class Kernel
         if ($res['status'] < 200 or $res['status'] >= 300 or ($res['errno'] !== 0 and !$out->started)) {
             return $this->failure($res);
         }
-        if (!$out->started) {
+        if ($out->holding and $res['errno'] !== 0) {
+            // Đứt kết nối khi chưa có nội dung: client chưa nhận gì nên còn thử được upstream khác
+            return $this->failure($res);
+        }
+        if (!$out->started and !$out->hasHeld()) {
             return ['ok' => false, 'status' => 502, 'errno' => 0, 'type' => 'api_error', 'message' => 'Upstream returned an empty stream'];
         }
 
@@ -783,15 +957,16 @@ class Kernel
 
     private function log(array $d): void
     {
-        $sth = $this->db->prepare('INSERT INTO ' . $this->table . '_logs (key_id, userid, upstream_id, endpoint, model, upstream_model, is_stream, status_code, attempts,
+        $sth = $this->db->prepare('INSERT INTO ' . $this->table . '_logs (key_id, userid, upstream_id, endpoint, model, combo, upstream_model, is_stream, status_code, attempts,
             input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost_usd, charged, duration_ms, ttft_ms, client_ip, user_agent, error, add_time)
-            VALUES (:key_id, :userid, :upstream_id, :endpoint, :model, :upstream_model, :is_stream, :status_code, :attempts,
+            VALUES (:key_id, :userid, :upstream_id, :endpoint, :model, :combo, :upstream_model, :is_stream, :status_code, :attempts,
             :inp, :outp, :cw, :cr, :cost, :charged, :dur, :ttft, :ip, :ua, :err, :t)');
         foreach (['key_id', 'userid', 'upstream_id', 'is_stream', 'status_code', 'attempts'] as $k) {
             $sth->bindValue(':' . $k, (int) $d[$k], \PDO::PARAM_INT);
         }
         $sth->bindValue(':endpoint', $d['endpoint'], \PDO::PARAM_STR);
         $sth->bindValue(':model', mb_substr($d['model'], 0, 150), \PDO::PARAM_STR);
+        $sth->bindValue(':combo', mb_substr($d['combo'], 0, 150), \PDO::PARAM_STR);
         $sth->bindValue(':upstream_model', mb_substr($d['upstream_model'], 0, 190), \PDO::PARAM_STR);
         $sth->bindValue(':inp', $d['usage']['input'], \PDO::PARAM_INT);
         $sth->bindValue(':outp', $d['usage']['output'], \PDO::PARAM_INT);

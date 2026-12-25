@@ -9,8 +9,11 @@ Hỗ trợ:
 
 Tiền tố đường dẫn để giả lập sự cố (đặt trong Base URL của upstream):
   /fail503/...  luôn trả 503        /fail429/...  luôn trả 429
+  /fail500/...  luôn trả 500
   /fail401/...  luôn trả 401        /earlyerr/... stream trả lỗi ngay đầu luồng
   /slow/...     chờ 2 giây rồi mới trả lời
+  /empty/...    trả 200 nhưng không có nội dung (chỉ OpenAI chat)
+  /bad400/...   luôn trả 400, từ chối chính request đó
 
 Mỗi request được ghi vào file JSONL (--log) để script kiểm tra đọc lại.
 Chạy: python3 mock_upstream.py --port 9100 --log /tmp/mock.jsonl
@@ -92,7 +95,7 @@ class H(BaseHTTPRequestHandler):
     def route(self, method):
         path = self.path.split('?')[0]
         mode = ''
-        for m in ('fail503', 'fail429', 'fail401', 'earlyerr', 'slow'):
+        for m in ('fail500', 'fail503', 'fail429', 'fail401', 'earlyerr', 'slow', 'empty', 'bad400'):
             if path.startswith('/' + m + '/'):
                 mode = m
                 path = path[len(m) + 1:]
@@ -108,6 +111,10 @@ class H(BaseHTTPRequestHandler):
             time.sleep(2)
         if mode == 'fail503':
             return self.send_json(503, {'error': {'message': 'upstream overloaded (mock)', 'type': 'server_error'}})
+        if mode == 'fail500':
+            return self.send_json(500, {'error': {'message': 'internal error (mock)', 'type': 'server_error'}})
+        if mode == 'bad400':
+            return self.send_json(400, {'error': {'message': 'unsupported parameter (mock)', 'type': 'invalid_request_error'}})
         if mode == 'fail429':
             return self.send_json(429, {'error': {'message': 'rate limited (mock)', 'type': 'rate_limit_error'}})
         if mode == 'fail401':
@@ -142,15 +149,19 @@ class H(BaseHTTPRequestHandler):
             msg = {'role': 'assistant', 'content': None if tool else REPLY}
             if tool:
                 msg['tool_calls'] = [{'id': 'call_1', 'type': 'function', 'function': {'name': 'get_weather', 'arguments': '{"city":"Hà Nội"}'}}]
+            if mode == 'empty':
+                msg = {'role': 'assistant', 'content': ''}
             return self.send_json(200, {'id': 'chatcmpl-1', 'object': 'chat.completion', 'created': int(time.time()), 'model': model,
-                                        'choices': [{'index': 0, 'message': msg, 'finish_reason': 'tool_calls' if tool else 'stop'}], 'usage': usage})
+                                        'choices': [{'index': 0, 'message': msg, 'finish_reason': None if mode == 'empty' else 'tool_calls' if tool else 'stop'}], 'usage': usage})
         self.start_stream()
         if mode == 'earlyerr':
             self.sse(None, {'error': {'message': 'boom before output (mock)', 'type': 'server_error'}})
             return self.end_stream()
         base = {'id': 'chatcmpl-1', 'object': 'chat.completion.chunk', 'created': int(time.time()), 'model': model}
         self.sse(None, dict(base, choices=[{'index': 0, 'delta': {'role': 'assistant', 'content': ''}, 'finish_reason': None}]))
-        if tool:
+        if mode == 'empty':
+            pass
+        elif tool:
             self.sse(None, dict(base, choices=[{'index': 0, 'delta': {'tool_calls': [{'index': 0, 'id': 'call_1', 'type': 'function', 'function': {'name': 'get_weather', 'arguments': ''}}]}, 'finish_reason': None}]))
             for part in ('{"city":', '"Hà Nội"}'):
                 self.sse(None, dict(base, choices=[{'index': 0, 'delta': {'tool_calls': [{'index': 0, 'function': {'arguments': part}}]}, 'finish_reason': None}]))

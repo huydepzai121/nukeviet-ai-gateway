@@ -10,6 +10,7 @@ if (!defined('NV_IS_MOD_AIGATEWAY')) {
     exit('Stop!!!');
 }
 
+use NukeViet\Module\aigateway\Shared\Combos;
 use NukeViet\Module\aigateway\Shared\Pricing;
 
 $page_title = $nv_Lang->getModule('nav_models');
@@ -30,6 +31,7 @@ foreach (Pricing::all($db, $aigw_table) as $row) {
 
 $contents = nv_aigw_page('models.tpl', [
     'GROUPS' => $groups,
+    'COMBOS' => array_filter(Combos::all($db, $aigw_table), fn ($c) => (int) $c['is_public'] === 1),
     'CURRENCY' => $aigw_billing->currency(),
     'IS_USER' => defined('NV_IS_USER')
 ]);

@@ -23,6 +23,28 @@
                     <div class="aigw-toolbar-note">{'info'|icon} {$LANG->getModule('price_per_million_cur', $CURRENCY)}</div>
                 </div>
 
+                {if $COMBOS}
+                <div class="aigw-panel aigw-model-group" data-vendor="combo">
+                    <div class="aigw-panel-head">
+                        <h2><span class="aigw-vendor">Combo</span> <span class="aigw-count">{$COMBOS|count}</span></h2>
+                    </div>
+                    <div class="table-responsive">
+                        <table class="table aigw-table align-middle mb-0">
+                            <tbody>
+                                {foreach from=$COMBOS item=c}
+                                <tr data-model-row="{$c.name|lower|escape:'html'} {$c.title|lower|escape:'html'}">
+                                    <td>
+                                        <div class="aigw-cell-title">{$c.title|default:$c.name|escape:'html'}</div>
+                                        <button type="button" class="aigw-modelid" data-copy-text="{$c.name|escape:'html'}" title="{$LANG->getModule('copy')}"><code>{$c.name|escape:'html'}</code> {'copy'|icon}</button>
+                                    </td>
+                                    <td class="aigw-cell-muted">{if $c.strategy eq 'fusion'}{$LANG->getModule('combo_price_fusion')}{else}{$LANG->getModule('combo_price')}{/if}</td>
+                                </tr>
+                                {/foreach}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+                {/if}
                 {foreach from=$GROUPS key=vendor item=rows}
                 <div class="aigw-panel aigw-model-group" data-vendor="{$vendor|escape:'html'}">
                     <div class="aigw-panel-head">

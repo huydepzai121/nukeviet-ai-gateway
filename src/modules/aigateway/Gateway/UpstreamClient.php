@@ -89,6 +89,77 @@ class UpstreamClient
     }
 
     /**
+     * Gọi nhiều upstream cùng lúc, không stream.
+     * Khi đủ $minOk kết quả tốt thì chỉ chờ thêm $graceMs, tổng thời gian không quá $hardMs.
+     *
+     * @param string[] $seats Tên các lượt gọi
+     * @param callable $next function(string $seat): ?array, trả url, headers, body, timeout của lần thử tiếp theo, null là hết
+     * @param callable $done function(string $seat, array $res): string, trả ok|retry|fail
+     */
+    public static function pool(array $seats, callable $next, callable $done, int $minOk, int $graceMs, int $hardMs): void
+    {
+        $mh = curl_multi_init();
+        $active = [];
+        $deadline = microtime(true) + $hardMs / 1000;
+        $start = function (string $seat) use ($mh, $next, &$active, $deadline) {
+            $prep = $next($seat);
+            if ($prep === null) {
+                return;
+            }
+            $h = ['Expect:'];
+            foreach ($prep['headers'] as $k => $v) {
+                $h[] = $k . ': ' . $v;
+            }
+            $ch = curl_init($prep['url']);
+            curl_setopt_array($ch, [
+                CURLOPT_POST => true,
+                CURLOPT_POSTFIELDS => $prep['body'],
+                CURLOPT_HTTPHEADER => $h,
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_CONNECTTIMEOUT => 15,
+                CURLOPT_TIMEOUT => max(1, min((int) $prep['timeout'], (int) ceil($deadline - microtime(true)))),
+                CURLOPT_FOLLOWLOCATION => false,
+                CURLOPT_ENCODING => ''
+            ]);
+            curl_multi_add_handle($mh, $ch);
+            $active[spl_object_id($ch)] = [$seat, $ch];
+        };
+        foreach ($seats as $seat) {
+            $start($seat);
+        }
+        $ok = 0;
+        while (!empty($active) and microtime(true) < $deadline) {
+            curl_multi_exec($mh, $running);
+            while ($info = curl_multi_info_read($mh)) {
+                $ch = $info['handle'];
+                [$seat] = $active[spl_object_id($ch)];
+                unset($active[spl_object_id($ch)]);
+                $state = $done($seat, [
+                    'status' => (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE),
+                    'body' => (string) curl_multi_getcontent($ch),
+                    'errno' => (int) $info['result'],
+                    'error' => curl_error($ch)
+                ]);
+                curl_multi_remove_handle($mh, $ch);
+                curl_close($ch);
+                if ($state === 'retry') {
+                    $start($seat);
+                } elseif ($state === 'ok' and ++$ok === $minOk) {
+                    $deadline = min($deadline, microtime(true) + $graceMs / 1000);
+                }
+            }
+            if (!empty($active)) {
+                curl_multi_select($mh, 0.2);
+            }
+        }
+        foreach ($active as [, $ch]) {
+            curl_multi_remove_handle($mh, $ch);
+            curl_close($ch);
+        }
+        curl_multi_close($mh);
+    }
+
+    /**
      * GET đơn giản (dùng cho nút kiểm tra upstream)
      */
     public static function get(string $url, array $headers, int $timeout = 20): array

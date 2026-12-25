@@ -23,6 +23,18 @@ class Output
     public bool $aborted = false;
     public int $firstByteAt = 0;
 
+    /**
+     * Thời gian tối đa giữ luồng để chờ nội dung, quá hạn thì gửi luôn (giống 9Router)
+     */
+    private const HOLD_SECONDS = 45;
+
+    /** Đang giữ luồng trong bộ đệm, chưa gửi gì cho client */
+    public bool $holding = false;
+    /** Lý do kết thúc đọc được trong lúc giữ luồng (chỉ quan tâm content_filter) */
+    public string $heldFinish = '';
+    private string $held = '';
+    private float $holdStart = 0;
+
     public static function prepare(): void
     {
         ignore_user_abort(true);
@@ -51,6 +63,7 @@ class Output
         if ($this->started) {
             return;
         }
+        $this->discard();
         $this->started = true;
         http_response_code($status);
         header('Content-Type: application/json; charset=utf-8');
@@ -60,6 +73,85 @@ class Output
         }
         echo is_string($data) ? $data : Json::encode($data);
         $this->flush();
+    }
+
+    /**
+     * Giữ luồng SSE trong bộ đệm cho tới khi thấy nội dung thật (chữ hoặc gọi công cụ).
+     * Nhờ vậy combo còn đổi được sang model khác khi model hiện tại trả 200 nhưng rỗng.
+     */
+    public function hold(): void
+    {
+        if (!$this->started) {
+            $this->holding = true;
+            $this->held = '';
+            $this->heldFinish = '';
+            $this->holdStart = microtime(true);
+        }
+    }
+
+    public function hasHeld(): bool
+    {
+        return $this->holding and $this->held !== '';
+    }
+
+    /**
+     * Gửi phần đang giữ cho client và thôi giữ luồng
+     */
+    public function release(): void
+    {
+        if (!$this->holding) {
+            return;
+        }
+        $this->holding = false;
+        $text = $this->held;
+        $this->held = '';
+        if ($text !== '') {
+            $this->raw($text);
+        }
+    }
+
+    /**
+     * Bỏ phần đang giữ
+     */
+    public function discard(): void
+    {
+        $this->holding = false;
+        $this->held = '';
+    }
+
+    /**
+     * Sự kiện (theo định dạng của client) có nội dung dùng được không. Suy luận (reasoning) không tính là nội dung
+     */
+    private function hasContent(array $d): bool
+    {
+        $type = $d['type'] ?? null;
+        if (is_string($type) and !isset($d['choices'])) {
+            if ($type === 'message_delta' and ($d['delta']['stop_reason'] ?? '') === 'refusal') {
+                $this->heldFinish = 'content_filter';
+            } elseif ($type === 'response.incomplete' and ($d['response']['incomplete_details']['reason'] ?? '') === 'content_filter') {
+                $this->heldFinish = 'content_filter';
+            }
+
+            return match ($type) {
+                'content_block_delta' => ($d['delta']['text'] ?? '') !== '' || ($d['delta']['partial_json'] ?? '') !== '',
+                'content_block_start' => ($d['content_block']['type'] ?? '') === 'tool_use' || ($d['content_block']['text'] ?? '') !== '',
+                'response.output_text.delta', 'response.function_call_arguments.delta', 'response.custom_tool_call_input.delta' => ($d['delta'] ?? '') !== '',
+                'response.output_text.done' => ($d['text'] ?? '') !== '',
+                'response.output_item.added', 'response.output_item.done' => in_array($d['item']['type'] ?? '', ['function_call', 'custom_tool_call'], true),
+                default => false
+            };
+        }
+        foreach ((array) ($d['choices'] ?? []) as $c) {
+            if (($c['finish_reason'] ?? '') === 'content_filter') {
+                $this->heldFinish = 'content_filter';
+            }
+            $delta = $c['delta'] ?? ($c['message'] ?? []);
+            if (!empty($delta['tool_calls']) or !in_array($delta['content'] ?? null, [null, '', []], true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function startSse(): void
@@ -81,14 +173,23 @@ class Output
      */
     public function event(?string $event, $data): void
     {
-        $this->startSse();
         $payload = is_string($data) ? $data : Json::encode($data);
-        echo ($event !== null ? 'event: ' . $event . "\n" : '') . 'data: ' . $payload . "\n\n";
-        $this->flush();
+        $this->raw(($event !== null ? 'event: ' . $event . "\n" : '') . 'data: ' . $payload . "\n\n");
+        if ($this->holding) {
+            $arr = is_array($data) ? $data : json_decode($payload, true);
+            if ((is_array($arr) and $this->hasContent($arr)) or microtime(true) - $this->holdStart > self::HOLD_SECONDS) {
+                $this->release();
+            }
+        }
     }
 
     public function raw(string $text): void
     {
+        if ($this->holding) {
+            $this->held .= $text;
+
+            return;
+        }
         $this->startSse();
         echo $text;
         $this->flush();
