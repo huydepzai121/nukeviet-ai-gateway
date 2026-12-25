@@ -81,6 +81,7 @@
                             <div class="col-6 col-md-3"><label class="form-label">{$LANG->getModule('cfg_cooldown')}</label><input type="number" min="5" class="form-control" name="cooldown_seconds" value="{$CONFIG.cooldown_seconds}"></div>
                             <div class="col-6 col-md-3"><label class="form-label">{$LANG->getModule('cfg_sticky_ttl')}</label><input type="number" min="0" class="form-control" name="sticky_ttl" value="{$CONFIG.sticky_ttl}"></div>
                             <div class="col-6 col-md-3"><label class="form-label">{$LANG->getModule('cfg_log_days')}</label><input type="number" min="1" class="form-control" name="log_retention_days" value="{$CONFIG.log_retention_days}"></div>
+                            <div class="col-6 col-md-3"><label class="form-label">{$LANG->getModule('cfg_combo_sticky')}</label><input type="number" min="1" max="1000" class="form-control" name="combo_sticky_limit" value="{$CONFIG.combo_sticky_limit}"></div>
                         </div>
                         <div class="form-text">{$LANG->getModule('cfg_routing_help')}</div>
                     </div>

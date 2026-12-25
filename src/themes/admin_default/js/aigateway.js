@@ -98,6 +98,16 @@
         bootstrap.Modal.getOrCreateInstance(modal).show();
     });
 
+    // Chọn model trong danh sách thì thêm thành một dòng vào ô nhập
+    $(document).on('change', 'select[data-aigw-append]', function () {
+        const target = $($(this).data('aigw-append'));
+        if (this.value) {
+            const text = target.val().trim();
+            target.val((text ? text + '\n' : '') + this.value);
+        }
+        this.value = '';
+    });
+
     // Lọc nhanh bảng
     $(document).on('input', '[data-aigw-filter]', function () {
         const q = this.value.toLowerCase().trim();

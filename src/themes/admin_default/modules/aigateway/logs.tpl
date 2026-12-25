@@ -82,6 +82,7 @@
                             <td class="small">
                                 <code>{$row.model|escape:'html'}</code>
                                 {if $row.upstream_model and $row.upstream_model neq $row.model}<div class="text-muted">→ {$row.upstream_model|escape:'html'}</div>{/if}
+                                {if $row.combo}<div class="text-muted">combo: {$row.combo|escape:'html'}</div>{/if}
                                 <div class="text-muted">{$row.endpoint|escape:'html'}{if $row.is_stream} · stream{/if}</div>
                             </td>
                             <td class="small">{$row.upstream_title|default:'-'|escape:'html'}{if $row.attempts gt 1}<div class="text-warning">{$LANG->getModule('attempts_n', $row.attempts)}</div>{/if}</td>

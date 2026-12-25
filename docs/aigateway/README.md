@@ -13,6 +13,8 @@ Module cổng API AI cho NukeViet 5 (nhánh `nukeviet5.0`). Thành viên site t�
 - Nhà cung cấp: Anthropic, OpenAI, Google Gemini (qua endpoint tương thích OpenAI), AWS Bedrock (ký SigV4 hoặc API key Bedrock, đọc luồng eventstream), và mọi base URL tương thích OpenAI hoặc Anthropic.
 - Nhiều upstream, có ưu tiên và trọng số, giới hạn số luồng song song cho từng upstream.
 - Tự chuyển sang upstream khác khi gặp lỗi 429/5xx/401 hoặc lỗi ngay đầu luồng, tạm nghỉ upstream lỗi trong một khoảng thời gian.
+- Combo model: một tên model đại diện cho nhiều model, chạy kiểu dự phòng, xoay vòng hoặc Fusion (xem phần Combo model).
+- Bị giới hạn tốc độ hoặc hết hạn mức thì upstream nghỉ tăng dần 2, 4, 8 giây, tối đa 5 phút.
 - Sticky session: cùng một phiên hội thoại ưu tiên quay về cùng upstream để tận dụng prompt cache.
 - Đổi tên model (ví dụ `claude-3-5-sonnet=anthropic.claude-3-5-sonnet-20241022-v2:0` cho Bedrock), hỗ trợ ký tự đại diện `*` và `gpt-4o*`.
 
@@ -100,6 +102,14 @@ Với stream, nên tắt buffering ở proxy (`proxy_buffering off`, `fastcgi_bu
 
 Sau mỗi lần kéo code mới (`git pull`, build lại Docker hoặc chép file đè), vào **Quản trị → Công cụ web → Dọn dẹp hệ thống → Làm sạch cache** (hoặc xóa tay các file trong `data/cache`). NukeViet biên dịch template Smarty và không tự kiểm tra file đã đổi, nên nếu bỏ qua bước này trang vẫn dùng template cũ (ví dụ nút hiện `dep_pick` thay vì nhãn, ô chọn thành viên không bấm được). Thao tác này cũng tăng mã phiên bản `?t=` của file JS/CSS, nên trình duyệt (cache tĩnh 30 ngày) tải lại bản mới thay vì dùng `aigateway.js` cũ. Nếu vừa cập nhật mà vẫn thấy giao diện cũ, bấm Ctrl+F5.
 
+Một số phiên bản có thay đổi bảng dữ liệu. Chạy file SQL tương ứng trước khi chép mã mới, module không tự chạy:
+
+| Lên phiên bản | File SQL | Nội dung |
+|---|---|---|
+| 5.0.01 | `docs/aigateway/upgrade-5.0.01.sql` | Bảng combo, cột mức nghỉ của upstream, cột combo trong nhật ký, cấu hình số lượt xoay vòng |
+
+Trong file, đổi `nv5_aigateway` nếu site dùng tiền tố bảng hoặc tên module khác.
+
 ## Cấu hình
 
 1. **Cấu hình**: chọn chế độ tính tiền, đơn vị tiền và tỷ giá USD, hệ số lợi nhuận, nhóm thành viên được dùng, giới hạn mặc định cho khóa mới, số lần thử và thời gian tạm nghỉ upstream lỗi.
@@ -113,6 +123,23 @@ Sau mỗi lần kéo code mới (`git pull`, build lại Docker hoặc chép fil
 
    Kiểu xác thực "API Key", rồi dán cùng khóa đó vào ô "SePay API key" trong trang Cấu hình. SePay gửi header `Authorization: Apikey <khóa>`; module so khớp nội dung chuyển khoản (tiền tố mặc định `AIGW`) và số tiền.
 5. Chế độ `wallet`: cài module Ví tiền của NukeViet trước, nhập tên module ví trong Cấu hình. Chi phí dồn lại và được trừ vào ví mỗi khi đủ ngưỡng đã đặt.
+
+## Combo model
+
+Vào **AI Gateway → Combo model** để gom nhiều model dưới một tên. Khách đặt tên combo vào ô model như một model bình thường. Cách chạy theo 9Router v0.6.5:
+
+- **Dự phòng**: thử từ trên xuống, model lỗi thì sang model sau.
+- **Xoay vòng**: mỗi request bắt đầu từ model kế tiếp, model lỗi vẫn được dự phòng bằng các model còn lại. Số lượt giữ ở mỗi model đặt trong Cấu hình.
+- **Fusion**: hỏi mọi model cùng lúc (không stream, không công cụ), rồi model giám khảo đọc các câu trả lời và viết câu cuối cho khách. Đủ 2 câu trả lời thì chỉ chờ thêm model chậm tối đa 8 giây. Chỉ một model trả lời được thì model đó trả lời luôn, không cần giám khảo.
+
+Quy tắc chung:
+
+- Combo có thể chứa combo khác. Combo trỏ vòng vào nhau thì phần bị lặp được bỏ qua.
+- Request có ảnh, PDF, âm thanh hoặc video ở lượt hỏi cuối: model đọc được loại đó được đưa lên trước.
+- Model trả 200 nhưng không có nội dung, hoặc từ chối riêng request đó (lỗi 400), cũng chuyển sang model sau. Với stream, gateway giữ phần đầu luồng tới khi có nội dung để còn đổi model được.
+- Model có mọi upstream đang nghỉ thì được bỏ qua ngay.
+- Tiền tính theo giá của model thật sự trả lời. Fusion cộng tiền của mọi model đã trả lời và giám khảo.
+- Danh sách model được phép của khóa xét theo tên combo khách gọi, không xét từng model bên trong.
 
 ## Kết nối từ client
 
@@ -159,7 +186,7 @@ Khóa có thể gửi qua `Authorization: Bearer`, `x-api-key` hoặc `x-goog-ap
 
 ## Kiểm thử
 
-`tests/aigateway/mock_upstream.py` là upstream giả mô phỏng OpenAI, Anthropic và Bedrock (gồm cả eventstream có CRC), cùng các chế độ lỗi `/fail503`, `/fail429`, `/fail401`, `/earlyerr`, `/slow`. Không gọi nhà cung cấp thật nào và không tốn tiền.
+`tests/aigateway/mock_upstream.py` là upstream giả mô phỏng OpenAI, Anthropic và Bedrock (gồm cả eventstream có CRC), cùng các chế độ lỗi `/fail500`, `/fail503`, `/fail429`, `/fail401`, `/bad400`, `/earlyerr`, `/empty`, `/slow`. Không gọi nhà cung cấp thật nào và không tốn tiền.
 
 ```bash
 python3 tests/aigateway/mock_upstream.py --port 9100 --log /tmp/mock.jsonl &
@@ -182,6 +209,8 @@ Rồi khai báo giá cho các model `mock-gpt`, `mock-claude`, `mock-slow`, `gpt
 
 Kết quả trên NukeViet 5 cài thử: **47/47 bài đạt**.
 
+`tests/aigateway/test_combos.py` kiểm tra combo với cùng tham số. Script tự tạo nhà cung cấp, giá và combo có tên chứa `tcombo`, chạy xong tự xóa. Không chạy cùng lúc với `run_tests.py` bằng một tài khoản admin vì phiên sau đăng xuất phiên trước. Kết quả: **46/46 bài đạt**.
+
 ## Ảnh chụp màn hình
 
 Trong `docs/aigateway/screenshots/` (`front-*.png` là phía người dùng với theme `aigateway`, `admin-*.png` là trang quản trị). Ảnh được chụp bằng trình duyệt nhẹ (QtWebKit) nên không hiện icon Font Awesome, hiệu ứng làm mờ nền và một số biểu đồ; trên trình duyệt thường các phần này hiển thị bình thường. Số liệu trong ảnh là dữ liệu từ lần chạy kiểm thử với upstream giả.
@@ -196,4 +225,10 @@ Trong `docs/aigateway/screenshots/` (`front-*.png` là phía người dùng vớ
 
 ## Giấy phép
 
-GNU/GPL phiên bản 2 trở lên, như NukeViet.
+GNU/GPL phiên bản 2 trở lên, như NukeViet. Phần combo, phân loại lỗi và bảng khả năng model chuyển từ [9Router](https://github.com/decolua/9router), Copyright (c) 2024-2026 decolua and contributors, theo giấy phép MIT:
+
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

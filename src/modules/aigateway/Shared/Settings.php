@@ -40,6 +40,7 @@ class Settings
         'default_max_tokens' => '8192',
         'max_attempts' => '3',
         'cooldown_seconds' => '60',
+        'combo_sticky_limit' => '1',
         'sticky_ttl' => '3600',
         'log_retention_days' => '90',
         'log_errors_body' => '0',

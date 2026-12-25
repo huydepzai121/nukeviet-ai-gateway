@@ -53,7 +53,7 @@ if ($nv_Request->isset_request('action', 'post')) {
         nv_jsonOutput(['status' => 'success']);
     }
     if ($action === 'reset') {
-        $db->exec('UPDATE ' . $aigw_table . "_upstreams SET fail_count=0, cooldown_until=0, last_error='' WHERE id=" . $id);
+        $db->exec('UPDATE ' . $aigw_table . "_upstreams SET fail_count=0, cooldown_until=0, backoff_level=0, last_error='' WHERE id=" . $id);
         nv_jsonOutput(['status' => 'success', 'refresh' => 1]);
     }
     if ($action === 'delete') {

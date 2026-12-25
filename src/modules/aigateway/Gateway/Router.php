@@ -79,12 +79,15 @@ class Router
                 continue;
             }
             $row['upstream_model'] = $mapped;
+            $row['_cooling'] = false;
             if ((int) $row['max_concurrency'] > 0 and $this->inflight((int) $row['id'], (int) $row['timeout']) >= (int) $row['max_concurrency']) {
                 $row['_busy'] = true;
+                $row['_cooling'] = true;
                 $cooling[] = $row;
                 continue;
             }
             if ((int) $row['cooldown_until'] > $now) {
+                $row['_cooling'] = true;
                 $cooling[] = $row;
                 continue;
             }
@@ -181,24 +184,36 @@ class Router
     public function markFailure(int $id, int $status, string $message): void
     {
         $cool = max(5, (int) $this->config['cooldown_seconds']);
-        if ($status === 401 or $status === 403) {
+        $level = $this->backoffLevel($id);
+        $rule = ErrorRules::check($status, $message, $level);
+        if ($rule['backoff']) {
+            // Bị giới hạn tốc độ hoặc hết hạn mức: nghỉ 2s, 4s, 8s... tối đa 5 phút
+            $level = $rule['level'];
+            $cool = (int) ceil($rule['cooldown_ms'] / 1000);
+        } elseif ($status === 401 or $status === 403) {
             // Key sai hoặc bị khóa: nghỉ lâu hơn
             $cool *= 10;
         } elseif ($status === 400 or $status === 404 or $status === 413 or $status === 422) {
             $cool = 0;
         }
         $sth = $this->db->prepare('UPDATE ' . $this->table . '_upstreams SET fail_count=fail_count+1, total_errors=total_errors+1, total_requests=total_requests+1,
-            cooldown_until=:c, last_error=:e, last_error_time=:t WHERE id=:id');
+            cooldown_until=:c, backoff_level=:l, last_error=:e, last_error_time=:t WHERE id=:id');
         $sth->bindValue(':c', $cool > 0 ? time() + $cool : 0, \PDO::PARAM_INT);
+        $sth->bindValue(':l', $level, \PDO::PARAM_INT);
         $sth->bindValue(':e', mb_substr(($status ? $status . ' ' : '') . $message, 0, 250), \PDO::PARAM_STR);
         $sth->bindValue(':t', time(), \PDO::PARAM_INT);
         $sth->bindValue(':id', $id, \PDO::PARAM_INT);
         $sth->execute();
     }
 
+    private function backoffLevel(int $id): int
+    {
+        return (int) $this->db->query('SELECT backoff_level FROM ' . $this->table . '_upstreams WHERE id=' . $id)->fetchColumn();
+    }
+
     public function markSuccess(int $id): void
     {
-        $sth = $this->db->prepare('UPDATE ' . $this->table . '_upstreams SET fail_count=0, cooldown_until=0, last_used=:t, total_requests=total_requests+1 WHERE id=:id');
+        $sth = $this->db->prepare('UPDATE ' . $this->table . '_upstreams SET fail_count=0, cooldown_until=0, backoff_level=0, last_used=:t, total_requests=total_requests+1 WHERE id=:id');
         $sth->bindValue(':t', time(), \PDO::PARAM_INT);
         $sth->bindValue(':id', $id, \PDO::PARAM_INT);
         $sth->execute();
@@ -207,9 +222,10 @@ class Router
     /**
      * Có nên thử upstream khác không
      */
-    public static function retryable(int $status, int $errno): bool
+    public static function retryable(int $status, int $errno, string $message = ''): bool
     {
-        if ($errno !== 0 or $status === 0) {
+        // Có nhà cung cấp báo hết hạn mức bằng mã 400 hoặc 413, nên xét cả nội dung lỗi
+        if ($errno !== 0 or $status === 0 or ErrorRules::check($status, $message)['backoff']) {
             return true;
         }
 

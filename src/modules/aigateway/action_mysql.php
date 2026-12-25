@@ -14,7 +14,7 @@ if (!defined('NV_IS_FILE_MODULES')) {
 $_t = $db_config['prefix'] . '_' . $module_data;
 
 $sql_drop_module = [];
-foreach (['upstreams', 'models', 'keys', 'logs', 'balance', 'transactions', 'topups', 'sticky', 'inflight', 'rate', 'config'] as $_name) {
+foreach (['upstreams', 'models', 'combos', 'keys', 'logs', 'balance', 'transactions', 'topups', 'sticky', 'inflight', 'rate', 'config'] as $_name) {
     $sql_drop_module[] = 'DROP TABLE IF EXISTS ' . $_t . '_' . $_name;
 }
 
@@ -40,6 +40,7 @@ $sql_create_module[] = 'CREATE TABLE ' . $_t . "_upstreams (
  status tinyint(1) unsigned NOT NULL DEFAULT '1',
  fail_count int(11) unsigned NOT NULL DEFAULT '0',
  cooldown_until int(11) unsigned NOT NULL DEFAULT '0',
+ backoff_level tinyint(3) unsigned NOT NULL DEFAULT '0' COMMENT 'Mức nghỉ tăng dần khi bị giới hạn tốc độ',
  last_error varchar(255) NOT NULL DEFAULT '',
  last_error_time int(11) unsigned NOT NULL DEFAULT '0',
  last_used int(11) unsigned NOT NULL DEFAULT '0',
@@ -68,6 +69,23 @@ $sql_create_module[] = 'CREATE TABLE ' . $_t . "_models (
  add_time int(11) unsigned NOT NULL DEFAULT '0',
  PRIMARY KEY (id),
  UNIQUE KEY model (model)
+) ENGINE=InnoDB";
+
+// Combo: một tên model đại diện cho nhiều model
+$sql_create_module[] = 'CREATE TABLE ' . $_t . "_combos (
+ id smallint(5) unsigned NOT NULL AUTO_INCREMENT,
+ name varchar(150) NOT NULL DEFAULT '' COMMENT 'Tên model khách gọi',
+ title varchar(190) NOT NULL DEFAULT '',
+ strategy varchar(20) NOT NULL DEFAULT 'fallback' COMMENT 'fallback|round-robin|fusion',
+ models text NOT NULL COMMENT 'Mỗi dòng một model hoặc tên combo khác',
+ judge_model varchar(150) NOT NULL DEFAULT '' COMMENT 'Giám khảo của fusion, trống là model đầu tiên',
+ rr_seq int(11) unsigned NOT NULL DEFAULT '0' COMMENT 'Bộ đếm xoay vòng',
+ is_public tinyint(1) unsigned NOT NULL DEFAULT '1' COMMENT 'Hiện trong /v1/models',
+ status tinyint(1) unsigned NOT NULL DEFAULT '1',
+ weight smallint(5) unsigned NOT NULL DEFAULT '0',
+ add_time int(11) unsigned NOT NULL DEFAULT '0',
+ PRIMARY KEY (id),
+ UNIQUE KEY name (name)
 ) ENGINE=InnoDB";
 
 // Key của người dùng
@@ -109,6 +127,7 @@ $sql_create_module[] = 'CREATE TABLE ' . $_t . "_logs (
  upstream_id smallint(5) unsigned NOT NULL DEFAULT '0',
  endpoint varchar(30) NOT NULL DEFAULT '',
  model varchar(150) NOT NULL DEFAULT '',
+ combo varchar(150) NOT NULL DEFAULT '' COMMENT 'Tên combo khách đã gọi',
  upstream_model varchar(190) NOT NULL DEFAULT '',
  is_stream tinyint(1) unsigned NOT NULL DEFAULT '0',
  status_code smallint(5) unsigned NOT NULL DEFAULT '0',
@@ -229,6 +248,7 @@ $sql_create_module[] = 'INSERT INTO ' . $_t . "_config (config_name, config_valu
 ('default_max_tokens', '8192'),
 ('max_attempts', '3'),
 ('cooldown_seconds', '60'),
+('combo_sticky_limit', '1'),
 ('sticky_ttl', '3600'),
 ('log_retention_days', '90'),
 ('log_errors_body', '0'),
