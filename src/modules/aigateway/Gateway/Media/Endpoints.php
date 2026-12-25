@@ -13,6 +13,7 @@ namespace NukeViet\Module\aigateway\Gateway\Media;
 use NukeViet\Module\aigateway\Gateway\ApiError;
 use NukeViet\Module\aigateway\Gateway\ComboRunner;
 use NukeViet\Module\aigateway\Gateway\Convert\Usage;
+use NukeViet\Module\aigateway\Gateway\GoogleAuth;
 use NukeViet\Module\aigateway\Gateway\Json;
 use NukeViet\Module\aigateway\Gateway\Limiter;
 use NukeViet\Module\aigateway\Gateway\Router;
@@ -484,7 +485,15 @@ trait Endpoints
 
     private function mediaCall(array $up): Call
     {
-        return new Call($up, $this->secret((string) $up['api_key']), $this->extraHeaders($up));
+        $key = $this->secret((string) $up['api_key']);
+        $project = '';
+        if (GoogleAuth::uses($up)) {
+            [$key, $project] = GoogleAuth::token($this->db, $this->table, $this->crypt, $up, $key);
+        }
+        $call = new Call($up, $key, $this->extraHeaders($up));
+        $call->project = $project;
+
+        return $call;
     }
 
     /**

@@ -7,6 +7,7 @@ Hỗ trợ:
   Gemini:    POST /v1beta/models/{id}:embedContent, :batchEmbedContents
   Anthropic: POST /v1/messages, POST /v1/messages/count_tokens
   Khác:      ảnh, giọng nói, video, tìm kiếm web theo đường dẫn của OpenAI, Gemini, ElevenLabs, Tavily, xAI
+  Vertex AI: POST /token, POST /v1/projects/{dự án}/... (chat và video Veo)
   Bedrock:   POST /model/{id}/invoke, POST /model/{id}/invoke-with-response-stream (AWS event stream)
 
 Tiền tố đường dẫn để giả lập sự cố (đặt trong Base URL của upstream):
@@ -15,6 +16,7 @@ Tiền tố đường dẫn để giả lập sự cố (đặt trong Base URL c
   /fail401/...  luôn trả 401        /earlyerr/... stream trả lỗi ngay đầu luồng
   /slow/...     chờ 2 giây rồi mới trả lời
   /empty/...    trả 200 nhưng không có nội dung (chỉ OpenAI chat)
+  /flaky/...    trả 503, gọi lại cùng nội dung trong 5 giây thì trả lời bình thường
   /bad400/...   luôn trả 400, từ chối chính request đó
 
 Mỗi request được ghi vào file JSONL (--log) để script kiểm tra đọc lại.
@@ -28,6 +30,7 @@ import re
 import struct
 import sys
 import time
+from urllib.parse import parse_qs
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG = None
@@ -59,6 +62,7 @@ def eventstream_message(headers, payload):
 
 class H(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
+    failed = {}
 
     def log_message(self, *a):
         pass
@@ -99,7 +103,7 @@ class H(BaseHTTPRequestHandler):
     def route(self, method):
         path = self.path.split('?')[0]
         mode = ''
-        for m in ('fail500', 'fail503', 'fail429', 'fail401', 'earlyerr', 'slow', 'empty', 'bad400'):
+        for m in ('fail500', 'fail503', 'fail429', 'fail401', 'earlyerr', 'slow', 'empty', 'bad400', 'flaky'):
             if path.startswith('/' + m + '/'):
                 mode = m
                 path = path[len(m) + 1:]
@@ -113,6 +117,11 @@ class H(BaseHTTPRequestHandler):
             body = {'_raw': (raw if len(raw) < 4000 else raw[:1000] + raw[-3000:]).decode('latin-1')}
         log({'t': time.time(), 'method': method, 'path': path, 'query': self.path.partition('?')[2], 'mode': mode, 'headers': {k.lower(): v for k, v in self.headers.items()}, 'body': body})
 
+        if mode == 'flaky':
+            again = time.time() - H.failed.pop(raw, 0) < 5
+            mode = '' if again else 'fail503'
+            if not again:
+                H.failed[raw] = time.time()
         if mode == 'slow':
             time.sleep(2)
         if mode == 'fail503':
@@ -128,6 +137,9 @@ class H(BaseHTTPRequestHandler):
 
         if method == 'GET' and path.rstrip('/') in ('/v1/models', '/models'):
             return self.send_json(200, {'object': 'list', 'data': [{'id': 'mock-gpt', 'object': 'model'}, {'id': 'mock-claude', 'object': 'model'}]})
+        if path == '/token':
+            form = parse_qs(raw.decode())
+            return self.send_json(200, {'access_token': 'ya29.' + form['grant_type'][0][-10:], 'expires_in': 3600})
         if path.endswith('/chat/completions'):
             return self.openai_chat(body, mode)
         if path.endswith('/responses') or path.endswith('/responses/compact'):
@@ -196,6 +208,10 @@ class H(BaseHTTPRequestHandler):
             self.send_json(200, {'request_id': 'job-1'})
         elif method == 'GET' and '/videos/' in path:
             self.send_json(200, {'status': 'done', 'video': {'url': 'https://video.example/1.mp4'}})
+        elif path.endswith(':predictLongRunning'):
+            self.send_json(200, {'name': path[4:].split(':')[0] + '/operations/op-1'})
+        elif path.endswith(':fetchPredictOperation'):
+            self.send_json(200, {'name': body.get('operationName'), 'done': True, 'response': {'videos': [{'bytesBase64Encoded': 'AAAA', 'mimeType': 'video/mp4'}]}})
         elif path == '/v1/voices':
             self.send_json(200, {'voices': [{'voice_id': 'v1', 'name': 'An', 'labels': {'language': 'vi', 'gender': 'female'}}, {'voice_id': 'v2', 'name': 'Bob', 'labels': {'language': 'en'}}]})
         elif path == '/search':

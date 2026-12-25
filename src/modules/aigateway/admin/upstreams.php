@@ -10,6 +10,7 @@ if (!defined('NV_IS_FILE_ADMIN')) {
     exit('Stop!!!');
 }
 
+use NukeViet\Module\aigateway\Gateway\GoogleAuth;
 use NukeViet\Module\aigateway\Gateway\Kernel;
 use NukeViet\Module\aigateway\Gateway\UpstreamClient;
 use NukeViet\Module\aigateway\Shared\ProviderCatalog;
@@ -51,7 +52,7 @@ function nv_aigw_fetch_models(array $row, string $key): ?array
 
     $entry = ProviderCatalog::get((string) $row['catalog']);
     $base = rtrim($row['base_url'] ?: ($entry['bases'][$entry['default'] ?? ''] ?? ($providers[$row['provider']]['base'] ?? '')), '/');
-    if ($row['provider'] === 'bedrock' or $row['catalog'] === 'azure' or $base === '' or str_contains($base, '{')) {
+    if ($row['provider'] === 'bedrock' or $row['catalog'] === 'azure' or !empty($entry['google']) or $base === '' or str_contains($base, '{')) {
         return null;
     }
     $anthropic = $row['api_format'] === 'anthropic';
@@ -198,6 +199,19 @@ if ($nv_Request->isset_request('action', 'post')) {
     if ($action === 'test') {
         // Gọi endpoint danh sách model của upstream để kiểm tra khóa
         $key = nv_aigw_decrypt((string) $row['api_key']);
+        if (GoogleAuth::uses($row)) {
+            // Vertex AI không có danh sách model: thử lấy token để kiểm tra khóa
+            try {
+                $json = GoogleAuth::parse($key);
+                if ($json === null) {
+                    throw new RuntimeException($nv_Lang->getModule('vertex_key_invalid'));
+                }
+                GoogleAuth::fetch($json);
+                nv_jsonOutput(['status' => 'success', 'mess' => $nv_Lang->getModule('vertex_test_ok', nv_htmlspecialchars($json['project']))]);
+            } catch (Exception $e) {
+                nv_jsonOutput(['status' => 'error', 'mess' => $nv_Lang->getModule('upstream_test_fail', nv_htmlspecialchars($e->getMessage()))]);
+            }
+        }
         $res = nv_aigw_fetch_models($row, $key);
         if ($res === null) {
             nv_jsonOutput(['status' => 'error', 'mess' => $nv_Lang->getModule('upstream_test_unsupported')]);
@@ -258,6 +272,10 @@ if ($is_form) {
             nv_jsonOutput(['status' => 'error', 'input' => 'provider', 'mess' => $nv_Lang->getModule('upstream_provider_invalid')]);
         }
         $entry = ProviderCatalog::get($data['catalog']);
+        if (!empty($entry['google'])) {
+            // Khóa Google Cloud là JSON, lấy nguyên văn để dấu nháy và ký tự xuống dòng không bị đổi
+            $api_key = trim($nv_Request->get_string('api_key', 'post', '', true, false));
+        }
         if ($entry === null) {
             $data['catalog'] = '';
         } else {
@@ -284,6 +302,10 @@ if ($is_form) {
         $hasAws = ($data['aws_access_key'] !== '' and ($aws_secret !== '' or (!empty($row) and $row['aws_secret_key'] !== '')));
         if (!$hasKey and empty($entry['no_key']) and !($data['provider'] === 'bedrock' and $hasAws)) {
             nv_jsonOutput(['status' => 'error', 'input' => 'api_key', 'mess' => $nv_Lang->getModule('upstream_key_empty')]);
+        }
+
+        if ($api_key !== '' and !empty($entry['google']) and GoogleAuth::parse($api_key) === null) {
+            nv_jsonOutput(['status' => 'error', 'input' => 'api_key', 'mess' => $nv_Lang->getModule('vertex_key_invalid')]);
         }
 
         // Header bổ sung, mỗi dòng "Tên: giá trị"

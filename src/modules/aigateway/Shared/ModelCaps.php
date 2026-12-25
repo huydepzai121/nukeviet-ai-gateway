@@ -246,6 +246,8 @@ class ModelCaps
     private const VISION_NAME = '#(^|[-_/:.])(vision|vl|vlm|multimodal|omni|visual)([-_/:.]|$)|[0-9]\.[0-9]+v([-_/:.]|$)|(^|[-_/:.])glm-[0-9]+v([-_/:.]|$)|(^|[-_/:.])(llava|pixtral|internvl|cogvlm|minicpm-v|moondream|idefics|fuyu)#i';
 
     private static array $cache = [];
+    /** Model có dòng riêng trong bảng */
+    private static array $listed = [];
 
     /**
      * Danh sách khả năng của model
@@ -276,12 +278,23 @@ class ModelCaps
                 }
             }
         }
+        if ($caps !== null) {
+            self::$listed[$model] = true;
+        }
         $caps ??= [];
         if (!in_array('vision', $caps, true) and !preg_match(self::NOT_VISION, $model) and preg_match(self::VISION_NAME, $model)) {
             $caps[] = 'vision';
         }
 
         return $caps;
+    }
+
+    /**
+     * Model có trong bảng khả năng, hoặc tên cho biết nó đọc được ảnh
+     */
+    public static function known(string $model): bool
+    {
+        return self::of($model) !== [] || isset(self::$listed[$model]);
     }
 
     /**

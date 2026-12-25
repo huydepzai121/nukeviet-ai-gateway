@@ -1817,6 +1817,53 @@ class ProviderData
             ],
             'models' => []
         ],
+        'vertex' => [
+            'name' => 'Vertex AI',
+            'color' => '#4285F4',
+            'text' => 'VX',
+            'website' => 'https://cloud.google.com/vertex-ai',
+            'key_url' => 'https://console.cloud.google.com/iam-admin/serviceaccounts',
+            'note' => 'Dán nguyên nội dung tệp JSON của Service Account vào ô khóa API. Muốn chọn vùng thì đổi Base URL, ví dụ https://us-central1-aiplatform.googleapis.com.',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://aiplatform.googleapis.com'],
+            'google' => true,
+            'media' => [
+                'video' => [
+                    'id' => 'vertex',
+                    'url' => 'https://aiplatform.googleapis.com',
+                    'models' => [
+                        'veo-3.1-generate-preview' => ['Veo 3.1'],
+                        'veo-3.1-fast-generate-preview' => ['Veo 3.1 Fast'],
+                        'veo-3.0-generate-001' => ['Veo 3.0'],
+                        'veo-2.0-generate-001' => ['Veo 2.0']
+                    ]
+                ]
+            ],
+            'models' => [
+                'gemini-4-argon' => ['Gemini 4 Argon (Vertex)'],
+                'gemini-3.1-pro-preview' => ['Gemini 3.1 Pro Preview (Vertex)'],
+                'gemini-3.1-flash-lite-preview' => ['Gemini 3.1 Flash Lite Preview (Vertex)'],
+                'gemini-3-flash-preview' => ['Gemini 3 Flash Preview (Vertex)'],
+                'gemini-2.5-flash' => ['Gemini 2.5 Flash (Vertex)']
+            ]
+        ],
+        'vertex-partner' => [
+            'name' => 'Vertex Partner',
+            'color' => '#34A853',
+            'text' => 'VP',
+            'website' => 'https://cloud.google.com/vertex-ai',
+            'key_url' => 'https://console.cloud.google.com/iam-admin/serviceaccounts',
+            'note' => 'Dán nguyên nội dung tệp JSON của Service Account vào ô khóa API. Muốn chọn vùng thì đổi Base URL, ví dụ https://us-central1-aiplatform.googleapis.com.',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://aiplatform.googleapis.com'],
+            'google' => true,
+            'models' => [
+                'deepseek-ai/deepseek-v3.2-maas' => ['DeepSeek V3.2 (Vertex)'],
+                'qwen/qwen3-next-80b-a3b-thinking-maas' => ['Qwen3 Next 80B Thinking (Vertex)'],
+                'qwen/qwen3-next-80b-a3b-instruct-maas' => ['Qwen3 Next 80B Instruct (Vertex)'],
+                'zai-org/glm-5-maas' => ['GLM-5 (Vertex)']
+            ]
+        ],
         'volcengine-ark' => [
             'name' => 'Volcengine Ark',
             'color' => '#1677FF',

@@ -17,7 +17,8 @@ Module cổng API AI cho NukeViet 5 (nhánh `nukeviet5.0`). Thành viên site t�
 - Tự chuyển sang upstream khác khi gặp lỗi 429/5xx/401 hoặc lỗi ngay đầu luồng, tạm nghỉ upstream lỗi trong một khoảng thời gian.
 - Combo model: một tên model đại diện cho nhiều model, chạy kiểu dự phòng, xoay vòng, Fusion hoặc Smart Router (xem phần Combo model).
 - Bị giới hạn tốc độ hoặc hết hạn mức thì upstream nghỉ tăng dần 2, 4, 8 giây, tối đa 5 phút.
-- Danh mục 93 nhà cung cấp gọi bằng khóa API, trong đó 29 nơi chỉ có ảnh, giọng nói, video hoặc tìm kiếm, kèm danh sách model và giá tham khảo (xem phần Danh mục nhà cung cấp).
+- Danh mục 95 nhà cung cấp gọi bằng khóa API, trong đó 29 nơi chỉ có ảnh, giọng nói, video hoặc tìm kiếm, kèm danh sách model và giá tham khảo (xem phần Danh mục nhà cung cấp).
+- Vertex AI bằng Service Account, kèm video Veo; model dự phòng khi model không đọc được ảnh, PDF, âm thanh, video; thử lại khi nhà cung cấp lỗi tạm thời.
 - Tiết kiệm token: rút gọn kết quả công cụ, bắt model trả lời ngắn, thêm lời nhắc riêng (xem phần Tiết kiệm token).
 - Sticky session: cùng một phiên hội thoại ưu tiên quay về cùng upstream để tận dụng prompt cache.
 - Đổi tên model (ví dụ `claude-3-5-sonnet=anthropic.claude-3-5-sonnet-20241022-v2:0` cho Bedrock), hỗ trợ ký tự đại diện `*` và `gpt-4o*`.
@@ -120,6 +121,7 @@ Một số phiên bản có thay đổi bảng dữ liệu. Chạy file SQL tư�
 | 5.0.03 | `docs/aigateway/upgrade-5.0.03.sql` | Cấu hình tiết kiệm token và lời nhắc riêng |
 | 5.0.04 | `docs/aigateway/upgrade-5.0.04.sql` | Danh mục nhà cung cấp |
 | 5.0.05 | `docs/aigateway/upgrade-5.0.05.sql` | Loại model và giá mỗi đơn vị trong bảng giá, cột số đơn vị trong nhật ký |
+| 5.0.06 | `docs/aigateway/upgrade-5.0.06.sql` | Cột token Google Cloud của upstream, cấu hình thử lại và model dự phòng |
 
 Trong file, đổi `nv5_aigateway` nếu site dùng tiền tố bảng hoặc tên module khác.
 
@@ -177,6 +179,36 @@ Quy tắc chung:
 - Model có mọi upstream đang nghỉ thì được bỏ qua ngay.
 - Tiền tính theo giá của model thật sự trả lời. Fusion cộng tiền của mọi model đã trả lời và giám khảo.
 - Danh sách model được phép của khóa xét theo tên combo khách gọi, không xét từng model bên trong.
+
+## Model dự phòng cho ảnh và tệp
+
+Trang **Combo** có mục "Model dự phòng cho ảnh và tệp", chia theo ảnh, PDF, âm thanh, video và mặc định đều tắt. Khi lượt hỏi cuối có loại dữ liệu mà model khách chọn (hoặc mọi model trong combo) không đọc được, gateway thử các model trong danh sách trước, model gốc sau cùng. Lượt chỉ có chữ vẫn chạy model gốc.
+
+- Khóa API phải được phép dùng model dự phòng. Khách trả tiền theo giá của model đã trả lời, nhật ký cũng ghi model đó.
+- Hội thoại dài quá 80% ngữ cảnh của model dự phòng được bỏ bớt phần giữa, giữ lời nhắc hệ thống, vài tin đầu và lượt hỏi cuối.
+- 9Router bật sẵn mục ảnh và âm thanh bằng một model miễn phí. Module này không có model miễn phí nên quản trị viên tự chọn.
+
+Khi không có model dự phòng, ảnh, âm thanh và tệp mà model không đọc được được thay bằng một dòng chữ như `[image omitted: model has no vision support]` để nhà cung cấp không từ chối cả request. Model không có trong bảng khả năng thì giữ nguyên (9Router cũng thay với model lạ).
+
+## Thử lại khi lỗi tạm thời
+
+Upstream lỗi thì gateway chuyển sang upstream khác như trước. Khi không còn upstream nào sẵn sàng, gateway thử lại chính upstream đó theo quy định của 9Router: 502 và mất kết nối 3 lần cách nhau 3 giây, 503 ba lần cách nhau 2 giây, 504 hai lần cách nhau 3 giây. Riêng Vercel AI Gateway thử lại thêm khi gặp 429.
+
+Trong combo thì chuyển thẳng sang model kế tiếp. Không thử lại khi client đã nhận dữ liệu hoặc khi hết thời gian chờ. Mỗi request thử lại giữ một tiến trình PHP thêm tối đa khoảng 9 giây, site ít tiến trình có thể tắt ở trang **Cấu hình**.
+
+## Vertex AI
+
+Chọn **Vertex AI** (Gemini và video Veo) hoặc **Vertex Partner** (DeepSeek, Qwen, GLM trên Google Cloud) trong danh mục nhà cung cấp.
+
+1. Trong Google Cloud, bật Vertex AI API, tạo Service Account có quyền Vertex AI User rồi tải khóa JSON.
+2. Dán nguyên nội dung tệp JSON vào ô khóa API. Tệp ADC của `gcloud` cũng dùng được khi có `quota_project_id`. Khóa API thường không dùng được.
+3. Bấm nút kiểm tra: gateway xin thử token của Google, chưa gọi model.
+
+Vùng mặc định là `global` cho chat và `us-central1` cho Veo. Muốn đổi thì sửa Base URL, ví dụ `https://europe-west4-aiplatform.googleapis.com`. Token được mã hóa, lưu trong CSDL và lấy lại trước khi hết hạn 5 phút.
+
+Veo dùng `POST /v1/videos/generations` và `GET /v1/videos/{id}` như các model video khác, nhận `prompt`, `image`, `video` (data URL), `n`, `duration`, `aspect_ratio`, `resolution`, `seed`, `negative_prompt`, `generate_audio`. Video trả về trong `b64_json`. Giá mỗi giây do quản trị viên tự nhập.
+
+Khác 9Router: chat đi qua cổng tương thích OpenAI của Vertex AI thay vì API gốc, và khách không được dùng địa chỉ `gs://` hay `storage_uri`, vì Google đọc và ghi các tệp đó bằng quyền của chủ site.
 
 ## Tiết kiệm token
 
@@ -349,6 +381,8 @@ Kết quả trên NukeViet 5 cài thử: **47/47 bài đạt**.
 `tests/aigateway/test_media.py` kiểm tra ảnh, giọng nói, video, tìm kiếm web và tra cứu model. Kết quả: **44/44 bài đạt**.
 
 `tests/aigateway/test_gemini_ollama.py` kiểm tra cổng chuẩn Gemini và Ollama. Kết quả: **38/38 bài đạt**.
+
+`tests/aigateway/test_vertex.py` kiểm tra Vertex AI, Veo, model dự phòng, thay ảnh bằng chữ và thử lại khi lỗi tạm thời, với Google được giả lập. Kết quả: **36/36 bài đạt**.
 
 ## Ảnh chụp màn hình
 
