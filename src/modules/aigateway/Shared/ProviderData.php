@@ -17,7 +17,7 @@ if (!defined('NV_MAINFILE')) {
 /**
  * Danh mục nhà cung cấp gọi bằng khóa API, chuyển từ 9Router v0.6.5 (open-sse/providers/registry).
  * models: tên model => [tên hiển thị, tên gửi lên nhà cung cấp, các định dạng hỗ trợ].
- * media: endpoint ngoài chat, loại => [url, headers, models => [tên hiển thị, có cần input_type không]]
+ * media: endpoint ngoài chat (embedding, image, tts, stt, video, search, fetch), loại => [url, headers, models => [tên hiển thị, có cần input_type không], ...]
  * Copyright (c) 2024-2026 decolua and contributors, giấy phép MIT
  */
 class ProviderData
@@ -66,6 +66,30 @@ class ProviderData
                 'glm-4.7' => ['GLM 4.7']
             ]
         ],
+        'assemblyai' => [
+            'name' => 'AssemblyAI',
+            'color' => '#0062FF',
+            'text' => 'AA',
+            'website' => 'https://assemblyai.com',
+            'key_url' => 'https://www.assemblyai.com/app/api-keys',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://api.assemblyai.com/v2'],
+            'media_only' => true,
+            'media' => [
+                'stt' => [
+                    'url' => 'https://api.assemblyai.com/v2/transcript',
+                    'format' => 'assemblyai',
+                    'auth' => 'authorization',
+                    'models' => [
+                        'universal-3-pro' => ['Universal 3 Pro'],
+                        'universal-2' => ['Universal 2'],
+                        'best' => ['Best (Nano + Universal)'],
+                        'nano' => ['Nano (Fast)']
+                    ]
+                ]
+            ],
+            'models' => []
+        ],
         'azure' => [
             'name' => 'Azure OpenAI',
             'color' => '#0078D4',
@@ -74,6 +98,30 @@ class ProviderData
             'key_url' => 'https://portal.azure.com/#view/Microsoft_Azure_ProjectOxford/CognitiveServicesHub/~/OpenAI',
             'default' => 'openai',
             'bases' => ['openai' => 'https://{resource}.openai.azure.com?api-version=2024-10-01-preview'],
+            'models' => []
+        ],
+        'black-forest-labs' => [
+            'name' => 'Black Forest Labs',
+            'color' => '#111827',
+            'text' => 'BF',
+            'website' => 'https://blackforestlabs.ai',
+            'key_url' => 'https://api.bfl.ai',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://api.bfl.ai/v1'],
+            'media_only' => true,
+            'media' => [
+                'image' => [
+                    'url' => 'https://api.bfl.ai/v1',
+                    'models' => [
+                        'flux-pro-1.1' => ['FLUX Pro 1.1'],
+                        'flux-pro-1.1-ultra' => ['FLUX Pro 1.1 Ultra'],
+                        'flux-pro' => ['FLUX Pro'],
+                        'flux-dev' => ['FLUX Dev'],
+                        'flux-kontext-pro' => ['FLUX Kontext Pro (Edit)'],
+                        'flux-kontext-max' => ['FLUX Kontext Max (Edit)']
+                    ]
+                ]
+            ],
             'models' => []
         ],
         'blackbox' => [
@@ -97,6 +145,30 @@ class ProviderData
                 'deepseek-v4-flash' => ['DeepSeek V4 Flash', 'blackboxai/deepseek/deepseek-v4-flash'],
                 'grok-4.3' => ['Grok 4.3', 'blackboxai/x-ai/grok-4.3']
             ]
+        ],
+        'brave-search' => [
+            'name' => 'Brave Search',
+            'color' => '#FB542B',
+            'text' => 'BR',
+            'website' => 'https://brave.com/search/api',
+            'key_url' => 'https://api-dashboard.search.brave.com/app/keys',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://api.search.brave.com/res/v1'],
+            'media_only' => true,
+            'media' => [
+                'search' => [
+                    'url' => 'https://api.search.brave.com/res/v1',
+                    'cost' => 0.005,
+                    'types' => ['web', 'news'],
+                    'default' => 5,
+                    'max' => 20,
+                    'timeout' => 10,
+                    'models' => [
+                        'brave-search' => ['Brave Search']
+                    ]
+                ]
+            ],
+            'models' => []
         ],
         'byteplus' => [
             'name' => 'BytePlus ModelArk',
@@ -161,6 +233,19 @@ class ProviderData
             'default' => 'openai',
             'bases' => ['openai' => 'https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1'],
             'thinking' => 'openai',
+            'media' => [
+                'image' => [
+                    'url' => 'https://api.cloudflare.com/client/v4/accounts',
+                    'models' => [
+                        '@cf/black-forest-labs/flux-2-klein-9b' => ['FLUX.2 Klein 9B'],
+                        '@cf/black-forest-labs/flux-2-klein-4b' => ['FLUX.2 Klein 4B'],
+                        '@cf/black-forest-labs/flux-2-dev' => ['FLUX.2 Dev'],
+                        '@cf/leonardo/lucid-origin' => ['Lucid Origin'],
+                        '@cf/leonardo/phoenix-1.0' => ['Phoenix 1.0'],
+                        '@cf/black-forest-labs/flux-1-schnell' => ['FLUX.1 Schnell']
+                    ]
+                ]
+            ],
             'models' => [
                 '@cf/meta/llama-3.1-8b-instruct-awq' => ['Llama 3.1 8B Instruct AWQ'],
                 '@cf/mistralai/mistral-small-3.1-24b-instruct' => ['Mistral Small 3.1 24B Instruct'],
@@ -194,6 +279,31 @@ class ProviderData
                 'command-a-03-2025' => ['Command A (Mar 2025)']
             ]
         ],
+        'deepgram' => [
+            'name' => 'Deepgram',
+            'color' => '#13EF93',
+            'text' => 'DG',
+            'website' => 'https://deepgram.com',
+            'key_url' => 'https://console.deepgram.com/api-keys',
+            'note' => '$200 free credit on signup (no card required). Aura-1: $0.015/1k chars, Aura-2: $0.030/1k chars (Pay-As-You-Go).',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://api.deepgram.com/v1/listen'],
+            'media_only' => true,
+            'media' => [
+                'stt' => [
+                    'url' => 'https://api.deepgram.com/v1/listen',
+                    'format' => 'deepgram',
+                    'auth' => 'token',
+                    'models' => [
+                        'nova-3' => ['Nova 3'],
+                        'nova-2' => ['Nova 2'],
+                        'whisper-large' => ['Whisper Large'],
+                        'nova' => ['Nova']
+                    ]
+                ]
+            ],
+            'models' => []
+        ],
         'deepseek' => [
             'name' => 'DeepSeek',
             'color' => '#4D6BFE',
@@ -215,6 +325,96 @@ class ProviderData
                 'deepseek-chat' => ['DeepSeek V3.2 Chat'],
                 'deepseek-reasoner' => ['DeepSeek V3.2 Reasoner']
             ]
+        ],
+        'elevenlabs' => [
+            'name' => 'ElevenLabs',
+            'color' => '#6C47FF',
+            'text' => 'EL',
+            'website' => 'https://elevenlabs.io',
+            'key_url' => 'https://elevenlabs.io/app/settings/api-keys',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://api.elevenlabs.io/v1'],
+            'media_only' => true,
+            'media' => [
+                'tts' => [
+                    'url' => 'https://api.elevenlabs.io/v1/text-to-speech',
+                    'format' => 'elevenlabs',
+                    'models' => [
+                        'eleven_v4' => ['Eleven v4']
+                    ]
+                ],
+                'stt' => [
+                    'url' => 'https://api.elevenlabs.io/v1/speech-to-text',
+                    'format' => 'elevenlabs-stt',
+                    'auth' => 'xi-api-key',
+                    'formats' => ['segments' => 'seg_json', 'subtitles' => 'srt', 'captions' => 'vtt'],
+                    'models' => [
+                        'scribe_v1' => ['Scribe v1'],
+                        'scribe_v3' => ['Scribe v3'],
+                        'scribe_v2' => ['Scribe v2']
+                    ]
+                ]
+            ],
+            'models' => []
+        ],
+        'exa' => [
+            'name' => 'Exa',
+            'color' => '#2563EB',
+            'text' => 'EX',
+            'website' => 'https://exa.ai',
+            'key_url' => 'https://dashboard.exa.ai/api-keys',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://api.exa.ai'],
+            'media_only' => true,
+            'media' => [
+                'search' => [
+                    'url' => 'https://api.exa.ai/search',
+                    'cost' => 0.007,
+                    'types' => ['web', 'news'],
+                    'default' => 5,
+                    'max' => 100,
+                    'timeout' => 10,
+                    'models' => [
+                        'exa' => ['Exa']
+                    ]
+                ],
+                'fetch' => [
+                    'url' => 'https://api.exa.ai/contents',
+                    'cost' => 0.001,
+                    'formats' => ['text', 'markdown'],
+                    'timeout' => 15,
+                    'models' => [
+                        'exa' => ['Exa']
+                    ]
+                ]
+            ],
+            'models' => []
+        ],
+        'fal-ai' => [
+            'name' => 'Fal.ai',
+            'color' => '#2563EB',
+            'text' => 'FL',
+            'website' => 'https://fal.ai',
+            'key_url' => 'https://fal.ai/dashboard/keys',
+            'free' => true,
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://queue.fal.run'],
+            'media_only' => true,
+            'media' => [
+                'image' => [
+                    'url' => 'https://queue.fal.run',
+                    'models' => [
+                        'fal-ai/flux/schnell' => ['FLUX Schnell'],
+                        'fal-ai/flux/dev' => ['FLUX Dev'],
+                        'fal-ai/flux-pro/v1.1' => ['FLUX Pro v1.1'],
+                        'fal-ai/flux-pro/v1.1-ultra' => ['FLUX Pro v1.1 Ultra'],
+                        'fal-ai/recraft-v3' => ['Recraft V3'],
+                        'fal-ai/ideogram/v2' => ['Ideogram V2'],
+                        'fal-ai/stable-diffusion-v35-large' => ['SD 3.5 Large']
+                    ]
+                ]
+            ],
+            'models' => []
         ],
         'featherless' => [
             'name' => 'Featherless',
@@ -238,6 +438,28 @@ class ProviderData
                 'moonshotai/Kimi-K2.6' => ['Kimi K2.6'],
                 'moonshotai/Kimi-K2.5' => ['Kimi K2.5']
             ]
+        ],
+        'firecrawl' => [
+            'name' => 'Firecrawl',
+            'color' => '#F59E0B',
+            'text' => 'FC',
+            'website' => 'https://firecrawl.dev',
+            'key_url' => 'https://www.firecrawl.dev/app/api-keys',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://api.firecrawl.dev/v2/scrape'],
+            'media_only' => true,
+            'media' => [
+                'fetch' => [
+                    'url' => 'https://api.firecrawl.dev/v2/scrape',
+                    'cost' => 0.002,
+                    'formats' => ['markdown', 'html'],
+                    'timeout' => 30,
+                    'models' => [
+                        'firecrawl' => ['Firecrawl']
+                    ]
+                ]
+            ],
+            'models' => []
         ],
         'fireworks' => [
             'name' => 'Fireworks AI',
@@ -296,6 +518,19 @@ class ProviderData
             'default' => 'anthropic',
             'bases' => ['openai' => 'https://api.z.ai/api/coding/paas/v4', 'anthropic' => 'https://api.z.ai/api/anthropic'],
             'suffix' => '?beta=true',
+            'media' => [
+                'search' => [
+                    'url' => 'https://api.z.ai/api/mcp/web_search_prime/mcp',
+                    'cost' => 0,
+                    'types' => ['web'],
+                    'default' => 5,
+                    'max' => 50,
+                    'timeout' => 10,
+                    'models' => [
+                        'glm' => ['Zai GLM Coding']
+                    ]
+                ]
+            ],
             'models' => [
                 'glm-5.4' => ['GLM 5.4'],
                 'glm-5.3' => ['GLM 5.3'],
@@ -308,6 +543,30 @@ class ProviderData
                 'glm-4.6v' => ['GLM 4.6V (Vision)']
             ]
         ],
+        'google-pse' => [
+            'name' => 'Google PSE',
+            'color' => '#4285F4',
+            'text' => 'GP',
+            'website' => 'https://programmablesearchengine.google.com',
+            'key_url' => 'https://programmablesearchengine.google.com/controlpanel/create',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://www.googleapis.com/customsearch/v1?cx={cx}'],
+            'media_only' => true,
+            'media' => [
+                'search' => [
+                    'url' => 'https://www.googleapis.com/customsearch/v1',
+                    'cost' => 0.005,
+                    'types' => ['web', 'news'],
+                    'default' => 5,
+                    'max' => 10,
+                    'timeout' => 10,
+                    'models' => [
+                        'google-pse' => ['Google PSE']
+                    ]
+                ]
+            ],
+            'models' => []
+        ],
         'groq' => [
             'name' => 'Groq',
             'color' => '#F55036',
@@ -318,6 +577,18 @@ class ProviderData
             'default' => 'openai',
             'bases' => ['openai' => 'https://api.groq.com/openai/v1'],
             'models_url' => 'https://api.groq.com/openai/v1/models',
+            'media' => [
+                'stt' => [
+                    'url' => 'https://api.groq.com/openai/v1/audio/transcriptions',
+                    'format' => 'openai',
+                    'auth' => 'bearer',
+                    'models' => [
+                        'whisper-large-v3' => ['Whisper Large v3'],
+                        'whisper-large-v3-turbo' => ['Whisper Large v3 Turbo'],
+                        'distil-whisper-large-v3-en' => ['Distil Whisper Large v3 EN']
+                    ]
+                ]
+            ],
             'models' => [
                 'llama-3.3-70b-versatile' => ['Llama 3.3 70B'],
                 'qwen/qwen3.8-27b' => ['Qwen 3.8 27B'],
@@ -325,6 +596,83 @@ class ProviderData
                 'qwen/qwen3-32b' => ['Qwen3 32B'],
                 'openai/gpt-oss-120b' => ['GPT-OSS 120B']
             ]
+        ],
+        'huggingface' => [
+            'name' => 'HuggingFace',
+            'color' => '#FFD21E',
+            'text' => 'HF',
+            'website' => 'https://huggingface.co',
+            'key_url' => 'https://huggingface.co/settings/tokens',
+            'note' => 'Runs through the Inference Providers router. Image and speech models are billed by the provider selected per model.',
+            'free' => true,
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://router.huggingface.co'],
+            'media_only' => true,
+            'media' => [
+                'image' => [
+                    'url' => 'https://router.huggingface.co',
+                    'map' => [
+                        'black-forest-labs/FLUX.1-schnell' => 'fal-ai/fal-ai/flux/schnell',
+                        'black-forest-labs/FLUX.1-dev' => 'fal-ai/fal-ai/flux/dev',
+                        'black-forest-labs/FLUX.1-Krea-dev' => 'fal-ai/fal-ai/flux/krea',
+                        'black-forest-labs/FLUX.1-Kontext-dev' => ['path' => 'fal-ai/fal-ai/flux-kontext/dev', 'task' => 'image-to-image', 'imageField' => 'image_url'],
+                        'black-forest-labs/FLUX.2-dev' => ['path' => 'fal-ai/fal-ai/flux-2/edit', 'task' => 'image-to-image'],
+                        'black-forest-labs/FLUX.2-klein-9B' => ['path' => 'fal-ai/fal-ai/flux-2/klein/9b/edit', 'task' => 'image-to-image'],
+                        'black-forest-labs/FLUX.2-klein-4B' => ['path' => 'fal-ai/fal-ai/flux-2/klein/4b/distilled/edit', 'task' => 'image-to-image'],
+                        'black-forest-labs/FLUX.2-klein-base-9B' => ['path' => 'fal-ai/fal-ai/flux-2/klein/9b/base/edit', 'task' => 'image-to-image'],
+                        'black-forest-labs/FLUX.2-klein-base-4B' => ['path' => 'fal-ai/fal-ai/flux-2/klein/4b/base/edit', 'task' => 'image-to-image'],
+                        'stabilityai/stable-diffusion-xl-base-1.0' => 'fal-ai/fal-ai/fast-sdxl',
+                        'stabilityai/stable-diffusion-3.5-large' => 'fal-ai/fal-ai/stable-diffusion-v35-large',
+                        'stabilityai/stable-diffusion-3.5-large-turbo' => 'fal-ai/fal-ai/stable-diffusion-v35-large/turbo',
+                        'Qwen/Qwen-Image' => 'fal-ai/fal-ai/qwen-image',
+                        'Qwen/Qwen-Image-2512' => 'fal-ai/fal-ai/qwen-image-2512',
+                        'Qwen/Qwen-Image-Edit' => ['path' => 'fal-ai/fal-ai/qwen-image-edit', 'task' => 'image-to-image'],
+                        'Qwen/Qwen-Image-Edit-2509' => ['path' => 'fal-ai/fal-ai/qwen-image-edit-2509', 'task' => 'image-to-image'],
+                        'Qwen/Qwen-Image-Edit-2511' => ['path' => 'fal-ai/fal-ai/qwen-image-edit-plus', 'task' => 'image-to-image'],
+                        'ideogram-ai/ideogram-4-fp8' => 'fal-ai/ideogram/v4',
+                        'tencent/HunyuanImage-3.0' => 'fal-ai/fal-ai/hunyuan-image/v3/text-to-image',
+                        'Tongyi-MAI/Z-Image-Turbo' => 'fal-ai/fal-ai/z-image/turbo',
+                        'krea/Krea-2-Turbo' => 'fal-ai/fal-ai/krea-2/turbo',
+                        'HiDream-ai/HiDream-I1-Fast' => 'fal-ai/fal-ai/hidream-i1-fast',
+                        'playgroundai/playground-v2.5-1024px-aesthetic' => 'fal-ai/fal-ai/playground-v25'
+                    ],
+                    'models' => [
+                        'black-forest-labs/FLUX.1-schnell' => ['FLUX.1 Schnell'],
+                        'black-forest-labs/FLUX.1-dev' => ['FLUX.1 Dev'],
+                        'black-forest-labs/FLUX.1-Krea-dev' => ['FLUX.1 Krea'],
+                        'black-forest-labs/FLUX.1-Kontext-dev' => ['FLUX.1 Kontext'],
+                        'black-forest-labs/FLUX.2-dev' => ['FLUX.2 Dev'],
+                        'black-forest-labs/FLUX.2-klein-9B' => ['FLUX.2 Klein 9B'],
+                        'black-forest-labs/FLUX.2-klein-4B' => ['FLUX.2 Klein 4B'],
+                        'black-forest-labs/FLUX.2-klein-base-9B' => ['FLUX.2 Klein Base 9B'],
+                        'black-forest-labs/FLUX.2-klein-base-4B' => ['FLUX.2 Klein Base 4B'],
+                        'stabilityai/stable-diffusion-xl-base-1.0' => ['SDXL Base 1.0'],
+                        'stabilityai/stable-diffusion-3.5-large' => ['Stable Diffusion 3.5 Large'],
+                        'stabilityai/stable-diffusion-3.5-large-turbo' => ['Stable Diffusion 3.5 Large Turbo'],
+                        'Qwen/Qwen-Image' => ['Qwen Image'],
+                        'Qwen/Qwen-Image-2512' => ['Qwen Image 2512'],
+                        'Qwen/Qwen-Image-Edit' => ['Qwen Image Edit'],
+                        'Qwen/Qwen-Image-Edit-2509' => ['Qwen Image Edit 2509'],
+                        'Qwen/Qwen-Image-Edit-2511' => ['Qwen Image Edit 2511'],
+                        'ideogram-ai/ideogram-4-fp8' => ['Ideogram 4'],
+                        'tencent/HunyuanImage-3.0' => ['HunyuanImage 3.0'],
+                        'Tongyi-MAI/Z-Image-Turbo' => ['Z-Image Turbo'],
+                        'krea/Krea-2-Turbo' => ['Krea 2 Turbo'],
+                        'HiDream-ai/HiDream-I1-Fast' => ['HiDream I1 Fast'],
+                        'playgroundai/playground-v2.5-1024px-aesthetic' => ['Playground v2.5']
+                    ]
+                ],
+                'stt' => [
+                    'url' => 'https://router.huggingface.co/hf-inference/models',
+                    'format' => 'huggingface-asr',
+                    'auth' => 'bearer',
+                    'models' => [
+                        'openai/whisper-large-v3' => ['Whisper Large v3 (HF)'],
+                        'openai/whisper-large-v3-turbo' => ['Whisper Large v3 Turbo (HF)']
+                    ]
+                ]
+            ],
+            'models' => []
         ],
         'hyperbolic' => [
             'name' => 'Hyperbolic',
@@ -345,6 +693,28 @@ class ProviderData
                 'Qwen/Qwen2.5-Coder-32B-Instruct' => ['Qwen 2.5 Coder 32B'],
                 'NousResearch/Hermes-3-Llama-3.1-70B' => ['Hermes 3 70B']
             ]
+        ],
+        'inworld' => [
+            'name' => 'Inworld TTS',
+            'color' => '#FF6B6B',
+            'text' => 'IW',
+            'website' => 'https://inworld.ai',
+            'key_url' => 'https://platform.inworld.ai/api-keys',
+            'note' => 'Free tier: 40 minutes/month TTS. Paid: TTS-1.5 Mini $0.01/min ($15/1M chars), TTS-1.5 Max $0.025/min ($30/1M chars). 270+ voices, 15 languages.',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://api.inworld.ai/tts/v1/voice'],
+            'media_only' => true,
+            'media' => [
+                'tts' => [
+                    'url' => 'https://api.inworld.ai/tts/v1/voice',
+                    'format' => 'inworld',
+                    'models' => [
+                        'inworld-tts-1.5-mini' => ['Inworld TTS 1.5 Mini ($0.01/min)'],
+                        'inworld-tts-1.5-max' => ['Inworld TTS 1.5 Max ($0.025/min)']
+                    ]
+                ]
+            ],
+            'models' => []
         ],
         'jina-ai' => [
             'name' => 'Jina AI',
@@ -368,6 +738,62 @@ class ProviderData
             ],
             'models' => []
         ],
+        'jina-reader' => [
+            'name' => 'Jina Reader',
+            'color' => '#000000',
+            'text' => 'JR',
+            'website' => 'https://jina.ai/reader',
+            'key_url' => 'https://jina.ai/?sui=apikey',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://s.jina.ai'],
+            'media_only' => true,
+            'media' => [
+                'search' => [
+                    'url' => 'https://s.jina.ai',
+                    'types' => ['web', 'news'],
+                    'default' => 5,
+                    'max' => 20,
+                    'timeout' => 20,
+                    'models' => [
+                        'jina-reader' => ['Jina Reader']
+                    ]
+                ],
+                'fetch' => [
+                    'url' => 'https://r.jina.ai',
+                    'cost' => 0,
+                    'formats' => ['markdown', 'text', 'html'],
+                    'timeout' => 30,
+                    'models' => [
+                        'jina-reader' => ['Jina Reader']
+                    ]
+                ]
+            ],
+            'models' => []
+        ],
+        'linkup' => [
+            'name' => 'Linkup',
+            'color' => '#0EA5E9',
+            'text' => 'LK',
+            'website' => 'https://linkup.so',
+            'key_url' => 'https://app.linkup.so/api-keys',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://api.linkup.so/v1/search'],
+            'media_only' => true,
+            'media' => [
+                'search' => [
+                    'url' => 'https://api.linkup.so/v1/search',
+                    'cost' => 0.005,
+                    'types' => ['web'],
+                    'default' => 5,
+                    'max' => 50,
+                    'timeout' => 10,
+                    'models' => [
+                        'linkup' => ['Linkup']
+                    ]
+                ]
+            ],
+            'models' => []
+        ],
         'minimax-cn' => [
             'name' => 'Minimax (China)',
             'color' => '#DC2626',
@@ -379,6 +805,22 @@ class ProviderData
             'suffix' => '?beta=true',
             'inject' => 'all',
             'quirks' => ['dropOutputConfig' => true, 'requireClaudeToolType' => true],
+            'media' => [
+                'tts' => [
+                    'url' => 'https://api.minimaxi.com/v1/t2a_v2',
+                    'format' => 'minimax-tts',
+                    'models' => [
+                        'speech-2.8-hd' => ['Speech 2.8 HD'],
+                        'speech-2.8-turbo' => ['Speech 2.8 Turbo'],
+                        'speech-2.6-hd' => ['Speech 2.6 HD'],
+                        'speech-2.6-turbo' => ['Speech 2.6 Turbo'],
+                        'speech-02-hd' => ['Speech 02 HD'],
+                        'speech-02-turbo' => ['Speech 02 Turbo'],
+                        'speech-01-hd' => ['Speech 01 HD'],
+                        'speech-01-turbo' => ['Speech 01 Turbo']
+                    ]
+                ]
+            ],
             'models' => [
                 'MiniMax-M3.1-Flash' => ['MiniMax M3.1 Flash'],
                 'MiniMax-M3' => ['MiniMax M3'],
@@ -401,6 +843,35 @@ class ProviderData
             'suffix' => '?beta=true',
             'inject' => 'all',
             'quirks' => ['dropOutputConfig' => true, 'requireClaudeToolType' => true],
+            'media' => [
+                'image' => [
+                    'url' => 'https://api.minimaxi.com/v1/images/generations',
+                    'models' => [
+                        'minimax-image-01' => ['MiniMax Image 01']
+                    ]
+                ],
+                'tts' => [
+                    'url' => 'https://api.minimax.io/v1/t2a_v2',
+                    'format' => 'minimax-tts',
+                    'models' => [
+                        'speech-2.8-hd' => ['Speech 2.8 HD'],
+                        'speech-2.8-turbo' => ['Speech 2.8 Turbo'],
+                        'speech-2.6-hd' => ['Speech 2.6 HD'],
+                        'speech-2.6-turbo' => ['Speech 2.6 Turbo'],
+                        'speech-02-hd' => ['Speech 02 HD'],
+                        'speech-02-turbo' => ['Speech 02 Turbo'],
+                        'speech-01-hd' => ['Speech 01 HD'],
+                        'speech-01-turbo' => ['Speech 01 Turbo']
+                    ]
+                ],
+                'search' => [
+                    'url' => 'https://api.minimaxi.com/v1/text/chatcompletion_v2',
+                    'chat' => 'MiniMax-M2.7',
+                    'models' => [
+                        'minimax' => ['Minimax Coding (tìm kiếm web)']
+                    ]
+                ]
+            ],
             'models' => [
                 'MiniMax-M3.1-Flash' => ['MiniMax M3.1 Flash'],
                 'MiniMax-M3' => ['MiniMax M3'],
@@ -439,6 +910,29 @@ class ProviderData
                 'mistral-medium-latest' => ['Mistral Medium 3']
             ]
         ],
+        'nanobanana' => [
+            'name' => 'NanoBanana API',
+            'color' => '#FFD700',
+            'text' => '🍌',
+            'website' => 'https://nanobananaapi.ai',
+            'key_url' => 'https://nanobananaapi.ai/dashboard',
+            'note' => '3rd-party proxy for Google Nano Banana (Gemini 2.5/3 Flash Image). For official, use Gemini provider.',
+            'free' => true,
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://api.nanobananaapi.ai/api/v1/nanobanana'],
+            'media_only' => true,
+            'media' => [
+                'image' => [
+                    'url' => 'https://api.nanobananaapi.ai/api/v1/nanobanana/generate',
+                    'poll' => 'https://api.nanobananaapi.ai/api/v1/nanobanana/record-info',
+                    'models' => [
+                        'nanobanana-flash' => ['NanoBanana Flash'],
+                        'nanobanana-pro' => ['NanoBanana Pro']
+                    ]
+                ]
+            ],
+            'models' => []
+        ],
         'nebius' => [
             'name' => 'Nebius AI',
             'color' => '#6C5CE7',
@@ -473,6 +967,14 @@ class ProviderData
             'quirks' => ['dropClientMetadata' => true, 'forceNonEmptyContentModels' => ['nvidia/nemotron-3.5-lightning-30b-a3b']],
             'models_url' => 'https://integrate.api.nvidia.com/v1/models',
             'media' => [
+                'tts' => [
+                    'url' => 'https://integrate.api.nvidia.com/v1/audio/speech',
+                    'format' => 'nvidia-tts',
+                    'models' => [
+                        'fastpitch' => ['FastPitch'],
+                        'tacotron2' => ['Tacotron2']
+                    ]
+                ],
                 'embedding' => [
                     'url' => 'https://integrate.api.nvidia.com/v1/embeddings',
                     'models' => [
@@ -522,6 +1024,27 @@ class ProviderData
             'bases' => ['openai' => 'http://localhost:11434/v1'],
             'no_key' => true,
             'media' => [
+                'tts' => [
+                    'url' => 'http://localhost:11434/v1/audio/speech',
+                    'format' => 'openai',
+                    'models' => [
+                        'phonon:latest' => ['Phonon (Latest)'],
+                        'phonon' => ['Phonon'],
+                        'phonon:multilingual' => ['Phonon Multilingual'],
+                        'phonon:40m-multilingual' => ['Phonon 40M Multilingual'],
+                        'phonon:en' => ['Phonon English'],
+                        'phonon:31m-en' => ['Phonon 31M English'],
+                        'phonon:40m-en' => ['Phonon 40M English'],
+                        'phonon:de' => ['Phonon German'],
+                        'phonon:40m-de' => ['Phonon 40M German'],
+                        'phonon:es' => ['Phonon Spanish'],
+                        'phonon:40m-es' => ['Phonon 40M Spanish'],
+                        'phonon:fr' => ['Phonon French'],
+                        'phonon:40m-fr' => ['Phonon 40M French'],
+                        'phonon:pt' => ['Phonon Portuguese'],
+                        'phonon:40m-pt' => ['Phonon 40M Portuguese']
+                    ]
+                ],
                 'embedding' => [
                     'url' => 'http://localhost:11434/v1/embeddings',
                     'models' => [
@@ -637,6 +1160,28 @@ class ProviderData
             'free' => true,
             'default' => 'openai',
             'bases' => ['openai' => 'https://ollama.com/v1'],
+            'media' => [
+                'fetch' => [
+                    'url' => 'https://ollama.com/api/web_fetch',
+                    'formats' => ['markdown'],
+                    'timeout' => 30,
+                    'models' => [
+                        'ollama' => ['Ollama Cloud (đọc trang web)']
+                    ]
+                ],
+                'search' => [
+                    'url' => 'https://ollama.com/api/web_search',
+                    'cost' => 0,
+                    'id' => 'ollama-search',
+                    'types' => ['web'],
+                    'default' => 5,
+                    'max' => 10,
+                    'timeout' => 10,
+                    'models' => [
+                        'ollama-search' => ['Ollama Search']
+                    ]
+                ]
+            ],
             'models' => [
                 'gpt-oss:120b' => ['GPT OSS 120B'],
                 'glm-5.4' => ['GLM 5.4'],
@@ -824,6 +1369,37 @@ class ProviderData
             'thinking' => 'openai',
             'models_url' => 'https://openrouter.ai/api/v1/models',
             'media' => [
+                'image' => [
+                    'url' => 'https://openrouter.ai/api/v1/images/generations',
+                    'headers' => ['HTTP-Referer' => 'https://endpoint-proxy.local', 'X-Title' => 'Endpoint Proxy'],
+                    'models' => [
+                        'openai/dall-e-3' => ['DALL-E 3 (via OpenRouter)'],
+                        'openai/gpt-image-1' => ['GPT Image 1 (via OpenRouter)'],
+                        'google/imagen-3.0-generate-002' => ['Imagen 3 (via OpenRouter)'],
+                        'black-forest-labs/FLUX.1-schnell' => ['FLUX.1 Schnell (via OpenRouter)']
+                    ]
+                ],
+                'tts' => [
+                    'url' => 'https://openrouter.ai/api/v1/audio/speech',
+                    'format' => 'openrouter',
+                    'headers' => ['HTTP-Referer' => 'https://endpoint-proxy.local', 'X-Title' => 'Endpoint Proxy'],
+                    'models' => [
+                        'elevenlabs/eleven-v4-turbo' => ['Eleven v4 Turbo (via OpenRouter)'],
+                        'fish-audio/drama-3' => ['Fish Audio Drama 3 (via OpenRouter)'],
+                        'openai/gpt-4o-mini-tts' => ['GPT-4o Mini TTS'],
+                        'openai/tts-1-hd' => ['TTS-1 HD'],
+                        'openai/tts-1' => ['TTS-1']
+                    ]
+                ],
+                'video' => [
+                    'url' => 'https://openrouter.ai/api/v1/videos',
+                    'headers' => ['HTTP-Referer' => 'https://endpoint-proxy.local', 'X-Title' => 'Endpoint Proxy'],
+                    'models' => [
+                        'google/veo-3.1' => ['Veo 3.1 (via OpenRouter)'],
+                        'openai/sora-2-pro' => ['Sora 2 Pro (via OpenRouter)'],
+                        'bytedance/seedance-2.0' => ['Seedance 2.0 (via OpenRouter)']
+                    ]
+                ],
                 'embedding' => [
                     'url' => 'https://openrouter.ai/api/v1/embeddings',
                     'headers' => ['HTTP-Referer' => 'https://endpoint-proxy.local', 'X-Title' => 'Endpoint Proxy'],
@@ -849,6 +1425,15 @@ class ProviderData
             'default' => 'openai',
             'bases' => ['openai' => 'https://api.perplexity.ai'],
             'models_url' => 'https://api.perplexity.ai/models',
+            'media' => [
+                'search' => [
+                    'url' => 'https://api.perplexity.ai/chat/completions',
+                    'chat' => 'sonar',
+                    'models' => [
+                        'perplexity' => ['Perplexity (tìm kiếm web)']
+                    ]
+                ]
+            ],
             'models' => [
                 'sonar-pro' => ['Sonar Pro'],
                 'sonar' => ['Sonar']
@@ -864,6 +1449,15 @@ class ProviderData
             'default' => 'responses',
             'bases' => ['responses' => 'https://api.perplexity.ai/v1'],
             'models_url' => 'https://api.perplexity.ai/v1/models',
+            'media' => [
+                'search' => [
+                    'url' => 'https://api.perplexity.ai/v1/responses',
+                    'chat' => 'perplexity/sonar',
+                    'models' => [
+                        'perplexity-agent' => ['Perplexity Agent (tìm kiếm web)']
+                    ]
+                ]
+            ],
             'models' => [
                 'perplexity/sonar' => ['Perplexity Sonar'],
                 'openai/gpt-5.5' => ['GPT-5.5'],
@@ -877,6 +1471,141 @@ class ProviderData
                 'perplexity/kimi-k2.7-code' => ['Kimi K2.7 Code'],
                 'nvidia/nemotron-3-super-120b-a12b' => ['Nemotron 3 Super 120B']
             ]
+        ],
+        'recraft' => [
+            'name' => 'Recraft',
+            'color' => '#EC4899',
+            'text' => 'RC',
+            'website' => 'https://recraft.ai',
+            'key_url' => 'https://www.recraft.ai/profile/api',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://external.api.recraft.ai/v1'],
+            'media_only' => true,
+            'media' => [
+                'image' => [
+                    'url' => 'https://external.api.recraft.ai/v1/images/generations',
+                    'models' => [
+                        'recraftv3' => ['Recraft V3'],
+                        'recraftv2' => ['Recraft V2']
+                    ]
+                ]
+            ],
+            'models' => []
+        ],
+        'runwayml' => [
+            'name' => 'Runway ML',
+            'color' => '#000000',
+            'text' => 'RW',
+            'website' => 'https://runwayml.com',
+            'key_url' => 'https://dev.runwayml.com',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://api.dev.runwayml.com/v1'],
+            'media_only' => true,
+            'media' => [
+                'image' => [
+                    'url' => 'https://api.dev.runwayml.com/v1',
+                    'models' => [
+                        'gen4_image' => ['Gen-4 Image'],
+                        'gen4_image_turbo' => ['Gen-4 Image Turbo'],
+                        'gen4_turbo' => ['Gen-4 Turbo'],
+                        'gen3a_turbo' => ['Gen-3 Alpha Turbo']
+                    ]
+                ]
+            ],
+            'models' => []
+        ],
+        'sdwebui' => [
+            'name' => 'SD WebUI',
+            'color' => '#FF7043',
+            'text' => 'SD',
+            'website' => 'https://github.com/AUTOMATIC1111/stable-diffusion-webui',
+            'default' => 'openai',
+            'bases' => ['openai' => 'http://localhost:7860/sdapi/v1/txt2img'],
+            'no_key' => true,
+            'media_only' => true,
+            'media' => [
+                'image' => [
+                    'url' => 'http://localhost:7860/sdapi/v1/txt2img',
+                    'models' => [
+                        'stable-diffusion-v1-5' => ['Stable Diffusion v1.5'],
+                        'sdxl-base-1.0' => ['SDXL Base 1.0']
+                    ]
+                ]
+            ],
+            'models' => []
+        ],
+        'searchapi' => [
+            'name' => 'SearchAPI',
+            'color' => '#0EA5A4',
+            'text' => 'SA',
+            'website' => 'https://www.searchapi.io',
+            'key_url' => 'https://www.searchapi.io/dashboard',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://www.searchapi.io/api/v1/search'],
+            'media_only' => true,
+            'media' => [
+                'search' => [
+                    'url' => 'https://www.searchapi.io/api/v1/search',
+                    'cost' => 0.004,
+                    'types' => ['web', 'news'],
+                    'default' => 5,
+                    'max' => 100,
+                    'timeout' => 10,
+                    'models' => [
+                        'searchapi' => ['SearchAPI']
+                    ]
+                ]
+            ],
+            'models' => []
+        ],
+        'searxng' => [
+            'name' => 'SearXNG',
+            'color' => '#3B82F6',
+            'text' => 'SX',
+            'website' => 'https://docs.searxng.org',
+            'free' => true,
+            'default' => 'openai',
+            'bases' => ['openai' => 'http://localhost:8888/search'],
+            'no_key' => true,
+            'media_only' => true,
+            'media' => [
+                'search' => [
+                    'url' => 'http://localhost:8888/search',
+                    'cost' => 0,
+                    'types' => ['web', 'news'],
+                    'default' => 5,
+                    'max' => 50,
+                    'timeout' => 10,
+                    'models' => [
+                        'searxng' => ['SearXNG']
+                    ]
+                ]
+            ],
+            'models' => []
+        ],
+        'serper' => [
+            'name' => 'Serper',
+            'color' => '#4F46E5',
+            'text' => 'SP',
+            'website' => 'https://serper.dev',
+            'key_url' => 'https://serper.dev/api-key',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://google.serper.dev'],
+            'media_only' => true,
+            'media' => [
+                'search' => [
+                    'url' => 'https://google.serper.dev',
+                    'cost' => 0.001,
+                    'types' => ['web', 'news'],
+                    'default' => 5,
+                    'max' => 100,
+                    'timeout' => 10,
+                    'models' => [
+                        'serper' => ['Serper']
+                    ]
+                ]
+            ],
+            'models' => []
         ],
         'siliconflow' => [
             'name' => 'SiliconFlow',
@@ -918,6 +1647,16 @@ class ProviderData
             'bases' => ['openai' => 'https://token.sensenova.cn/v1'],
             'quirks' => ['reasoningAliasFields' => true],
             'models_url' => 'https://token.sensenova.cn/v1/models',
+            'media' => [
+                'image' => [
+                    'url' => 'https://token.sensenova.cn/v1/images/generations',
+                    'fields' => ['model', 'prompt', 'n', 'size', 'output_format', 'response_format', 'watermark', 'prompt_extend'],
+                    'models' => [
+                        'sensenova-u1.5-lite' => ['SenseNova U1.5 Lite'],
+                        'sensenova-u1.5-fast' => ['SenseNova U1.5 Fast']
+                    ]
+                ]
+            ],
             'models' => [
                 'sensenova-6.8-flash' => ['SenseNova 6.8 Flash'],
                 'sensenova-6.8-flash-lite' => ['SenseNova 6.8 Flash Lite'],
@@ -927,6 +1666,62 @@ class ProviderData
                 'glm-5.2' => ['GLM-5.2'],
                 'kimi-k3' => ['Kimi K3']
             ]
+        ],
+        'stability-ai' => [
+            'name' => 'Stability AI',
+            'color' => '#8B5CF6',
+            'text' => 'SA',
+            'website' => 'https://stability.ai',
+            'key_url' => 'https://platform.stability.ai/account/keys',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://api.stability.ai/v2beta/stable-image/generate'],
+            'media_only' => true,
+            'media' => [
+                'image' => [
+                    'url' => 'https://api.stability.ai/v2beta/stable-image/generate',
+                    'models' => [
+                        'stable-image-ultra' => ['Stable Image Ultra'],
+                        'stable-image-core' => ['Stable Image Core'],
+                        'sd3.5-large' => ['Stable Diffusion 3.5 Large'],
+                        'sd3.5-large-turbo' => ['Stable Diffusion 3.5 Large Turbo'],
+                        'sd3.5-medium' => ['Stable Diffusion 3.5 Medium']
+                    ]
+                ]
+            ],
+            'models' => []
+        ],
+        'tavily' => [
+            'name' => 'Tavily',
+            'color' => '#5B21B6',
+            'text' => 'TV',
+            'website' => 'https://tavily.com',
+            'key_url' => 'https://app.tavily.com/home',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://api.tavily.com'],
+            'media_only' => true,
+            'media' => [
+                'search' => [
+                    'url' => 'https://api.tavily.com/search',
+                    'cost' => 0.008,
+                    'types' => ['web', 'news'],
+                    'default' => 5,
+                    'max' => 20,
+                    'timeout' => 10,
+                    'models' => [
+                        'tavily' => ['Tavily']
+                    ]
+                ],
+                'fetch' => [
+                    'url' => 'https://api.tavily.com/extract',
+                    'cost' => 0.008,
+                    'formats' => ['markdown', 'text'],
+                    'timeout' => 15,
+                    'models' => [
+                        'tavily' => ['Tavily']
+                    ]
+                ]
+            ],
+            'models' => []
         ],
         'together' => [
             'name' => 'Together AI',
@@ -970,6 +1765,14 @@ class ProviderData
             'thinking' => 'openai',
             'models_url' => 'https://api.venice.ai/api/v1/models',
             'media' => [
+                'image' => [
+                    'url' => 'https://api.venice.ai/api/v1/images/generations',
+                    'models' => [
+                        'venice-sd35' => ['Venice SD3.5'],
+                        'flux-2-pro' => ['FLUX.2 Pro'],
+                        'gpt-image-2' => ['GPT Image 2 (via Venice)']
+                    ]
+                ],
                 'embedding' => [
                     'url' => 'https://api.venice.ai/api/v1/embeddings',
                     'models' => [
@@ -1003,6 +1806,10 @@ class ProviderData
             'thinking' => 'openai',
             'models_url' => 'https://ai-gateway.vercel.sh/v1/models',
             'media' => [
+                'image' => [
+                    'url' => 'https://ai-gateway.vercel.sh/v1/images/generations',
+                    'models' => []
+                ],
                 'embedding' => [
                     'url' => 'https://ai-gateway.vercel.sh/v1/embeddings',
                     'models' => []
@@ -1069,6 +1876,43 @@ class ProviderData
             'default' => 'openai',
             'bases' => ['openai' => 'https://api.x.ai/v1'],
             'models_url' => 'https://api.x.ai/v1/models',
+            'media' => [
+                'image' => [
+                    'url' => 'https://api.x.ai/v1/images/generations',
+                    'fields' => ['model', 'prompt', 'n', 'response_format'],
+                    'models' => [
+                        'grok-2-image-1212' => ['Grok 2 Image']
+                    ]
+                ],
+                'tts' => [
+                    'url' => 'https://api.x.ai/v1/tts',
+                    'format' => 'xai',
+                    'models' => [
+                        'grok-tts' => ['Grok Text to Speech']
+                    ]
+                ],
+                'stt' => [
+                    'url' => 'https://api.x.ai/v1/stt',
+                    'format' => 'xai-stt',
+                    'auth' => 'bearer',
+                    'models' => [
+                        'grok-voice-transcribe-2.0' => ['Grok Voice Transcribe 2.0']
+                    ]
+                ],
+                'video' => [
+                    'url' => 'https://api.x.ai/v1/videos',
+                    'models' => [
+                        'grok-imagine-video' => ['Grok Imagine Video']
+                    ]
+                ],
+                'search' => [
+                    'url' => 'https://api.x.ai/v1/responses',
+                    'chat' => 'grok-4.20-reasoning',
+                    'models' => [
+                        'xai' => ['xAI (Grok) (tìm kiếm web)']
+                    ]
+                ]
+            ],
             'models' => [
                 'grok-4.7' => ['Grok 4.7'],
                 'grok-4.6' => ['Grok 4.6'],
@@ -1088,6 +1932,15 @@ class ProviderData
             'default' => 'openai',
             'bases' => ['openai' => 'https://api.xiaomimimo.com/v1', 'anthropic' => 'https://api.xiaomimimo.com/anthropic'],
             'models_url' => 'https://api.xiaomimimo.com/v1/models',
+            'media' => [
+                'tts' => [
+                    'url' => 'https://api.xiaomimimo.com/v1/chat/completions',
+                    'format' => 'xiaomi-mimo-tts',
+                    'models' => [
+                        'mimo-v2.5-tts' => ['MiMo V2.5 TTS']
+                    ]
+                ]
+            ],
             'models' => [
                 'mimo-v2.6-pro' => ['MiMo V2.6 Pro', 'xiaomi/mimo-v2.6-pro', ['openai']],
                 'mimo-v2.6-flash' => ['MiMo V2.6 Flash', 'xiaomi/mimo-v2.6-flash', ['openai']],
@@ -1139,6 +1992,30 @@ class ProviderData
                 'mimo-v2.6-pro' => ['MiMo V2.6 Pro'],
                 'mimo-v2.6-flash' => ['MiMo V2.6 Flash']
             ]
+        ],
+        'youcom' => [
+            'name' => 'You.com Search',
+            'color' => '#7C3AED',
+            'text' => 'YC',
+            'website' => 'https://you.com',
+            'key_url' => 'https://api.you.com',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://ydc-index.io/v1/search'],
+            'media_only' => true,
+            'media' => [
+                'search' => [
+                    'url' => 'https://ydc-index.io/v1/search',
+                    'cost' => 0.005,
+                    'types' => ['web', 'news'],
+                    'default' => 5,
+                    'max' => 100,
+                    'timeout' => 10,
+                    'models' => [
+                        'youcom' => ['You.com Search']
+                    ]
+                ]
+            ],
+            'models' => []
         ],
         'alims-intl' => [
             'name' => 'Alibaba Studio',
@@ -1350,6 +2227,10 @@ class ProviderData
             'thinking' => 'tokenrouter',
             'models_url' => 'https://api.tokenrouter.com/v1/models',
             'media' => [
+                'image' => [
+                    'url' => 'https://api.tokenrouter.com/v1/images/generations',
+                    'models' => []
+                ],
                 'embedding' => [
                     'url' => 'https://api.tokenrouter.com/v1/embeddings',
                     'models' => []
@@ -1380,6 +2261,72 @@ class ProviderData
                 'x-ai/grok-4.5' => ['Grok 4.5']
             ]
         ],
+        'selfhosted-stt' => [
+            'name' => 'Self-hosted STT',
+            'color' => '#ffffff',
+            'text' => 'ST',
+            'website' => 'https://github.com/ggml-org/whisper.cpp',
+            'free' => true,
+            'default' => 'openai',
+            'bases' => ['openai' => 'http://localhost:8080/v1'],
+            'no_key' => true,
+            'media_only' => true,
+            'media' => [
+                'stt' => [
+                    'url' => 'http://localhost:8080/v1/audio/transcriptions',
+                    'format' => 'openai',
+                    'auth' => 'bearer',
+                    'models' => [
+                        'whisper-1' => ['Whisper (self-hosted)']
+                    ]
+                ]
+            ],
+            'models' => []
+        ],
+        'selfhosted-tts' => [
+            'name' => 'Self-hosted TTS',
+            'color' => '#ffffff',
+            'text' => 'TT',
+            'website' => 'https://github.com/remsky/Kokoro-FastAPI',
+            'free' => true,
+            'default' => 'openai',
+            'bases' => ['openai' => 'http://localhost:8880/v1'],
+            'no_key' => true,
+            'media_only' => true,
+            'media' => [
+                'tts' => [
+                    'url' => 'http://localhost:8880/v1/audio/speech',
+                    'format' => 'openai-speech',
+                    'models' => [
+                        'kokoro' => ['Kokoro (self-hosted)']
+                    ]
+                ]
+            ],
+            'models' => []
+        ],
+        'fish-audio' => [
+            'name' => 'Fish Audio',
+            'color' => '#1E9BF0',
+            'text' => 'FA',
+            'website' => 'https://fish.audio',
+            'key_url' => 'https://fish.audio/app/api-keys/',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://api.fish.audio/v1/tts'],
+            'media_only' => true,
+            'media' => [
+                'tts' => [
+                    'url' => 'https://api.fish.audio/v1/tts',
+                    'format' => 'fish-audio',
+                    'models' => [
+                        's2.1-pro-free' => ['S2.1 Pro Free'],
+                        's2.1-pro' => ['S2.1 Pro'],
+                        's2-pro' => ['S2 Pro'],
+                        's1' => ['S1']
+                    ]
+                ]
+            ],
+            'models' => []
+        ],
         'alitp-intl' => [
             'name' => 'Alibaba Token Plan',
             'color' => '#FF6A00',
@@ -1409,6 +2356,31 @@ class ProviderData
                 'deepseek-v4.1-flash' => ['DeepSeek V4.1 Flash'],
                 'deepseek-v4.1-flash-1017' => ['DeepSeek V4.1 Flash 1017']
             ]
+        ],
+        'xquik' => [
+            'name' => 'Xquik',
+            'color' => '#5C3327',
+            'text' => 'XQ',
+            'website' => 'https://docs.xquik.com/api-reference/x/search-tweets',
+            'key_url' => 'https://xquik.com',
+            'note' => 'Searches public X posts. Billing uses 1 Xquik credit per returned post.',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://xquik.com/api/v1/x/tweets/search'],
+            'media_only' => true,
+            'media' => [
+                'search' => [
+                    'url' => 'https://xquik.com/api/v1/x/tweets/search',
+                    'types' => ['x'],
+                    'default' => 5,
+                    'max' => 100,
+                    'timeout' => 10,
+                    'credits' => 1,
+                    'models' => [
+                        'xquik' => ['Xquik']
+                    ]
+                ]
+            ],
+            'models' => []
         ],
         'tokenharbor' => [
             'name' => 'Token Harbor',
@@ -1489,6 +2461,39 @@ class ProviderData
             'models_url' => 'https://api.b.ai/v1/models',
             'models' => []
         ],
+        'tinyfish' => [
+            'name' => 'TinyFish',
+            'color' => '#FF6700',
+            'text' => 'TF',
+            'website' => 'https://www.tinyfish.ai/',
+            'key_url' => 'https://agent.tinyfish.ai/api-keys',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://api.search.tinyfish.ai'],
+            'media_only' => true,
+            'media' => [
+                'search' => [
+                    'url' => 'https://api.search.tinyfish.ai',
+                    'cost' => 0,
+                    'types' => ['web', 'news', 'research_paper'],
+                    'default' => 5,
+                    'max' => 10,
+                    'timeout' => 10,
+                    'models' => [
+                        'tinyfish' => ['TinyFish']
+                    ]
+                ],
+                'fetch' => [
+                    'url' => 'https://api.fetch.tinyfish.ai',
+                    'cost' => 0,
+                    'formats' => ['markdown', 'html'],
+                    'timeout' => 150,
+                    'models' => [
+                        'tinyfish' => ['TinyFish']
+                    ]
+                ]
+            ],
+            'models' => []
+        ],
         'muse' => [
             'name' => 'Muse (Meta Model API)',
             'color' => '#0866FF',
@@ -1543,6 +2548,16 @@ class ProviderData
             'bases' => ['openai' => 'https://token.sensenova.ai/v1'],
             'quirks' => ['reasoningAliasFields' => true],
             'models_url' => 'https://token.sensenova.ai/v1/models',
+            'media' => [
+                'image' => [
+                    'url' => 'https://token.sensenova.ai/v1/images/generations',
+                    'fields' => ['model', 'prompt', 'n', 'size', 'output_format', 'response_format', 'watermark', 'prompt_extend'],
+                    'models' => [
+                        'sensenova-u1.5-lite' => ['SenseNova U1.5 Lite'],
+                        'sensenova-u1-fast' => ['SenseNova U1 Fast']
+                    ]
+                ]
+            ],
             'models' => [
                 'sensenova-6.8-flash' => ['SenseNova 6.8 Flash'],
                 'sensenova-6.8-flash-lite' => ['SenseNova 6.8 Flash Lite'],
@@ -1682,6 +2697,111 @@ class ProviderData
                 'deepseek-v4-flash-0731' => ['DeepSeek V4 Flash 0731'],
                 'deepseek-v4.1-flash' => ['DeepSeek V4.1 Flash'],
                 'deepseek-v4.1-flash-1017' => ['DeepSeek V4.1 Flash 1017']
+            ]
+        ],
+        'desearch' => [
+            'name' => 'Desearch',
+            'color' => '#1E4094',
+            'text' => 'DS',
+            'website' => 'https://desearch.ai',
+            'key_url' => 'https://console.desearch.ai/',
+            'default' => 'openai',
+            'bases' => ['openai' => 'https://api.desearch.ai/web'],
+            'media_only' => true,
+            'media' => [
+                'search' => [
+                    'url' => 'https://api.desearch.ai/web',
+                    'types' => ['web'],
+                    'default' => 5,
+                    'max' => 20,
+                    'timeout' => 10,
+                    'models' => [
+                        'desearch' => ['Desearch']
+                    ]
+                ]
+            ],
+            'models' => []
+        ]
+    ];
+
+    /**
+     * Endpoint ngoài chat của upstream loại OpenAI và Gemini
+     */
+    public const NATIVE = [
+        'gemini' => [
+            'image' => [
+                'url' => 'https://generativelanguage.googleapis.com/v1beta/models',
+                'models' => [
+                    'gemini-3.1-flash-image-preview' => ['Gemini 3.1 Flash Image (Nano Banana 2)'],
+                    'gemini-3-pro-image-preview' => ['Gemini 3 Pro Image (Nano Banana Pro)'],
+                    'gemini-2.5-flash-image' => ['Gemini 2.5 Flash Image (Nano Banana)']
+                ]
+            ],
+            'tts' => [
+                'url' => 'https://generativelanguage.googleapis.com/v1beta/models',
+                'format' => 'gemini-tts',
+                'models' => [
+                    'gemini-3.1-flash-tts-preview' => ['Gemini 3.1 Flash TTS'],
+                    'gemini-2.5-flash-preview-tts' => ['Gemini 2.5 Flash TTS'],
+                    'gemini-2.5-pro-preview-tts' => ['Gemini 2.5 Pro TTS']
+                ]
+            ],
+            'stt' => [
+                'url' => 'https://generativelanguage.googleapis.com/v1beta/models',
+                'format' => 'gemini-stt',
+                'auth' => 'key',
+                'models' => [
+                    'gemini-2.5-pro' => ['Gemini 2.5 Pro (Best)'],
+                    'gemini-2.5-flash' => ['Gemini 2.5 Flash'],
+                    'gemini-2.5-flash-lite' => ['Gemini 2.5 Flash Lite (Cheapest)'],
+                    'gemini-2.0-flash' => ['Gemini 2.0 Flash']
+                ]
+            ],
+            'search' => [
+                'url' => 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',
+                'chat' => 'gemini-2.5-flash',
+                'models' => [
+                    'gemini' => ['Gemini (AI Studio) (tìm kiếm web)']
+                ]
+            ]
+        ],
+        'openai' => [
+            'image' => [
+                'url' => 'https://api.openai.com/v1/images/generations',
+                'models' => [
+                    'gpt-image-2.5' => ['GPT Image 2.5'],
+                    'gpt-image-2.5-flare' => ['GPT Image 2.5 Flare'],
+                    'gpt-image-2.5-sunburst' => ['GPT Image 2.5 Sunburst'],
+                    'gpt-image-1' => ['GPT Image 1'],
+                    'dall-e-3' => ['DALL-E 3'],
+                    'dall-e-2' => ['DALL-E 2']
+                ]
+            ],
+            'tts' => [
+                'url' => 'https://api.openai.com/v1/audio/speech',
+                'format' => 'openai',
+                'models' => [
+                    'tts-1' => ['TTS-1'],
+                    'tts-1-hd' => ['TTS-1 HD'],
+                    'gpt-4o-mini-tts' => ['GPT-4o Mini TTS']
+                ]
+            ],
+            'stt' => [
+                'url' => 'https://api.openai.com/v1/audio/transcriptions',
+                'format' => 'openai',
+                'auth' => 'bearer',
+                'models' => [
+                    'whisper-1' => ['Whisper 1'],
+                    'gpt-4o-transcribe' => ['GPT-4o Transcribe'],
+                    'gpt-4o-mini-transcribe' => ['GPT-4o Mini Transcribe']
+                ]
+            ],
+            'search' => [
+                'url' => 'https://api.openai.com/v1/responses',
+                'chat' => 'gpt-4o-mini',
+                'models' => [
+                    'openai' => ['OpenAI (tìm kiếm web)']
+                ]
             ]
         ]
     ];

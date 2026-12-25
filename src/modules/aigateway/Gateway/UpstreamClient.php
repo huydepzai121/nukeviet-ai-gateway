@@ -20,6 +20,7 @@ if (!defined('NV_MAINFILE')) {
 class UpstreamClient
 {
     public const ERROR_BODY_LIMIT = 65536;
+    private const MAX_REPLY = 41943040;
 
     /**
      * @param callable $onData function(string $chunk): bool, trả false để ngắt kết nối (client đã thoát)
@@ -86,6 +87,52 @@ class UpstreamClient
         }
 
         return $result;
+    }
+
+    /**
+     * Gọi upstream không stream với phương thức bất kỳ, dùng cho ảnh, giọng nói, video, tìm kiếm
+     *
+     * @param string|null $body null thì không gửi thân request
+     * @param array $pin Tên miền gắn sẵn IP theo dạng CURLOPT_RESOLVE
+     * @return array status, headers, body, errno, error
+     */
+    public static function request(string $method, string $url, array $headers, ?string $body, int $timeout, array $pin = []): array
+    {
+        $h = ['Expect:'];
+        foreach ($headers as $k => $v) {
+            $h[] = $k . ': ' . $v;
+        }
+        $seen = [];
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_CUSTOMREQUEST => $method,
+            CURLOPT_HTTPHEADER => $h,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CONNECTTIMEOUT => 15,
+            CURLOPT_TIMEOUT => max(1, $timeout),
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
+            CURLOPT_ENCODING => '',
+            CURLOPT_NOPROGRESS => false,
+            // Chặn câu trả lời quá lớn làm hết bộ nhớ
+            CURLOPT_PROGRESSFUNCTION => fn ($ch, $total, $now) => $now > self::MAX_REPLY ? 1 : 0,
+            CURLOPT_HEADERFUNCTION => function ($ch, $line) use (&$seen) {
+                if (str_starts_with($line, 'HTTP/')) {
+                    $seen = [];
+                } elseif (($p = strpos($line, ':')) !== false) {
+                    $seen[strtolower(trim(substr($line, 0, $p)))] = trim(substr($line, $p + 1));
+                }
+
+                return strlen($line);
+            }
+        ]);
+        $body !== null && curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
+        $pin && curl_setopt($ch, CURLOPT_RESOLVE, $pin);
+        $out = curl_exec($ch);
+        $res = ['status' => (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE), 'headers' => $seen, 'body' => (string) $out, 'errno' => curl_errno($ch), 'error' => curl_error($ch)];
+        curl_close($ch);
+
+        return $res;
     }
 
     /**
@@ -192,6 +239,7 @@ class UpstreamClient
         if (is_array($json)) {
             $json = isset($json[0]) && is_array($json[0]) ? $json[0] : $json;
             $msg = $json['error']['message'] ?? ($json['message'] ?? ($json['Message'] ?? ($json['error'] ?? '')));
+            $msg = is_string($msg) && $msg !== '' ? $msg : ($json['detail']['message'] ?? ($json['detail'] ?? ($json['errors'][0]['message'] ?? '')));
             if (is_string($msg) and $msg !== '') {
                 return mb_substr($msg, 0, 500);
             }

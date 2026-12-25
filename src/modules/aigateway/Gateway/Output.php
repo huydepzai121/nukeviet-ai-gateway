@@ -54,7 +54,7 @@ class Output
     {
         header('Access-Control-Allow-Origin: *');
         header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
-        header('Access-Control-Allow-Headers: Authorization, Content-Type, x-api-key, x-goog-api-key, anthropic-version, anthropic-beta, openai-beta, x-stainless-arch, x-stainless-lang, x-stainless-os, x-stainless-package-version, x-stainless-runtime, x-stainless-runtime-version, x-stainless-retry-count, x-stainless-timeout, session_id, x-session-id');
+        header('Access-Control-Allow-Headers: Authorization, Content-Type, x-api-key, x-goog-api-key, idempotency-key, anthropic-version, anthropic-beta, openai-beta, x-stainless-arch, x-stainless-lang, x-stainless-os, x-stainless-package-version, x-stainless-runtime, x-stainless-runtime-version, x-stainless-retry-count, x-stainless-timeout, session_id, x-session-id');
         header('Access-Control-Max-Age: 86400');
     }
 
@@ -72,6 +72,23 @@ class Output
             header($h);
         }
         echo is_string($data) ? $data : Json::encode($data);
+        $this->flush();
+    }
+
+    /**
+     * Trả dữ liệu với kiểu nội dung bất kỳ: ảnh, âm thanh, phụ đề
+     */
+    public function send(string $type, string $body): void
+    {
+        if ($this->started) {
+            return;
+        }
+        $this->started = true;
+        http_response_code(200);
+        header('Content-Type: ' . str_replace(["\r", "\n"], '', $type));
+        header('Cache-Control: no-store');
+        header('Content-Length: ' . strlen($body));
+        echo $body;
         $this->flush();
     }
 

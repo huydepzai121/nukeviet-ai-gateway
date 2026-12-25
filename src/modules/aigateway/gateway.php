@@ -35,7 +35,7 @@ if (!empty($_SERVER['PATH_INFO'])) {
 } elseif (isset($_GET['_p'])) {
     $aigw_path = (string) $_GET['_p'];
 }
-$aigw_path = preg_replace('#[^a-zA-Z0-9/_\-.]#', '', $aigw_path);
+$aigw_path = preg_replace('#[^a-zA-Z0-9/_\-.:@]#', '', $aigw_path);
 
 $kernel = new NukeViet\Module\aigateway\Gateway\Kernel(
     $db,
@@ -43,7 +43,8 @@ $kernel = new NukeViet\Module\aigateway\Gateway\Kernel(
     $sys_mods[$aigw_module]['module_data'],
     $crypt,
     NV_CLIENT_IP,
-    (string) NV_USER_AGENT
+    (string) NV_USER_AGENT,
+    $nv_Request
 );
 $kernel->run($aigw_path, strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')));
 exit();

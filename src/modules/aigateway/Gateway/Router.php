@@ -64,7 +64,7 @@ class Router
     /**
      * Danh sách upstream theo thứ tự thử
      *
-     * @param string $format openai|anthropic|responses|embedding (định dạng client) để lọc upstream phù hợp
+     * @param string $format openai|anthropic|responses|embedding|image|tts|stt|video|search|fetch (định dạng client) để lọc upstream phù hợp
      */
     public function candidates(string $model, string $clientFormat, ?string $sessionHash): array
     {
@@ -129,6 +129,30 @@ class Router
         return array_values(array_merge($ordered, $cooling));
     }
 
+    /**
+     * Upstream theo mã, chuẩn bị sẵn cho một loại endpoint. Null khi đã tắt, đã xóa hoặc không hỗ trợ
+     */
+    public function upstream(int $id, string $kind): ?array
+    {
+        $row = $this->db->query('SELECT * FROM ' . $this->table . '_upstreams WHERE status=1 AND id=' . $id)->fetch();
+
+        return $row ? ProviderCatalog::adapt($row + ['client_model' => '', 'upstream_model' => ''], $kind) : null;
+    }
+
+    /**
+     * Upstream đang bật đầu tiên của một nhà cung cấp trong danh mục
+     */
+    public function byProvider(string $provider, string $kind): ?array
+    {
+        $sth = $this->db->prepare('SELECT id FROM ' . $this->table . "_upstreams WHERE status=1 AND (catalog=:c OR (catalog='' AND provider=:p)) ORDER BY priority ASC, id ASC LIMIT 1");
+        $sth->bindValue(':c', $provider, \PDO::PARAM_STR);
+        $sth->bindValue(':p', $provider, \PDO::PARAM_STR);
+        $sth->execute();
+        $id = (int) $sth->fetchColumn();
+
+        return $id > 0 ? $this->upstream($id, $kind) : null;
+    }
+
     private static function weightedShuffle(array $rows): array
     {
         $out = [];
@@ -171,9 +195,12 @@ class Router
         return (int) $sth->fetchColumn();
     }
 
-    public function stickySet(string $hash, int $upstreamId): void
+    /**
+     * @param int $ttl Số giây ghi nhớ, 0 là theo cấu hình
+     */
+    public function stickySet(string $hash, int $upstreamId, int $ttl = 0): void
     {
-        $ttl = max(60, (int) $this->config['sticky_ttl']);
+        $ttl = $ttl ?: max(60, (int) $this->config['sticky_ttl']);
         $sth = $this->db->prepare('INSERT INTO ' . $this->table . '_sticky (session_hash, upstream_id, expire_time) VALUES (:h, :u, :e)
             ON DUPLICATE KEY UPDATE upstream_id=VALUES(upstream_id), expire_time=VALUES(expire_time)');
         $sth->bindValue(':h', $hash, \PDO::PARAM_STR);

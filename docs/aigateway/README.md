@@ -9,6 +9,7 @@ Module cổng API AI cho NukeViet 5 (nhánh `nukeviet5.0`). Thành viên site t�
 **Cổng API** (base URL `https://domain/v1`, dùng chung cho chuẩn OpenAI và Anthropic)
 - `POST /v1/messages`, `POST /v1/messages/count_tokens` theo chuẩn Anthropic.
 - `POST /v1/chat/completions`, `POST /v1/responses`, `POST /v1/responses/compact`, `POST /v1/embeddings`, `GET /v1/models` theo chuẩn OpenAI.
+- `POST /v1/images/generations`, `POST /v1/audio/speech`, `POST /v1/audio/transcriptions`, `POST /v1/videos/generations`, `POST /v1/search`, `POST /v1/web/fetch` (xem phần Ảnh, giọng nói, video và tìm kiếm web).
 - `POST /v1/systemone` cho model ra quyết định (Jev, Clef, Drex), chuyển thẳng câu hỏi và câu trả lời.
 - Hỗ trợ stream (SSE) và chuyển đổi qua lại giữa ba chuẩn Chat Completions, Responses và Anthropic Messages, kể cả tool calling: client dùng chuẩn nào cũng gọi được mọi upstream.
 - Nhà cung cấp: Anthropic, OpenAI, Google Gemini (qua endpoint tương thích OpenAI), AWS Bedrock (ký SigV4 hoặc API key Bedrock, đọc luồng eventstream), và mọi base URL tương thích OpenAI hoặc Anthropic.
@@ -16,7 +17,7 @@ Module cổng API AI cho NukeViet 5 (nhánh `nukeviet5.0`). Thành viên site t�
 - Tự chuyển sang upstream khác khi gặp lỗi 429/5xx/401 hoặc lỗi ngay đầu luồng, tạm nghỉ upstream lỗi trong một khoảng thời gian.
 - Combo model: một tên model đại diện cho nhiều model, chạy kiểu dự phòng, xoay vòng, Fusion hoặc Smart Router (xem phần Combo model).
 - Bị giới hạn tốc độ hoặc hết hạn mức thì upstream nghỉ tăng dần 2, 4, 8 giây, tối đa 5 phút.
-- Danh mục 64 nhà cung cấp gọi bằng khóa API, kèm danh sách model và giá tham khảo (xem phần Danh mục nhà cung cấp).
+- Danh mục 93 nhà cung cấp gọi bằng khóa API, trong đó 29 nơi chỉ có ảnh, giọng nói, video hoặc tìm kiếm, kèm danh sách model và giá tham khảo (xem phần Danh mục nhà cung cấp).
 - Tiết kiệm token: rút gọn kết quả công cụ, bắt model trả lời ngắn, thêm lời nhắc riêng (xem phần Tiết kiệm token).
 - Sticky session: cùng một phiên hội thoại ưu tiên quay về cùng upstream để tận dụng prompt cache.
 - Đổi tên model (ví dụ `claude-3-5-sonnet=anthropic.claude-3-5-sonnet-20241022-v2:0` cho Bedrock), hỗ trợ ký tự đại diện `*` và `gpt-4o*`.
@@ -113,6 +114,7 @@ Một số phiên bản có thay đổi bảng dữ liệu. Chạy file SQL tư�
 | 5.0.02 | `docs/aigateway/upgrade-5.0.02.sql` | Cột Smart Router của combo, bảng phiên hội thoại của combo |
 | 5.0.03 | `docs/aigateway/upgrade-5.0.03.sql` | Cấu hình tiết kiệm token và lời nhắc riêng |
 | 5.0.04 | `docs/aigateway/upgrade-5.0.04.sql` | Danh mục nhà cung cấp |
+| 5.0.05 | `docs/aigateway/upgrade-5.0.05.sql` | Loại model và giá mỗi đơn vị trong bảng giá, cột số đơn vị trong nhật ký |
 
 Trong file, đổi `nv5_aigateway` nếu site dùng tiền tố bảng hoặc tên module khác.
 
@@ -243,6 +245,39 @@ Trước đây upstream **Tương thích OpenAI** nhận nguyên request `/v1/re
 
 `/v1/embeddings` dùng được với OpenAI, Gemini, Tương thích OpenAI và các nhà cung cấp trong danh mục có embeddings (Voyage AI, Jina AI, Mistral, NVIDIA, OpenRouter, Together, Fireworks, Nebius, Venice, TokenRouter, Vercel AI Gateway, Ollama Local). Tiền tính theo giá đầu vào của model. Nhà cung cấp không báo số token (Gemini) thì hệ thống ước lượng 3,5 ký tự một token. Model embeddings không có trong giá tham khảo nên được thêm ở trạng thái tắt, bạn nhập giá rồi bật. Combo không áp dụng cho embeddings.
 
+## Ảnh, giọng nói, video và tìm kiếm web
+
+| Endpoint | Việc | Tính tiền theo |
+|---|---|---|
+| `POST /v1/images/generations` | Tạo ảnh. Thêm `?response_format=binary` để nhận thẳng tệp ảnh | Số ảnh, cộng token nếu model có giá token |
+| `POST /v1/audio/speech` | Đọc văn bản. `response_format` là `mp3`, `wav`... hoặc `json` để nhận base64 | Lượt gọi và số ký tự (giá vào tính cho 1 triệu ký tự) |
+| `GET /v1/audio/voices?provider=elevenlabs&lang=vi` | Danh sách giọng của ElevenLabs, Inworld, Gemini | Miễn phí |
+| `POST /v1/audio/transcriptions` | Chuyển giọng nói thành văn bản, gửi tệp dạng multipart | Số phút, cộng token nếu model có giá token |
+| `POST /v1/videos/generations`, `edits`, `extensions` | Tạo video, trả về mã công việc | Số giây trong `duration` (không ghi thì tính 8 giây) |
+| `GET /v1/videos/{id}` | Hỏi kết quả, trong vòng 7 ngày, chỉ người tạo xem được | Miễn phí |
+| `POST /v1/search` | Tìm kiếm web, `provider` hoặc `model` là tên nhà cung cấp | Lượt gọi |
+| `POST /v1/web/fetch` | Đọc nội dung một trang web | Lượt gọi |
+| `GET /v1/models/image`, `tts`, `stt`, `embedding`, `image-to-text`, `web` | Danh sách model theo loại. `GET /v1/models` chỉ còn model chat và embeddings | Miễn phí |
+| `GET /v1/models/{model}`, `GET /v1/models/info?id=...` | Tra cứu một model | Miễn phí |
+
+Cách khai báo:
+
+1. Thêm nhà cung cấp từ danh mục và chọn **Thêm model mới vào bảng giá khi lưu**. Loại model được điền sẵn.
+2. Mở **Model và giá**, nhập **Giá mỗi đơn vị** rồi bật model. Chỉ tìm kiếm web có giá tham khảo đi kèm, model ảnh, giọng nói, video được thêm ở trạng thái tắt nếu chưa rõ giá.
+3. OpenAI và Gemini khai báo ngoài danh mục cũng dùng được: ghi thêm tên model ảnh hoặc giọng nói vào ô Model phục vụ. Muốn tìm kiếm web qua hai nơi này thì thêm dòng `openai` hoặc `gemini`, đổi model tìm kiếm bằng `gemini=gemini-3-flash`, rồi thêm model cùng tên với loại **Tìm kiếm và đọc trang web**.
+
+Lưu ý:
+
+- Mỗi model chỉ gọi được qua endpoint đúng loại. Model chat gọi được endpoint ảnh, giọng nói nếu có giá token; nhà cung cấp không báo số token thì hệ thống ước lượng.
+- Giọng đọc ghi trong `voice` hoặc sau tên model: `gemini-2.5-flash-preview-tts/Kore`.
+- Combo dùng được cho ảnh, giọng nói, tìm kiếm và đọc trang. Fusion và Smart Router chạy như dự phòng, combo không áp dụng cho video.
+- Tạo video lỗi 5xx thì không tự thử upstream khác, vì nhà cung cấp có thể đã tạo công việc và tính tiền.
+- Tệp âm thanh lớn hơn `upload_max_filesize` hoặc `post_max_size` của PHP bị từ chối với mã 413. Mặc định PHP chỉ nhận 2 MB, hãy tăng hai giá trị này và `client_max_body_size` của Nginx nếu bán chuyển giọng nói.
+- Tìm kiếm trên Google cần thay `{cx}` trong Base URL bằng mã công cụ tìm kiếm của bạn.
+- `/v1/web/fetch` từ chối địa chỉ nội bộ. Máy chủ phải phân giải được tên miền.
+
+Không có so với 9Router: Edge TTS và Google TTS miễn phí (lấy từ trang web, không có khóa API), giọng cài trên máy, ComfyUI, Topaz, AWS Polly, Veo qua Vertex, nhận giọng nói của NVIDIA và các nhà cung cấp dùng cookie.
+
 ## Kiểm thử
 
 `tests/aigateway/mock_upstream.py` là upstream giả mô phỏng OpenAI, Anthropic và Bedrock (gồm cả eventstream có CRC), cùng các chế độ lỗi `/fail500`, `/fail503`, `/fail429`, `/fail401`, `/bad400`, `/earlyerr`, `/empty`, `/slow`. Không gọi nhà cung cấp thật nào và không tốn tiền.
@@ -276,6 +311,8 @@ Kết quả trên NukeViet 5 cài thử: **47/47 bài đạt**.
 
 `tests/aigateway/test_responses.py` kiểm tra `/v1/responses` trên mọi loại upstream, upstream chỉ có Responses API và `/v1/embeddings`. Kết quả: **41/41 bài đạt**.
 
+`tests/aigateway/test_media.py` kiểm tra ảnh, giọng nói, video, tìm kiếm web và tra cứu model. Kết quả: **44/44 bài đạt**.
+
 ## Ảnh chụp màn hình
 
 Trong `docs/aigateway/screenshots/` (`front-*.png` là phía người dùng với theme `aigateway`, `admin-*.png` là trang quản trị). Ảnh được chụp bằng trình duyệt nhẹ (QtWebKit) nên không hiện icon Font Awesome, hiệu ứng làm mờ nền và một số biểu đồ; trên trình duyệt thường các phần này hiển thị bình thường. Số liệu trong ảnh là dữ liệu từ lần chạy kiểm thử với upstream giả.
@@ -290,7 +327,7 @@ Trong `docs/aigateway/screenshots/` (`front-*.png` là phía người dùng vớ
 
 ## Giấy phép
 
-GNU/GPL phiên bản 2 trở lên, như NukeViet. Phần combo, chuyển đổi Responses API, embeddings, tiết kiệm token, danh mục nhà cung cấp, giá tham khảo, phân loại lỗi và bảng khả năng model chuyển từ [9Router](https://github.com/decolua/9router), Copyright (c) 2024-2026 decolua and contributors, theo giấy phép MIT:
+GNU/GPL phiên bản 2 trở lên, như NukeViet. Phần combo, chuyển đổi Responses API, embeddings, ảnh, giọng nói, video, tìm kiếm web, tiết kiệm token, danh mục nhà cung cấp, giá tham khảo, phân loại lỗi và bảng khả năng model chuyển từ [9Router](https://github.com/decolua/9router), Copyright (c) 2024-2026 decolua and contributors, theo giấy phép MIT:
 
 > Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 >

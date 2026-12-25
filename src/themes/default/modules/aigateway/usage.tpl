@@ -153,7 +153,7 @@
                                     </td>
                                     <td class="aigw-cell-muted">{$l.key_title|default:'-'|escape:'html'}</td>
                                     <td class="text-end">{$l.input_tokens|dnumber}</td>
-                                    <td class="text-end">{$l.output_tokens|dnumber}</td>
+                                    <td class="text-end">{$l.output_tokens|dnumber}{if $l.units > 0}<div class="aigw-cell-muted">{$LANG->getModule('units_n', $l.units|floatval)}</div>{/if}</td>
                                     <td class="text-end aigw-cell-muted">{$l.cache_read_tokens|dnumber}/{$l.cache_write_tokens|dnumber}</td>
                                     <td class="text-end aigw-cell-muted">{$l.duration_ms|dnumber} ms{if $l.ttft_ms > 0}<div>TTFT {$l.ttft_ms|dnumber} ms</div>{/if}</td>
                                     <td class="text-end aigw-cell-title">{$l.charged|money}</td>

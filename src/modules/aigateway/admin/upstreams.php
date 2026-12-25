@@ -98,8 +98,8 @@ function nv_aigw_add_models(string $models, string $catalog, string $provider): 
 
     $entry = ProviderCatalog::get($catalog);
     $known = array_flip($db->query('SELECT model FROM ' . $aigw_table . '_models')->fetchAll(PDO::FETCH_COLUMN));
-    $sth = $db->prepare('INSERT INTO ' . $aigw_table . '_models (model, title, vendor, price_input, price_output, price_cache_write, price_cache_read, context_window, is_public, status, add_time)
-        VALUES (:model, :title, :vendor, :price_input, :price_output, :price_cache_write, :price_cache_read, :context_window, 1, :status, ' . NV_CURRENTTIME . ')');
+    $sth = $db->prepare('INSERT INTO ' . $aigw_table . '_models (model, title, vendor, price_input, price_output, price_cache_write, price_cache_read, kind, price_unit, context_window, is_public, status, add_time)
+        VALUES (:model, :title, :vendor, :price_input, :price_output, :price_cache_write, :price_cache_read, :kind, :price_unit, :context_window, 1, :status, ' . NV_CURRENTTIME . ')');
     $added = $off = 0;
     foreach (preg_split('/[\r\n,]+/', $models) as $line) {
         [$name, $target] = array_map('trim', explode('=', $line, 2)) + [1 => ''];
@@ -108,16 +108,24 @@ function nv_aigw_add_models(string $models, string $catalog, string $provider): 
         }
         $known[$name] = true;
         $price = ProviderCatalog::price($catalog ?: $provider, $target ?: $name) ?? ProviderCatalog::price($catalog ?: $provider, $name);
+        $media = ProviderCatalog::mediaModel($catalog, $provider, $target ?: $name) ?? ProviderCatalog::mediaModel($catalog, $provider, $name);
+        [$kind, $title, $unit] = $media ?? ['', $entry['models'][$name][0] ?? $name, 0];
+        if ($kind === 'tts') {
+            // Giá tham khảo tính theo token còn giọng nói bán theo ký tự, không dùng chung được
+            $price = null;
+        }
         // Giá 0 đồng nghĩa với bán miễn phí: để quản trị viên tự quyết định
-        $status = ($price !== null and $price[0] + $price[1] > 0) ? 1 : 0;
+        $status = ($unit > 0 or ($price !== null and $price[0] + $price[1] > 0)) ? 1 : 0;
         $price ??= [0, 0, 0, 0];
         $sth->bindValue(':model', $name, PDO::PARAM_STR);
-        $sth->bindValue(':title', nv_substr($entry['models'][$name][0] ?? $name, 0, 190), PDO::PARAM_STR);
+        $sth->bindValue(':title', nv_substr($title, 0, 190), PDO::PARAM_STR);
         $sth->bindValue(':vendor', nv_aigw_vendor($target ?: $name), PDO::PARAM_STR);
         foreach (['price_input', 'price_output', 'price_cache_write', 'price_cache_read'] as $i => $field) {
             $sth->bindValue(':' . $field, number_format((float) $price[$i], 6, '.', ''), PDO::PARAM_STR);
         }
-        $sth->bindValue(':context_window', (int) ThinkingCaps::of($catalog, $target ?: $name)['ctx'], PDO::PARAM_INT);
+        $sth->bindValue(':kind', $kind, PDO::PARAM_STR);
+        $sth->bindValue(':price_unit', number_format((float) $unit, 6, '.', ''), PDO::PARAM_STR);
+        $sth->bindValue(':context_window', $kind !== '' ? 0 : (int) ThinkingCaps::of($catalog, $target ?: $name)['ctx'], PDO::PARAM_INT);
         $sth->bindValue(':status', $status, PDO::PARAM_INT);
         $sth->execute();
         ++$added;
@@ -335,7 +343,8 @@ if ($is_form) {
     $tpl->assign('PROVIDERS', $providers);
     $catalog = ProviderCatalog::forForm();
     $tpl->assign('CATALOG', $catalog);
-    $tpl->assign('CATALOG_JSON', json_encode($catalog, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP));
+    // NukeViet dời thẻ script xuống cuối trang bằng preg_replace nên ký tự $ trong ghi chú giá phải được mã hóa
+    $tpl->assign('CATALOG_JSON', str_replace('$', '\u0024', json_encode($catalog, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP)));
     $tpl->assign('FORM_ACTION', nv_aigw_admin_url($op, $row['id'] ? ['id' => $row['id']] : []));
     $tpl->assign('BACK_URL', nv_aigw_admin_url($op));
     $contents = $tpl->fetch('upstream_form.tpl');

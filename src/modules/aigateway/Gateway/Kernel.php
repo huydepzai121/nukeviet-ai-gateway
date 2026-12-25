@@ -21,6 +21,7 @@ use NukeViet\Module\aigateway\Gateway\Convert\ResponsesReplies;
 use NukeViet\Module\aigateway\Gateway\Convert\ResponsesRequests;
 use NukeViet\Module\aigateway\Gateway\Convert\ResponsesToChatStream;
 use NukeViet\Module\aigateway\Gateway\Convert\Usage;
+use NukeViet\Module\aigateway\Gateway\Media\Endpoints;
 use NukeViet\Module\aigateway\Shared\Billing;
 use NukeViet\Module\aigateway\Shared\Combos;
 use NukeViet\Module\aigateway\Shared\Keys;
@@ -38,6 +39,8 @@ if (!defined('NV_MAINFILE')) {
  */
 class Kernel
 {
+    use Endpoints;
+
     public const DEFAULT_BASE = [
         'openai' => 'https://api.openai.com/v1',
         'anthropic' => 'https://api.anthropic.com',
@@ -55,6 +58,8 @@ class Kernel
     private Billing $billing;
     private string $clientIp;
     private string $userAgent;
+    /** @var \NukeViet\Core\Request|null */
+    private $request;
     private int $attempts = 0;
     private ?array $lastUpstream = null;
 
@@ -68,7 +73,7 @@ class Kernel
      */
     private bool $compact = false;
 
-    public function __construct($db, string $dbPrefix, string $moduleData, $crypt, string $clientIp = '', string $userAgent = '')
+    public function __construct($db, string $dbPrefix, string $moduleData, $crypt, string $clientIp = '', string $userAgent = '', $request = null)
     {
         $this->db = $db;
         $this->crypt = $crypt;
@@ -81,6 +86,7 @@ class Kernel
         $this->billing = new Billing($db, $this->table, $this->config, $dbPrefix);
         $this->clientIp = $clientIp;
         $this->userAgent = $userAgent;
+        $this->request = $request;
     }
 
     public static function requestHeaders(): array
@@ -130,11 +136,13 @@ class Kernel
             if (empty($this->config['gateway_enabled'])) {
                 throw new ApiError(503, 'overloaded_error', 'The gateway is temporarily disabled');
             }
-            if (!str_starts_with($path, 'v1/') and in_array($path, ['models', 'messages', 'messages/count_tokens', 'chat/completions', 'responses', 'responses/compact', 'embeddings', 'systemone'], true)) {
+            if (preg_match('#^(models|messages|chat|responses|embeddings|systemone|images|audio|videos|search|web)(/|$)#', $path)) {
                 $path = 'v1/' . $path;
             }
             if ($path === 'v1/models' and $method === 'GET') {
-                $this->models();
+                $this->models('');
+            } elseif ($this->mediaRoute($path, $method)) {
+                return;
             } elseif ($method !== 'POST') {
                 throw new ApiError(405, 'invalid_request_error', 'Method not allowed');
             } elseif ($path === 'v1/messages') {
@@ -187,28 +195,12 @@ class Kernel
     /**
      * GET /v1/models: theo định dạng Anthropic nếu có header anthropic-version
      */
-    private function models(): void
+    private function models(string $kind): void
     {
         $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
-        $list = [];
-        foreach (Combos::all($this->db, $this->table) as $combo) {
-            if ((int) $combo['is_public'] === 1 and Keys::modelAllowed((string) $key['allowed_models'], $combo['name'])) {
-                $list[] = ['model' => $combo['name'], 'title' => $combo['title'], 'vendor' => 'combo', 'add_time' => $combo['add_time']];
-            }
-        }
-        foreach (Pricing::all($this->db, $this->table) as $row) {
-            if ((int) $row['status'] !== 1 or (int) $row['is_public'] !== 1 or !Keys::modelAllowed((string) $key['allowed_models'], $row['model'])) {
-                continue;
-            }
-            $list[] = $row;
-        }
+        $list = $this->visibleModels($key, $kind);
         if (isset($this->headers['anthropic-version'])) {
-            $data = array_map(fn ($r) => [
-                'type' => 'model',
-                'id' => $r['model'],
-                'display_name' => $r['title'] ?: $r['model'],
-                'created_at' => gmdate('Y-m-d\TH:i:s\Z', (int) $r['add_time'])
-            ], $list);
+            $data = array_map([self::class, 'anthropicModel'], $list);
             $this->out->json(200, [
                 'data' => $data,
                 'has_more' => false,
@@ -220,12 +212,7 @@ class Kernel
         }
         $this->out->json(200, [
             'object' => 'list',
-            'data' => array_map(fn ($r) => [
-                'id' => $r['model'],
-                'object' => 'model',
-                'created' => (int) $r['add_time'],
-                'owned_by' => $r['vendor'] ?: 'system'
-            ], $list)
+            'data' => array_map([self::class, 'openaiModel'], $list)
         ]);
     }
 
@@ -386,7 +373,7 @@ class Kernel
     private function settle(array $key, string $endpoint, string $model, bool $isCombo, bool $stream, float $started, array $result, int $statusCode): void
     {
         $userid = (int) $key['userid'];
-        $usageArr = (new Usage())->toArray();
+        $usageArr = (new Usage())->toArray() + ['units' => 0.0];
         $costUsd = 0.0;
         foreach ($result['spent'] ?? [] as $spent) {
             $costUsd += Pricing::costUsd($spent['price'], $spent['usage']);
@@ -592,12 +579,14 @@ class Kernel
     /**
      * Giá của model, model chưa khai báo thì từ chối (trừ khi cấu hình cho phép)
      *
+     * @param string $kind Loại model trong bảng giá, rỗng là chat và embeddings
      * @throws ApiError
      */
-    private function price(string $model): ?array
+    private function price(string $model, string $kind = ''): ?array
     {
-        $price = Pricing::find($this->db, $this->table, $model);
-        if ($price === null and empty($this->config['allow_unknown_models'])) {
+        $price = Pricing::find($this->db, $this->table, $model, $kind);
+        // Model đã có trong bảng giá nhưng thuộc loại khác thì không coi là model lạ
+        if ($price === null and (empty($this->config['allow_unknown_models']) or Pricing::find($this->db, $this->table, $model, null) !== null)) {
             throw new ApiError(404, 'not_found_error', 'Model ' . $model . ' is not available');
         }
 
@@ -1279,9 +1268,9 @@ class Kernel
     private function log(array $d): void
     {
         $sth = $this->db->prepare('INSERT INTO ' . $this->table . '_logs (key_id, userid, upstream_id, endpoint, model, combo, upstream_model, is_stream, status_code, attempts,
-            input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost_usd, charged, duration_ms, ttft_ms, client_ip, user_agent, error, add_time)
+            input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, units, cost_usd, charged, duration_ms, ttft_ms, client_ip, user_agent, error, add_time)
             VALUES (:key_id, :userid, :upstream_id, :endpoint, :model, :combo, :upstream_model, :is_stream, :status_code, :attempts,
-            :inp, :outp, :cw, :cr, :cost, :charged, :dur, :ttft, :ip, :ua, :err, :t)');
+            :inp, :outp, :cw, :cr, :units, :cost, :charged, :dur, :ttft, :ip, :ua, :err, :t)');
         foreach (['key_id', 'userid', 'upstream_id', 'is_stream', 'status_code', 'attempts'] as $k) {
             $sth->bindValue(':' . $k, (int) $d[$k], \PDO::PARAM_INT);
         }
@@ -1293,6 +1282,7 @@ class Kernel
         $sth->bindValue(':outp', $d['usage']['output'], \PDO::PARAM_INT);
         $sth->bindValue(':cw', $d['usage']['cache_write'], \PDO::PARAM_INT);
         $sth->bindValue(':cr', $d['usage']['cache_read'], \PDO::PARAM_INT);
+        $sth->bindValue(':units', number_format((float) $d['usage']['units'], 3, '.', ''), \PDO::PARAM_STR);
         $sth->bindValue(':cost', number_format($d['cost_usd'], 8, '.', ''), \PDO::PARAM_STR);
         $sth->bindValue(':charged', number_format($d['charged'], 4, '.', ''), \PDO::PARAM_STR);
         $sth->bindValue(':dur', $d['duration_ms'], \PDO::PARAM_INT);

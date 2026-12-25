@@ -68,7 +68,7 @@ if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST' || $nv
             $names = $db->query('SELECT name FROM ' . $aigw_table . '_combos')->fetchAll(PDO::FETCH_COLUMN);
             foreach (['models' => $models, 'judge_model' => array_filter([$data['judge_model']])] as $input => $list) {
                 foreach ($list as $m) {
-                    if (!in_array($m, $names, true) and Pricing::find($db, $aigw_table, $m) === null) {
+                    if (!in_array($m, $names, true) and Pricing::find($db, $aigw_table, $m, null) === null) {
                         nv_jsonOutput(['status' => 'error', 'input' => $input, 'mess' => $nv_Lang->getModule('combo_model_unknown', nv_htmlspecialchars($m))]);
                     }
                 }

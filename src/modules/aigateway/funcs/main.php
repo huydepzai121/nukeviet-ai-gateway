@@ -22,7 +22,7 @@ $canonicalUrl = getCanonicalUrl($page_url, true, true);
 $models = [];
 $vendors = [];
 foreach (Pricing::all($db, $aigw_table) as $row) {
-    if ((int) $row['status'] !== 1 or (int) $row['is_public'] !== 1) {
+    if ((int) $row['status'] !== 1 or (int) $row['is_public'] !== 1 or $row['kind'] !== '') {
         continue;
     }
     $row['sell_price_input'] = Pricing::displayPrice((float) $row['price_input'], $aigw_config);

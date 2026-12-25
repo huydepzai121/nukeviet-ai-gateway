@@ -54,6 +54,15 @@ x-api-key: sk-aigw-...</code></pre></div>
                                     <tr><td><span class="aigw-method aigw-method-post">POST</span></td><td><code>/v1/responses</code></td><td>OpenAI Responses</td></tr>
                                     <tr><td><span class="aigw-method aigw-method-post">POST</span></td><td><code>/v1/messages</code></td><td>Anthropic Messages</td></tr>
                                     <tr><td><span class="aigw-method aigw-method-post">POST</span></td><td><code>/v1/messages/count_tokens</code></td><td>Anthropic</td></tr>
+                                    <tr><td><span class="aigw-method aigw-method-post">POST</span></td><td><code>/v1/embeddings</code></td><td>OpenAI Embeddings</td></tr>
+                                    <tr><td><span class="aigw-method aigw-method-post">POST</span></td><td><code>/v1/images/generations</code></td><td>{$LANG->getModule('kind_image')}</td></tr>
+                                    <tr><td><span class="aigw-method aigw-method-post">POST</span></td><td><code>/v1/audio/speech</code></td><td>{$LANG->getModule('kind_tts')}</td></tr>
+                                    <tr><td><span class="aigw-method aigw-method-get">GET</span></td><td><code>/v1/audio/voices?provider=...</code></td><td>{$LANG->getModule('doc_voices')}</td></tr>
+                                    <tr><td><span class="aigw-method aigw-method-post">POST</span></td><td><code>/v1/audio/transcriptions</code></td><td>{$LANG->getModule('kind_stt')}</td></tr>
+                                    <tr><td><span class="aigw-method aigw-method-post">POST</span></td><td><code>/v1/videos/generations</code></td><td>{$LANG->getModule('kind_video')}</td></tr>
+                                    <tr><td><span class="aigw-method aigw-method-get">GET</span></td><td><code>/v1/videos/{literal}{id}{/literal}</code></td><td>{$LANG->getModule('doc_video_status')}</td></tr>
+                                    <tr><td><span class="aigw-method aigw-method-post">POST</span></td><td><code>/v1/search</code></td><td>{$LANG->getModule('doc_search')}</td></tr>
+                                    <tr><td><span class="aigw-method aigw-method-post">POST</span></td><td><code>/v1/web/fetch</code></td><td>{$LANG->getModule('doc_fetch')}</td></tr>
                                     <tr><td><span class="aigw-method aigw-method-get">GET</span></td><td><code>/v1/models</code></td><td>{$LANG->getModule('doc_models_list')}</td></tr>
                                 </tbody>
                             </table>
@@ -70,7 +79,8 @@ x-api-key: sk-aigw-...</code></pre></div>
                         <h2>{'coins'|icon} {$LANG->getModule('doc_billing_t')}</h2>
                         <p>{$LANG->getModule('doc_billing_d', $CURRENCY)}</p>
 <div class="aigw-code"><div class="aigw-code-bar"><span class="aigw-dots"><i></i><i></i><i></i></span><span>{$LANG->getModule('doc_formula')}</span></div><pre><code>{$LANG->getModule('cost')} = (input × {$LANG->getModule('doc_price_in')} + output × {$LANG->getModule('doc_price_out')}
-         + cache_write × {$LANG->getModule('doc_price_cw')} + cache_read × {$LANG->getModule('doc_price_cr')}) / 1.000.000</code></pre></div>
+         + cache_write × {$LANG->getModule('doc_price_cw')} + cache_read × {$LANG->getModule('doc_price_cr')}) / 1.000.000
+         + {$LANG->getModule('doc_units')}</code></pre></div>
                         {if $BILLING_MODE neq 'none'}<p class="aigw-muted">{$LANG->getModule('doc_billing_topup')} <a href="{$URLS.topup}">{$LANG->getModule('nav_topup')}</a></p>{/if}
                     </section>
 

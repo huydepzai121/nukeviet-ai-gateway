@@ -31,12 +31,13 @@
                             <td class="ps-3">
                                 <div class="fw-medium">{$row.title|default:$row.model|escape:'html'}</div>
                                 <code class="small">{$row.model|escape:'html'}</code>
+                                {if $row.kind}<span class="badge text-bg-info fw-normal ms-1">{$LANG->getModule("kind_`$row.kind`")}</span>{/if}
                                 {if $row.vendor}<span class="badge bg-body-secondary text-body-emphasis fw-normal ms-1">{$row.vendor|escape:'html'}</span>{/if}
                             </td>
                             <td class="text-end">${$row.price_input|floatval}</td>
                             <td class="text-end">${$row.price_output|floatval}</td>
                             <td class="text-end small text-muted">${$row.price_cache_write|floatval} / ${$row.price_cache_read|floatval}</td>
-                            <td class="text-end small">{$row.sell_input|money} / {$row.sell_output|money}</td>
+                            <td class="text-end small">{$row.sell_input|money} / {$row.sell_output|money}{if $row.price_unit > 0}<div class="text-muted">{$row.sell_unit|money} / {$LANG->getModule("unit_`$row.kind|default:'any'`")}</div>{/if}</td>
                             <td class="text-center">{if $row.is_public}<i class="fa-solid fa-eye text-success"></i>{else}<i class="fa-solid fa-eye-slash text-muted"></i>{/if}</td>
                             <td class="text-center">
                                 <div class="form-check form-switch d-inline-block mb-0">
@@ -101,6 +102,17 @@
                         <label class="form-label">{$LANG->getModule('price_cache_read')}</label>
                         <div class="input-group"><span class="input-group-text">$</span><input type="number" step="0.000001" min="0" class="form-control" name="price_cache_read"></div>
                     </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label" for="aigw-m-kind">{$LANG->getModule('model_kind')}</label>
+                        <select class="form-select" name="kind" id="aigw-m-kind">
+                            <option value="">{$LANG->getModule('kind_chat')}</option>
+                            {foreach from=$KINDS item=k}<option value="{$k}">{$LANG->getModule("kind_`$k`")}</option>{/foreach}
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label">{$LANG->getModule('price_unit')}</label>
+                        <div class="input-group"><span class="input-group-text">$</span><input type="number" step="0.000001" min="0" class="form-control" name="price_unit"></div>
+                    </div>
                     <div class="col-6 col-md-4">
                         <label class="form-label">{$LANG->getModule('context_window')}</label>
                         <input type="number" min="0" class="form-control" name="context_window">
@@ -114,7 +126,7 @@
                         <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="status" value="1" id="aigw-m-status"><label class="form-check-label" for="aigw-m-status">{$LANG->getModule('active')}</label></div>
                     </div>
                 </div>
-                <div class="form-text mt-3">{$LANG->getModule('price_per_million')}</div>
+                <div class="form-text mt-3">{$LANG->getModule('price_per_million')} {$LANG->getModule('price_unit_help')}</div>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">{$LANG->getGlobal('cancel')}</button>
