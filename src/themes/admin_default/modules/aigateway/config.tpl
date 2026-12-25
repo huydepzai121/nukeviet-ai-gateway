@@ -93,6 +93,11 @@
                             <div class="col-6 col-md-3"><label class="form-label">{$LANG->getModule('cfg_combo_sticky')}</label><input type="number" min="1" max="1000" class="form-control" name="combo_sticky_limit" value="{$CONFIG.combo_sticky_limit}"></div>
                         </div>
                         <div class="form-text">{$LANG->getModule('cfg_routing_help')}</div>
+                        <div class="form-check form-switch mt-3">
+                            <input class="form-check-input" type="checkbox" role="switch" id="cfg-retry" name="upstream_retry" value="1"{if $CONFIG.upstream_retry} checked{/if}>
+                            <label class="form-check-label" for="cfg-retry">{$LANG->getModule('cfg_retry')}</label>
+                        </div>
+                        <div class="form-text">{$LANG->getModule('cfg_retry_help')}</div>
                     </div>
                 </div>
             </div>

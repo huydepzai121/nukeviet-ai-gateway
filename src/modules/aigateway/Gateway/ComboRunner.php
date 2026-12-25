@@ -44,6 +44,10 @@ class ComboRunner
     /** @var callable|null function(array $req, string[] $models, string $routerModel): ?array */
     private $choose = null;
     private ?string $session = null;
+    /** Cấu hình model dự phòng, xem CapacityAdapter */
+    private array $pools = [];
+    /** @var callable|null function(string $model): bool, khóa API có được dùng model dự phòng này không */
+    private $allowed = null;
 
     public function __construct($db, string $table, array $combos, int $stickyLimit, callable $single, callable $panel)
     {
@@ -66,6 +70,60 @@ class ComboRunner
         $this->choose = $choose;
 
         return $this;
+    }
+
+    /**
+     * Bật model dự phòng cho ảnh, PDF, âm thanh, video
+     */
+    public function withAdapter(array $pools, callable $allowed): self
+    {
+        $this->pools = $pools;
+        $this->allowed = $allowed;
+
+        return $this;
+    }
+
+    /**
+     * Gọi một model đơn, đặt các model dự phòng lên trước
+     *
+     * @param string[] $required
+     * @return array|null null khi model tự đọc được request hoặc không có model dự phòng phù hợp
+     */
+    public function runSolo(string $model, array $required, array $req, string $raw): ?array
+    {
+        $extra = $this->adapterModels([$model], $required, []);
+        if (empty($extra)) {
+            return null;
+        }
+        if (count($extra) > 1 and CapacityAdapter::rotates($this->pools, $required)) {
+            // Model đơn không có bộ đếm lượt như combo nên chọn ngẫu nhiên chỗ bắt đầu
+            $start = random_int(0, count($extra) - 1);
+            $extra = array_merge(array_slice($extra, $start), array_slice($extra, 0, $start));
+        }
+
+        return $this->runOrder(array_merge($extra, [$model]), $extra, $required, $req, $raw, [], null, null);
+    }
+
+    /**
+     * Model dự phòng đọc được request, rỗng khi đã có thành viên đọc được
+     *
+     * @return string[]
+     */
+    private function adapterModels(array $members, array $required, array $path): array
+    {
+        if ($this->allowed === null or empty($required)) {
+            return [];
+        }
+        foreach ($members as $m) {
+            if ($this->capable($m, $required, $path)) {
+                return [];
+            }
+        }
+
+        return array_values(array_filter(
+            array_diff(CapacityAdapter::models($this->pools), $members),
+            fn ($m) => !isset($path[$m]) && $this->capable($m, $required, $path) && ($this->allowed)($m)
+        ));
     }
 
     /**
@@ -93,15 +151,17 @@ class ComboRunner
             return $this->runFusion($name, $members, $req, $raw, $path, $required, $deferUp);
         }
 
-        $order = $members;
-        if ($combo['strategy'] === 'round-robin' and count($members) > 1) {
-            $start = intdiv(Combos::nextTurn($this->db, $this->table, (int) $combo['id']), $this->stickyLimit) % count($members);
-            $order = array_merge(array_slice($members, $start), array_slice($members, 0, $start));
+        $extra = $this->adapterModels($members, $required, $path);
+        $order = array_merge($extra, $members);
+        if ($combo['strategy'] === 'round-robin' and count($order) > 1) {
+            $start = intdiv(Combos::nextTurn($this->db, $this->table, (int) $combo['id']), $this->stickyLimit) % count($order);
+            $order = array_merge(array_slice($order, $start), array_slice($order, 0, $start));
         }
         // Model đang gắn với phiên mà lỗi thì gỡ ra để lượt sau chọn lại
         $forget = null;
         if ($combo['strategy'] === 'smart') {
             [$order, $pinned, $hash] = $this->smartOrder($combo, $members, $req);
+            $order = array_merge($extra, $order);
             if ($pinned !== '') {
                 $forget = function (string $model) use ($pinned, $hash) {
                     $model === $pinned && Combos::clearSession($this->db, $this->table, $hash);
@@ -109,6 +169,17 @@ class ComboRunner
             }
         }
 
+        return $this->runOrder($order, $extra, $required, $req, $raw, $path, $forget, $deferUp);
+    }
+
+    /**
+     * Thử lần lượt các model theo thứ tự đã chọn
+     *
+     * @param string[] $extra Model dự phòng nằm trong $order, được rút gọn hội thoại cho vừa ngữ cảnh
+     * @param callable|null $forget fn(string $model): gỡ model bị lỗi khỏi phiên
+     */
+    private function runOrder(array $order, array $extra, array $required, array $req, string $raw, array $path, ?callable $forget, ?callable $deferUp): array
+    {
         // Đưa model đọc được ảnh, PDF, âm thanh... lên trước nếu request có loại dữ liệu đó
         $capable = [];
         $unsupported = [];
@@ -124,7 +195,13 @@ class ComboRunner
             $attempts[] = [
                 'model' => $model,
                 'forget' => $forget,
-                'run' => fn (array $q, string $r, ?callable $defer) => $this->runMember($model, $q, $r, $path, $defer),
+                'run' => function (array $q, string $r, ?callable $defer) use ($model, $path, $extra) {
+                    if (in_array($model, $extra, true)) {
+                        [$q, $r] = CapacityAdapter::trim($q, $r, $model);
+                    }
+
+                    return $this->runMember($model, $q, $r, $path, $defer);
+                },
                 'last_resort' => $i >= count($capable)
             ];
         }

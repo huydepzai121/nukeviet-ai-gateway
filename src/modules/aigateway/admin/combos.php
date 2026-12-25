@@ -10,9 +10,12 @@ if (!defined('NV_IS_FILE_ADMIN')) {
     exit('Stop!!!');
 }
 
+use NukeViet\Module\aigateway\Gateway\CapacityAdapter;
 use NukeViet\Module\aigateway\Gateway\Router;
 use NukeViet\Module\aigateway\Shared\Combos;
+use NukeViet\Module\aigateway\Shared\ModelCaps;
 use NukeViet\Module\aigateway\Shared\Pricing;
+use NukeViet\Module\aigateway\Shared\Settings;
 
 // Mọi POST tới trang này là thao tác AJAX: thiếu "action" vẫn trả JSON lỗi thay vì trang HTML
 if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST' || $nv_Request->isset_request('action', 'post')) {
@@ -90,6 +93,37 @@ if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST' || $nv
         nv_insert_logs(NV_LANG_DATA, $module_name, 'Save combo', $data['name'], $admin_info['userid']);
         nv_jsonOutput(['status' => 'success', 'mess' => $nv_Lang->getGlobal('save_success'), 'refresh' => 1]);
     }
+    if ($action === 'adapter') {
+        // Model dự phòng cho ảnh, PDF, âm thanh, video
+        $names = $db->query('SELECT name FROM ' . $aigw_table . '_combos')->fetchAll(PDO::FETCH_COLUMN);
+        $pools = [];
+        foreach (CapacityAdapter::CAPS as $cap) {
+            $input = 'models_' . $cap;
+            $models = Combos::parseModels(strip_tags($nv_Request->get_textarea($input, '', '', false)));
+            foreach ($models as $m) {
+                if (in_array($m, $names, true)) {
+                    continue;
+                }
+                if (empty($aigw_config['allow_unknown_models']) and Pricing::find($db, $aigw_table, $m, null) === null) {
+                    nv_jsonOutput(['status' => 'error', 'input' => $input, 'mess' => $nv_Lang->getModule('combo_model_unknown', nv_htmlspecialchars($m))]);
+                }
+                if (!ModelCaps::supports($m, [$cap])) {
+                    nv_jsonOutput(['status' => 'error', 'input' => $input, 'mess' => $nv_Lang->getModule('adapter_model_unfit', nv_htmlspecialchars($m))]);
+                }
+            }
+            $enabled = $nv_Request->get_bool('enabled_' . $cap, 'post', false);
+            if ($enabled and empty($models)) {
+                nv_jsonOutput(['status' => 'error', 'input' => $input, 'mess' => $nv_Lang->getModule('adapter_models_empty')]);
+            }
+            $pools[$cap] = ['enabled' => $enabled, 'round_robin' => $nv_Request->get_bool('rotate_' . $cap, 'post', false), 'models' => $models];
+        }
+        $sth = $db->prepare('UPDATE ' . $aigw_table . "_config SET config_value=:v WHERE config_name='capacity_adapter'");
+        $sth->bindValue(':v', json_encode($pools, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), PDO::PARAM_STR);
+        $sth->execute();
+        Settings::reset();
+        nv_insert_logs(NV_LANG_DATA, $module_name, 'Save capacity adapter', '', $admin_info['userid']);
+        nv_jsonOutput(['status' => 'success', 'mess' => $nv_Lang->getGlobal('save_success'), 'refresh' => 1]);
+    }
     if ($action === 'delete') {
         $db->exec('DELETE FROM ' . $aigw_table . '_combos WHERE id=' . $id);
         nv_insert_logs(NV_LANG_DATA, $module_name, 'Delete combo', 'ID ' . $id, $admin_info['userid']);
@@ -115,6 +149,7 @@ $tpl->assign('ROWS', $rows);
 $tpl->assign('STRATEGIES', Combos::STRATEGIES);
 $tpl->assign('POLICIES', Combos::POLICIES);
 $tpl->assign('MODELS', array_merge(array_column($rows, 'name'), array_map('strval', array_keys(Pricing::all($db, $aigw_table)))));
+$tpl->assign('POOLS', CapacityAdapter::pools((string) $aigw_config['capacity_adapter']));
 $contents = $tpl->fetch('combos.tpl');
 
 include NV_ROOTDIR . '/includes/header.php';

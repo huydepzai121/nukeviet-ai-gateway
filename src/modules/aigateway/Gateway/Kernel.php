@@ -369,12 +369,14 @@ class Kernel
         if (!$isCombo) {
             $this->price($model);
         }
+        $pools = CapacityAdapter::pools((string) $this->config['capacity_adapter']);
+        $needs = CapacityAdapter::models($pools) === [] ? [] : ComboRunner::requiredCaps($req);
         $inflight = $this->admit($key);
         $stream = !empty($req['stream']);
         $session = $this->sessionHash($req, $key, $model);
         $this->attempts = 0;
         $this->lastUpstream = null;
-        if ($isCombo) {
+        if ($isCombo or !empty($needs)) {
             $runner = new ComboRunner(
                 $this->db,
                 $this->table,
@@ -389,11 +391,16 @@ class Kernel
                 },
                 fn (array $q, string $r, array $models) => $this->runPanel($clientFormat, $q, $r, $models)
             );
+            $runner->withAdapter($pools, fn (string $m): bool => Keys::modelAllowed((string) $key['allowed_models'], $m));
+        }
+        if ($isCombo) {
             $conversation = SystemOne::sessionId($this->headers, $req);
             $runner->withSmart($conversation === null ? null : $key['id'] . '|' . $conversation, fn (array $q, array $models, string $m) => $this->chooseModel($q, $models, $m));
             $result = $runner->run($model, $req, $raw);
         } else {
-            $result = $this->runModel($clientFormat, $req, $raw, $model, $session, $inflight, false);
+            // Model không đọc được ảnh, PDF... thì chạy các model dự phòng trước, null là không cần
+            $result = empty($needs) ? null : $runner->runSolo($model, $needs, $req, $raw);
+            $result ??= $this->runModel($clientFormat, $req, $raw, $model, $session, $inflight, false);
         }
 
         $statusCode = 200;
@@ -494,6 +501,10 @@ class Kernel
     {
         $headers = ['Content-Type' => 'application/json'];
         $apiKey = $this->secret((string) $up['api_key']);
+        if (GoogleAuth::uses($up)) {
+            [$apiKey, $project] = GoogleAuth::token($this->db, $this->table, $this->crypt, $up, $apiKey);
+            $up['base_url'] = GoogleAuth::chatBase((string) $up['base_url'], $project);
+        }
         if ($apiKey !== '') {
             $headers['Authorization'] = 'Bearer ' . $apiKey;
         }
@@ -699,7 +710,8 @@ class Kernel
 
         $maxAttempts = max(1, (int) $this->config['max_attempts']);
         $last = ComboRunner::fail(503, 'All upstreams are unavailable');
-        foreach (array_slice($candidates, 0, $maxAttempts) as $up) {
+        $queue = array_slice($candidates, 0, $maxAttempts);
+        foreach ($queue as $i => $up) {
             $this->attempts++;
             $this->lastUpstream = $up;
             $upId = (int) $up['id'];
@@ -715,12 +727,22 @@ class Kernel
                 $last = ComboRunner::fail(502, $e->getMessage());
                 continue;
             }
-            $usage = new Usage();
-            if ($stream) {
-                $inCombo && $this->out->hold();
-                $result = $this->runStream($clientFormat, $prep, $up, $model, $req, $usage);
-            } else {
-                $result = $this->runPlain($clientFormat, $prep, $model, $usage);
+            // Còn upstream hoặc model khác sẵn sàng thì chuyển ngay, không thì thử lại chính upstream này
+            $again = !$inCombo && !empty($this->config['upstream_retry']) && ($queue[$i + 1]['_cooling'] ?? true);
+            for ($tries = 0; ; $tries++) {
+                $usage = new Usage();
+                if ($stream) {
+                    $inCombo && $this->out->hold();
+                    $result = $this->runStream($clientFormat, $prep, $up, $model, $req, $usage);
+                } else {
+                    $result = $this->runPlain($clientFormat, $prep, $model, $usage);
+                }
+                $wait = ($again and !$result['ok'] and !$this->out->started) ? RetryRules::wait($result, (string) $up['catalog'], $tries) : null;
+                if ($wait === null) {
+                    break;
+                }
+                $this->attempts++;
+                usleep($wait * 1000);
             }
             if ($result['ok']) {
                 $this->router->markSuccess($upId);
@@ -736,6 +758,9 @@ class Kernel
             }
             $this->out->discard();
             $last = $result;
+            if ($result['status'] === 401 and GoogleAuth::uses($up)) {
+                GoogleAuth::forget($this->db, $this->table, $upId);
+            }
             $retry = Router::retryable($result['status'], $result['errno'] ?? 0, $result['message']);
             if ($retry) {
                 $this->router->markFailure($upId, $result['status'], $result['message']);
@@ -930,6 +955,11 @@ class Kernel
         $upFormat = in_array($provider, ['anthropic', 'bedrock'], true) ? 'anthropic' : ($provider === 'gemini' ? 'openai' : $up['api_format']);
         $upModel = (string) $up['upstream_model'];
         $entry = ProviderCatalog::get((string) $up['catalog']);
+        [$req, $raw] = Modality::strip($raw, $clientFormat, $upModel) ?? [$req, $raw];
+        $google = GoogleAuth::uses($up);
+        if ($google and GoogleAuth::readsBucket($req)) {
+            throw new ApiError(400, 'invalid_request_error', 'gs:// files are not supported, send the file as a data URL');
+        }
 
         // Thân request theo định dạng của upstream
         $names = null;
@@ -977,6 +1007,9 @@ class Kernel
             return ['url' => $url, 'headers' => $headers, 'body' => $body, 'format' => 'anthropic', 'transport' => 'sse', 'timeout' => $timeout, 'names' => $names];
         }
 
+        if ($provider === 'gemini' or $google) {
+            $body = ProviderRules::gemini($body, $upModel, $up['catalog'] === 'vertex');
+        }
         [$base, $headers] = $this->openaiTarget($up);
         $stream && $headers['Accept'] = 'text/event-stream';
         $url = $base . ($upFormat === 'responses' ? '/responses' : '/chat/completions');
@@ -1111,10 +1144,10 @@ class Kernel
     {
         $status = (int) $res['status'];
         if ($res['errno'] !== 0) {
-            return ['ok' => false, 'status' => 0, 'errno' => $res['errno'], 'type' => 'api_error', 'message' => 'Upstream connection error: ' . $res['error']];
+            return ['ok' => false, 'http' => true, 'status' => 0, 'errno' => $res['errno'], 'type' => 'api_error', 'message' => 'Upstream connection error: ' . $res['error']];
         }
 
-        return ['ok' => false, 'status' => $status, 'errno' => 0, 'type' => self::errorType($status), 'message' => UpstreamClient::errorMessage($res['body'], $status)];
+        return ['ok' => false, 'http' => true, 'status' => $status, 'errno' => 0, 'type' => self::errorType($status), 'message' => UpstreamClient::errorMessage($res['body'], $status)];
     }
 
     /**

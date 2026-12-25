@@ -42,7 +42,12 @@ class ProviderRules
             return $raw;
         }
         $model = (string) $up['upstream_model'];
-        Thinking::apply($body, $wire, $entry === null ? (string) $up['provider'] : $id, $entry, $model, $intent);
+        if ($id === 'vertex') {
+            // Vertex AI nhận mức suy nghĩ giống Gemini trên đường OpenAI
+            Thinking::apply($body, $wire, 'gemini', null, $model, $intent);
+        } else {
+            Thinking::apply($body, $wire, $entry === null ? (string) $up['provider'] : $id, $entry, $model, $intent);
+        }
         if ($entry !== null) {
             if ($wire === 'openai') {
                 self::openai($body, $id, $entry, $model, $clientModel, $stream);
@@ -52,6 +57,34 @@ class ProviderRules
                 self::responses($body, $id);
             }
             self::echoReasoning($body, $entry, $model);
+        }
+
+        return Json::encode($body);
+    }
+
+    /**
+     * Gemini 3 trở lên từ chối lượt gọi công cụ thiếu chữ ký suy nghĩ. Client không giữ chữ ký
+     * thì ghi giá trị bỏ qua kiểm tra mà Google công bố vào lượt gọi đầu tiên của mỗi tin nhắn.
+     */
+    public static function gemini(string $raw, string $model, bool $prefix): string
+    {
+        $body = json_decode($raw);
+        if (!is_object($body)) {
+            return $raw;
+        }
+        if ($prefix and !str_contains($model, '/')) {
+            $body->model = 'google/' . $model;
+        }
+        if (preg_match('/(?:^|\/)gemini-(?:3|4|helium)(?:$|[-.(])/i', $model) and is_array($body->messages ?? null)) {
+            foreach ($body->messages as $msg) {
+                $call = is_array($msg->tool_calls ?? null) ? ($msg->tool_calls[0] ?? null) : null;
+                if (!is_object($call) or !empty($call->extra_content->google->thought_signature)) {
+                    continue;
+                }
+                is_object($call->extra_content ?? null) || $call->extra_content = new \stdClass();
+                is_object($call->extra_content->google ?? null) || $call->extra_content->google = new \stdClass();
+                $call->extra_content->google->thought_signature = 'skip_thought_signature_validator';
+            }
         }
 
         return Json::encode($body);

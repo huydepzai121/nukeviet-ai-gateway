@@ -144,3 +144,30 @@
         </form>
     </div>
 </div>
+<form class="aigw-admin ajax-submit mt-4" id="aigw-adapter-form" method="post" action="{$FORM_ACTION}" data-checkss="{$CHECKSS}" novalidate>
+    <input type="hidden" name="checkss" value="{$CHECKSS}">
+    <input type="hidden" name="action" value="adapter">
+    <div class="card">
+        <div class="card-header fw-medium">{$LANG->getModule('adapter_title')}</div>
+        <div class="card-body">
+            <div class="form-text mt-0 mb-3">{$LANG->getModule('adapter_intro')} {$LANG->getModule('adapter_models')}</div>
+            <div class="row g-3">
+                {foreach from=$POOLS key=cap item=pool}
+                <div class="col-md-6 col-xxl-3">
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" role="switch" name="enabled_{$cap}" value="1" id="aigw-ad-{$cap}"{if $pool.enabled} checked{/if}>
+                        <label class="form-check-label fw-medium" for="aigw-ad-{$cap}">{$LANG->getModule("adapter_`$cap`")}</label>
+                    </div>
+                    <textarea class="form-control font-monospace my-2" name="models_{$cap}" rows="3" spellcheck="false" aria-label="{$LANG->getModule("adapter_`$cap`")}">{"\n"|implode:$pool.models|escape:'html'}</textarea>
+                    <div class="invalid-feedback"></div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" name="rotate_{$cap}" value="1" id="aigw-ad-r-{$cap}"{if $pool.round_robin} checked{/if}>
+                        <label class="form-check-label" for="aigw-ad-r-{$cap}">{$LANG->getModule('adapter_rotate')}</label>
+                    </div>
+                </div>
+                {/foreach}
+            </div>
+        </div>
+        <div class="card-footer"><button type="submit" class="btn btn-primary"><i class="fa-solid fa-floppy-disk"></i> {$LANG->getGlobal('save')}</button></div>
+    </div>
+</form>

@@ -63,6 +63,7 @@ if ($is_post || $nv_Request->isset_request('saveconfig', 'post')) {
         'default_monthly_limit' => max(0, $nv_Request->get_float('default_monthly_limit', 'post', 0)),
         'default_max_tokens' => max(1, $nv_Request->get_absint('default_max_tokens', 'post', 8192)),
         'max_attempts' => max(1, min(10, $nv_Request->get_absint('max_attempts', 'post', 3))),
+        'upstream_retry' => (int) $nv_Request->get_bool('upstream_retry', 'post', false),
         'cooldown_seconds' => max(5, $nv_Request->get_absint('cooldown_seconds', 'post', 60)),
         'combo_sticky_limit' => max(1, min(1000, $nv_Request->get_absint('combo_sticky_limit', 'post', 1))),
         'sticky_ttl' => $nv_Request->get_absint('sticky_ttl', 'post', 3600),

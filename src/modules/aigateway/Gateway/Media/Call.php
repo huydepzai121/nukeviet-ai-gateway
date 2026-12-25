@@ -30,6 +30,8 @@ class Call
     public string $base;
     public string $model;
     public string $key;
+    /** Mã dự án Google Cloud, chỉ có với Vertex AI */
+    public string $project = '';
     /** Phần media tương ứng trong ProviderData */
     public array $cfg;
     public int $timeout;
