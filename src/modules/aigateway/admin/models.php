@@ -11,6 +11,7 @@ if (!defined('NV_IS_FILE_ADMIN')) {
 }
 
 use NukeViet\Module\aigateway\Shared\Pricing;
+use NukeViet\Module\aigateway\Shared\ProviderCatalog;
 
 // Mọi POST tới trang này là thao tác AJAX: thiếu "action" vẫn trả JSON lỗi thay vì trang HTML
 if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST' || $nv_Request->isset_request('action', 'post')) {
@@ -27,6 +28,8 @@ if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST' || $nv
             'price_output' => max(0, $nv_Request->get_float('price_output', 'post', 0)),
             'price_cache_write' => max(0, $nv_Request->get_float('price_cache_write', 'post', 0)),
             'price_cache_read' => max(0, $nv_Request->get_float('price_cache_read', 'post', 0)),
+            'price_unit' => max(0, $nv_Request->get_float('price_unit', 'post', 0)),
+            'kind' => $nv_Request->get_title('kind', 'post', ''),
             'context_window' => $nv_Request->get_absint('context_window', 'post', 0),
             'is_public' => $nv_Request->get_bool('is_public', 'post', false) ? 1 : 0,
             'status' => $nv_Request->get_bool('status', 'post', false) ? 1 : 0,
@@ -34,6 +37,9 @@ if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST' || $nv
         ];
         if ($data['model'] === '') {
             nv_jsonOutput(['status' => 'error', 'input' => 'model', 'mess' => $nv_Lang->getModule('model_empty')]);
+        }
+        if (!in_array($data['kind'], ProviderCatalog::KINDS, true)) {
+            $data['kind'] = '';
         }
         $sth = $db->prepare('SELECT id FROM ' . $aigw_table . '_models WHERE model=:m AND id!=' . $id);
         $sth->bindValue(':m', $data['model'], PDO::PARAM_STR);
@@ -70,12 +76,14 @@ $rows = $db->query('SELECT * FROM ' . $aigw_table . '_models ORDER BY weight ASC
 foreach ($rows as &$r) {
     $r['sell_input'] = Pricing::displayPrice((float) $r['price_input'], $aigw_config);
     $r['sell_output'] = Pricing::displayPrice((float) $r['price_output'], $aigw_config);
+    $r['sell_unit'] = Pricing::displayPrice((float) $r['price_unit'], $aigw_config);
     $r['json'] = json_encode($r);
 }
 unset($r);
 
 $tpl = nv_aigw_admin_tpl('models.tpl');
 $tpl->assign('ROWS', $rows);
+$tpl->assign('KINDS', ProviderCatalog::KINDS);
 $contents = $tpl->fetch('models.tpl');
 
 include NV_ROOTDIR . '/includes/header.php';

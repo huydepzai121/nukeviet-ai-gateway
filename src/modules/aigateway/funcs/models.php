@@ -18,6 +18,7 @@ $page_url = $aigw_base_url . '&amp;' . NV_OP_VARIABLE . '=' . $op;
 $canonicalUrl = getCanonicalUrl($page_url);
 
 $groups = [];
+$media = [];
 foreach (Pricing::all($db, $aigw_table) as $row) {
     if ((int) $row['status'] !== 1 or (int) $row['is_public'] !== 1) {
         continue;
@@ -25,12 +26,19 @@ foreach (Pricing::all($db, $aigw_table) as $row) {
     foreach (['price_input', 'price_output', 'price_cache_write', 'price_cache_read'] as $f) {
         $row['sell_' . $f] = Pricing::displayPrice((float) $row[$f], $aigw_config);
     }
+    $row['sell_price_unit'] = Pricing::displayPrice((float) $row['price_unit'], $aigw_config);
+    if ($row['kind'] !== '') {
+        // Ảnh, giọng nói, video, tìm kiếm bán theo đơn vị riêng nên để bảng riêng
+        $media[$row['kind']][] = $row;
+        continue;
+    }
     $vendor = $row['vendor'] ?: 'other';
     $groups[$vendor][] = $row;
 }
 
 $contents = nv_aigw_page('models.tpl', [
     'GROUPS' => $groups,
+    'MEDIA' => $media,
     'COMBOS' => array_filter(Combos::all($db, $aigw_table), fn ($c) => (int) $c['is_public'] === 1),
     'CURRENCY' => $aigw_billing->currency(),
     'IS_USER' => defined('NV_IS_USER')

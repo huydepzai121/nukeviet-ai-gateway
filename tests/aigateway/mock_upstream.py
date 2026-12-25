@@ -6,6 +6,7 @@ Hỗ trợ:
   OpenAI:    GET /v1/models, POST /v1/chat/completions, POST /v1/responses, POST /v1/embeddings, POST /v1/systemone
   Gemini:    POST /v1beta/models/{id}:embedContent, :batchEmbedContents
   Anthropic: POST /v1/messages, POST /v1/messages/count_tokens
+  Khác:      ảnh, giọng nói, video, tìm kiếm web theo đường dẫn của OpenAI, Gemini, ElevenLabs, Tavily, xAI
   Bedrock:   POST /model/{id}/invoke, POST /model/{id}/invoke-with-response-stream (AWS event stream)
 
 Tiền tố đường dẫn để giả lập sự cố (đặt trong Base URL của upstream):
@@ -30,6 +31,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG = None
+PNG = b'\x89PNG\r\n\x1a\n' + b'\0' * 200
 REPLY = 'Xin chào từ upstream giả!'
 
 
@@ -107,6 +109,8 @@ class H(BaseHTTPRequestHandler):
             body = json.loads(raw) if raw else {}
         except ValueError:
             body = {}
+        if raw and not body:
+            body = {'_raw': (raw if len(raw) < 4000 else raw[:1000] + raw[-3000:]).decode('latin-1')}
         log({'t': time.time(), 'method': method, 'path': path, 'query': self.path.partition('?')[2], 'mode': mode, 'headers': {k.lower(): v for k, v in self.headers.items()}, 'body': body})
 
         if mode == 'slow':
@@ -138,6 +142,8 @@ class H(BaseHTTPRequestHandler):
             return self.send_json(200, {'embedding': {'values': [0.3, 0.4]}})
         if path.endswith(':batchEmbedContents'):
             return self.send_json(200, {'embeddings': [{'values': [0.3, 0.4]} for _ in body.get('requests', [])]})
+        if self.media(method, path, body):
+            return None
         if path.endswith('/systemone'):
             # Câu hỏi có "dùng <model> <độ tin cậy>" thì chọn đúng model đó
             m = re.search(r'dùng (\S+) ([\d.]+)', str(body.get('state')))
@@ -158,6 +164,47 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.route('POST')
+
+    # ---- ảnh, giọng nói, video, tìm kiếm ----
+    def send_audio(self, data, ctype='audio/mpeg'):
+        self.send_response(200)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def media(self, method, path, body):
+        b64 = base64.b64encode(PNG).decode()
+        if path.endswith('/images/generations'):
+            n = int(body.get('n') or 1)
+            out = {'created': 1, 'data': [{'b64_json': b64} for _ in range(n)]}
+            if body.get('model') == 'mock-image-token':
+                out['usage'] = {'input_tokens': 50, 'output_tokens': 1000, 'total_tokens': 1050}
+            self.send_json(200, out)
+        elif path.endswith('/audio/speech') or '/text-to-speech/' in path:
+            self.send_audio(b'ID3' + b'\0' * 2000)
+        elif path.endswith('/audio/transcriptions'):
+            self.send_json(200, {'text': 'xin chào', 'duration': 90})
+        elif path.endswith(':generateContent'):
+            if 'google_search' in json.dumps(body):
+                self.send_json(200, {'candidates': [{'content': {'parts': [{'text': 'Trả lời'}]}, 'groundingMetadata': {'groundingChunks': [{'web': {'uri': 'https://vi.example/1', 'title': 'Một'}}]}}], 'usageMetadata': {'promptTokenCount': 10, 'totalTokenCount': 60}})
+            elif 'AUDIO' in json.dumps(body):
+                self.send_json(200, {'candidates': [{'content': {'parts': [{'inlineData': {'data': base64.b64encode(b'\0' * 4800).decode()}}]}}]})
+            else:
+                self.send_json(200, {'candidates': [{'content': {'parts': [{'inlineData': {'data': b64}}]}}], 'usageMetadata': {'promptTokenCount': 10, 'candidatesTokenCount': 1290}})
+        elif method == 'POST' and re.search(r'/videos/(generations|edits|extensions)$', path):
+            self.send_json(200, {'request_id': 'job-1'})
+        elif method == 'GET' and '/videos/' in path:
+            self.send_json(200, {'status': 'done', 'video': {'url': 'https://video.example/1.mp4'}})
+        elif path == '/v1/voices':
+            self.send_json(200, {'voices': [{'voice_id': 'v1', 'name': 'An', 'labels': {'language': 'vi', 'gender': 'female'}}, {'voice_id': 'v2', 'name': 'Bob', 'labels': {'language': 'en'}}]})
+        elif path == '/search':
+            self.send_json(200, {'results': [{'title': 'Kết quả', 'url': 'https://www.example.com/a?x=1', 'content': 'Đoạn trích', 'score': 0.9, 'raw_content': 'Toàn văn'}]})
+        elif path == '/extract':
+            self.send_json(200, {'results': [{'raw_content': 'Nội dung trang web'}]})
+        else:
+            return False
+        return True
 
     # ---- OpenAI chat ----
     def openai_chat(self, body, mode):

@@ -86,7 +86,7 @@
                                 <div class="text-muted">{$row.endpoint|escape:'html'}{if $row.is_stream} · stream{/if}</div>
                             </td>
                             <td class="small">{$row.upstream_title|default:'-'|escape:'html'}{if $row.attempts gt 1}<div class="text-warning">{$LANG->getModule('attempts_n', $row.attempts)}</div>{/if}</td>
-                            <td class="text-end small text-nowrap">{$row.input_tokens|dnumber} / {$row.output_tokens|dnumber}{if $row.cache_read_tokens or $row.cache_write_tokens}<div class="text-muted">cache {$row.cache_read_tokens|dnumber}r · {$row.cache_write_tokens|dnumber}w</div>{/if}</td>
+                            <td class="text-end small text-nowrap">{$row.input_tokens|dnumber} / {$row.output_tokens|dnumber}{if $row.units > 0}<div class="text-muted">{$LANG->getModule('units_n', $row.units|floatval)}</div>{/if}{if $row.cache_read_tokens or $row.cache_write_tokens}<div class="text-muted">cache {$row.cache_read_tokens|dnumber}r · {$row.cache_write_tokens|dnumber}w</div>{/if}</td>
                             <td class="text-end small text-nowrap">{$row.charged|money}<div class="text-muted">${$row.cost_usd|floatval}</div></td>
                             <td class="text-end small text-nowrap">{($row.duration_ms/1000)|string_format:'%.1f'}s{if $row.ttft_ms}<div class="text-muted">TTFT {($row.ttft_ms/1000)|string_format:'%.1f'}s</div>{/if}</td>
                             <td class="pe-3 small">

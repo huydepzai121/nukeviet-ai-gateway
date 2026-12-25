@@ -40,16 +40,22 @@ class Pricing
     /**
      * Tìm model theo tên đúng hoặc theo tiền tố dài nhất
      * (claude-sonnet-4-5 khớp claude-sonnet-4-5-20250929)
+     *
+     * @param string|null $kind Rỗng là chat và embeddings, image|tts|stt|video|web là endpoint ngoài chat, null là loại nào cũng được
      */
-    public static function find($db, string $table, string $model): ?array
+    public static function find($db, string $table, string $model, ?string $kind = ''): ?array
     {
         $all = self::all($db, $table);
         if (isset($all[$model])) {
-            return $all[$model];
+            return self::usable($all[$model], $kind) ? $all[$model] : null;
         }
         $best = null;
         $bestLen = 0;
         foreach ($all as $name => $row) {
+            // Tên nhà cung cấp tìm kiếm (gemini, openai) không được khớp thay cho model chat
+            if ($row['kind'] === 'web' or !self::usable($row, $kind)) {
+                continue;
+            }
             $len = strlen((string) $name);
             if ($len > $bestLen and str_starts_with($model, (string) $name)) {
                 $best = $row;
@@ -61,10 +67,26 @@ class Pricing
     }
 
     /**
+     * Model có bán được qua loại endpoint này không. Mỗi loại tính tiền một kiểu nên gọi nhầm endpoint
+     * có thể thành miễn phí. Model chat dùng cho ảnh, giọng nói phải có giá token hoặc giá mỗi đơn vị.
+     */
+    private static function usable(array $row, ?string $kind): bool
+    {
+        if ($kind === null or $row['kind'] === $kind) {
+            return true;
+        }
+        if ($kind === '' or $row['kind'] !== '') {
+            return false;
+        }
+
+        return $row['price_unit'] > 0 or (in_array($kind, ['image', 'tts', 'stt'], true) and $row['price_input'] + $row['price_output'] > 0);
+    }
+
+    /**
      * Chi phí USD của một request
      *
      * @param array $price Dòng trong bảng _models
-     * @param array $usage input, output, cache_write, cache_read
+     * @param array $usage input, output, cache_write, cache_read, units (số ảnh, phút, giây hoặc lượt gọi)
      */
     public static function costUsd(?array $price, array $usage): float
     {
@@ -77,7 +99,7 @@ class Pricing
             ($usage['output'] ?? 0) * (float) $price['price_output'] +
             ($usage['cache_write'] ?? 0) * (float) $price['price_cache_write'] +
             ($usage['cache_read'] ?? 0) * (float) $price['price_cache_read']
-        ) / 1000000;
+        ) / 1000000 + ($usage['units'] ?? 0) * (float) $price['price_unit'];
     }
 
     /**
