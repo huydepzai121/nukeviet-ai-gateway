@@ -142,10 +142,14 @@ class Limiter
         $this->db->exec('DELETE FROM ' . $this->table . '_inflight WHERE start_time<' . $staleBefore);
         $limit = (int) $key['concurrency_limit'];
         if ($limit > 0) {
+            // Đếm và ghi phải liền nhau, nếu không nhiều request đến cùng lúc đều lọt qua giới hạn
+            $lock = $this->db->quote('aigw_' . md5($this->table) . '_' . (int) $key['id']);
+            $this->db->query('SELECT GET_LOCK(' . $lock . ', 5)')->fetchColumn();
             $sth = $this->db->prepare('SELECT COUNT(*) FROM ' . $this->table . '_inflight WHERE key_id=:k');
             $sth->bindValue(':k', (int) $key['id'], \PDO::PARAM_INT);
             $sth->execute();
             if ((int) $sth->fetchColumn() >= $limit) {
+                $this->db->query('SELECT RELEASE_LOCK(' . $lock . ')')->fetchColumn();
                 throw new ApiError(429, 'rate_limit_error', 'Too many concurrent requests for this key (limit ' . $limit . ')');
             }
         }
@@ -155,6 +159,9 @@ class Limiter
         $sth->bindValue(':t', time(), \PDO::PARAM_INT);
         $sth->execute();
         $id = (int) $this->db->lastInsertId();
+        if ($limit > 0) {
+            $this->db->query('SELECT RELEASE_LOCK(' . $lock . ')')->fetchColumn();
+        }
         $this->held[$id] = true;
 
         return $id;
