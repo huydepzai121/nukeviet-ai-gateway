@@ -88,7 +88,7 @@ while ($row = $result->fetch()) {
 $contents = nv_aigw_page('keys.tpl', [
     'KEYS' => $keys,
     'MAX_KEYS' => (int) $aigw_config['max_keys_per_user'],
-    'CONFIG' => $aigw_config,
+    'CURRENCY' => $aigw_billing->currency(),
     'CHECKSS' => csrf_create($csrf_key),
     'FORM_ACTION' => $page_url
 ]);

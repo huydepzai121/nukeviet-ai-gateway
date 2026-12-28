@@ -51,6 +51,10 @@ $base_url .= '&amp;from=' . $filter['from'] . '&amp;to=' . $filter['to'];
 $per_page = 30;
 $page = max(1, $nv_Request->get_int('page', 'get', 1));
 $sqlWhere = implode(' AND ', $where);
+// Khoảng ngày khác 30 ngày mặc định cũng là đang lọc
+$default_from = date('Y-m-d', mktime(0, 0, 0, (int) date('n'), (int) date('j') - 29));
+$is_filtered = ($filter['key'] > 0 or $filter['model'] !== '' or $filter['status'] === 'ok' or $filter['status'] === 'error'
+    or $filter['from'] !== $default_from or $filter['to'] !== date('Y-m-d', NV_CURRENTTIME));
 
 $sth = $db->prepare('SELECT COUNT(*) AS num, SUM(input_tokens) AS inp, SUM(output_tokens) AS outp, SUM(cache_read_tokens) AS cr, SUM(cache_write_tokens) AS cw, SUM(charged) AS charged
     FROM ' . $aigw_table . '_logs WHERE ' . $sqlWhere);
@@ -72,17 +76,25 @@ if ($page > 1) {
 }
 $canonicalUrl = getCanonicalUrl($page_url);
 
+// Form lọc gửi thẳng tới địa chỉ đã rewrite: đi qua index.php sẽ bị chuyển hướng và mất điều kiện lọc.
+// Khi site tắt rewrite thì địa chỉ còn tham số, form phải gửi kèm chúng.
+$form_action = nv_url_rewrite(nv_aigw_url('usage'), true);
+
 $contents = nv_aigw_page('usage.tpl', [
     'FILTER' => $filter,
+    'IS_FILTERED' => $is_filtered,
+    'PAGE' => $page,
+    'NUM_PAGES' => (int) ceil($num_items / $per_page),
     'PERIOD_LABEL' => date('d/m', $from) . ' - ' . date('d/m/Y', $to - 1),
     'TOTALS' => $totals,
     'NUM_ITEMS' => $num_items,
     'LOGS' => $logs,
     'KEYS' => $keys,
     'MODELS' => $models,
-    'TOP_MODELS' => Stats::topModels($db, $aigw_table, $from, $userid, 6),
+    'TOP_MODELS' => nv_aigw_top_pct(Stats::topModels($db, $aigw_table, $from, $userid, 6)),
     'CHART' => Chart::barLine(Stats::daily($db, $aigw_table, 30, $userid), 'charged', 'requests', 'nv_aigw_money_short', $nv_Lang->getModule('cost'), $nv_Lang->getModule('requests')),
-    'FORM_ACTION' => NV_BASE_SITEURL . 'index.php',
+    'FORM_ACTION' => $form_action,
+    'FORM_HIDDEN' => str_contains($form_action, '?'),
     'GENERATE_PAGE' => nv_generate_page($base_url, $num_items, $per_page, $page)
 ]);
 

@@ -42,6 +42,8 @@ function nv_site_theme($contents, $full = true)
 
     // Xác định tệp tpl
     $layout_file = ($full) ? 'layout.' . $module_info['layout_funcs'][$op_file] . '.tpl' : 'simple.tpl';
+    // Trang đăng nhập, đăng ký, quên mật khẩu; kể cả form đăng nhập mở trong cửa sổ riêng
+    $is_auth = $full ? $layout_file == 'layout.auth.tpl' : str_contains((string) $contents, 'ag-auth-window');
 
     if (!theme_file_exists($global_config['module_theme'] . '/layout/' . $layout_file)) {
         nv_info_die($nv_Lang->getGlobal('error_layout_title'), $nv_Lang->getGlobal('error_layout_title'), $nv_Lang->getGlobal('error_layout_content'));
@@ -141,11 +143,28 @@ function nv_site_theme($contents, $full = true)
         }
     }
     $html_links = array_merge_recursive($html_links, nv_html_links(false));
+    // Bảng màu, font và nút đổi sáng tối dùng chung với các trang của module AI Gateway
+    if ($is_auth) {
+        $html_links[] = [
+            'rel' => 'stylesheet',
+            'href' => NV_STATIC_URL . 'themes/default/css/aigateway.css?t=' . $global_config['timestamp']
+        ];
+    }
     // CSS riêng của theme, nạp sau CSS module để đồng bộ khung trang
     $html_links[] = [
         'rel' => 'stylesheet',
         'href' => NV_STATIC_URL . 'themes/' . $global_config['module_theme'] . '/css/site.css?t=' . $global_config['timestamp']
     ];
+    if ($is_auth) {
+        $html_links[] = [
+            'rel' => 'stylesheet',
+            'href' => NV_STATIC_URL . 'themes/' . $global_config['module_theme'] . '/css/auth.css?t=' . $global_config['timestamp']
+        ];
+        // Chế độ sáng, tối: đặt trước khi vẽ trang để không nháy nền, cùng lựa chọn với các trang AI Gateway
+        $my_head = '<script data-show="inline"' . (defined('NV_SCRIPT_NONCE') ? ' nonce="' . NV_SCRIPT_NONCE . '"' : '') . ">(function(){var p=null,h=document.documentElement;try{p=localStorage.getItem('aigw_theme_pref')}catch(e){}"
+            . "if(p!=='dark'&&p!=='light'){p=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}"
+            . "h.setAttribute('data-aigw-theme',p);h.setAttribute('data-bs-theme',p)})();</script>" . PHP_EOL . $my_head;
+    }
 
     // Tùy chỉnh giao diện
     $color_mode = 'light';
@@ -227,6 +246,18 @@ function nv_site_theme($contents, $full = true)
             'content' => ASSETS_STATIC_URL . '/js/show-pass-btn/bootstrap5-show-pass.js'
         ];
     }
+
+    // Nạp sau JS của nút ẩn/hiện mật khẩu vì cần thêm nhãn cho nút đó
+    if ($is_auth) {
+        $html_js[] = [
+            'ext' => 1,
+            'content' => NV_STATIC_URL . 'themes/default/js/aigateway.js'
+        ];
+        $html_js[] = [
+            'ext' => 1,
+            'content' => NV_STATIC_URL . 'themes/' . $global_config['module_theme'] . '/js/auth.js'
+        ];
+    }
     $tpl->assign('HTML_JS', $html_js);
 
     // Thông báo thu thập cookie lần đầu
@@ -249,7 +280,11 @@ function nv_site_theme($contents, $full = true)
     $tpl->assign('BREADCRUMBS', $breadcrumbs);
 
     // Menu, trạng thái thành viên và liên kết chân trang của theme AI Gateway
-    $tpl->assign('AG', nv_aigw_theme_data());
+    $ag_data = nv_aigw_theme_data();
+    $tpl->assign('AG', $ag_data);
+    if ($is_auth and $full) {
+        $tpl->assign('AUTH', nv_aigw_auth_data((string) $contents, $ag_data));
+    }
     if (class_exists('\NukeViet\Module\aigateway\Shared\Icons')) {
         $tpl->registerPlugin('modifier', 'icon', ['\NukeViet\Module\aigateway\Shared\Icons', 'get']);
     } else {
@@ -416,3 +451,85 @@ function nv_aigw_theme_data()
     return $data;
 }
 
+/**
+ * Dữ liệu cho khung trang đăng nhập, đăng ký, quên mật khẩu và lấy lại liên kết kích hoạt
+ *
+ * @param string $contents Nội dung module đã dựng
+ * @param array  $ag       Kết quả của nv_aigw_theme_data()
+ * @return array
+ */
+function nv_aigw_auth_data($contents, $ag)
+{
+    global $global_config, $nv_Lang, $op_file, $page_title, $nv_redirect, $site_mods, $db, $db_config, $aigw_table, $aigw_config, $aigw_billing;
+
+    $pages = ['login', 'register', 'lostpass', 'lostactivelink'];
+    // Trang kích hoạt tài khoản chỉ có thông báo, dùng lời giới thiệu của trang đăng ký
+    $page = in_array($op_file, $pages, true) ? $op_file : 'register';
+    $has_form = str_contains($contents, '<form');
+
+    // Địa chỉ gateway và việc nạp tiền có đang mở hay không, lấy từ cấu hình của module AI Gateway
+    $base_url = '';
+    $topup = false;
+    if ($ag['gw'] !== '' and class_exists('\NukeViet\Module\aigateway\Shared\Topup')) {
+        if (!function_exists('nv_aigw_gateway_url')) {
+            $module_data = $site_mods[$ag['gw']]['module_data'];
+            require NV_ROOTDIR . '/modules/aigateway/global.functions.php';
+        }
+        $base_url = nv_aigw_gateway_url();
+        $topup = (new \NukeViet\Module\aigateway\Shared\Topup($db, $aigw_table, $aigw_config, $aigw_billing))->enabled();
+    }
+
+    // Các bước: site tắt câu hỏi bảo mật thì trang quên mật khẩu không có bước 2
+    $steps = [];
+    if ($page == 'lostpass') {
+        $steps = ['step1' => 'user', 'step2' => 'question', 'step3' => 'verify', 'step4' => 'password'];
+        if (empty($global_config['allowquestion'])) {
+            unset($steps['step2']);
+        }
+    } elseif ($page == 'lostactivelink') {
+        $steps = ['step1' => 'inactive', 'step2' => 'resend'];
+    }
+    $step = $page == 'lostactivelink' && str_contains($contents, 'name="answer"') ? 2 : 1;
+
+    // Trang chỉ có thông báo, không có biểu mẫu: thành công, thất bại hoặc ngừng đăng ký
+    $state = '';
+    if (!$has_form) {
+        $state = 'warn';
+        $ok_keys = ['active' => ['account_active_ok', 'account_change_mail_ok'], 'lostactivelink' => ['lostactivelink_send']];
+        foreach ($ok_keys[$op_file] ?? [] as $key) {
+            // Lời nhắn có thể chứa email ở chỗ %s nên chỉ so phần đứng trước
+            if (str_contains($contents, explode('%s', $nv_Lang->getModule($key))[0])) {
+                $state = 'ok';
+            }
+        }
+        $state == 'ok' && $step = count($steps) + 1;
+    }
+
+    $redirect = !empty($nv_redirect) ? '&amp;nv_redirect=' . htmlspecialchars((string) $nv_redirect, ENT_QUOTES) : '';
+    $list = [];
+    foreach (array_keys($steps) as $i => $id) {
+        $list[] = [
+            'id' => $id,
+            'title' => $nv_Lang->getModule('ag_auth_step_' . $steps[$id]),
+            'state' => $i + 1 < $step ? 'done' : ($i + 1 == $step ? 'active' : '')
+        ];
+    }
+
+    return [
+        'page' => $page,
+        'title' => $page == 'login' ? $nv_Lang->getModule('login') : $page_title,
+        'sub' => $has_form ? $nv_Lang->getModule('ag_auth_sub_' . $page) : '',
+        'kicker' => $nv_Lang->getModule('ag_auth_kicker_' . $page),
+        'heading' => $nv_Lang->getModule('ag_auth_heading_' . $page),
+        'heading_em' => $nv_Lang->getModule('ag_auth_heading_em_' . $page),
+        'desc' => $nv_Lang->getModule('ag_auth_desc_' . $page . (($page == 'login' and $topup) ? '_topup' : '')),
+        'steps' => $list,
+        'step' => $step,
+        'state' => $state,
+        'busy' => $nv_Lang->getModule('ag_auth_busy_' . (in_array($page, ['login', 'register'], true) ? $page : 'send')),
+        'base_url' => $base_url,
+        'can_register' => !empty($global_config['allowuserreg']),
+        'login_url' => $ag['login_url'] . $redirect,
+        'register_url' => $ag['register_url'] . $redirect
+    ];
+}

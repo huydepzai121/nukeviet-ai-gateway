@@ -24,22 +24,7 @@ $monthStart = mktime(0, 0, 0, (int) date('n'), 1);
 $stat_today = Stats::summary($db, $aigw_table, $today, NV_CURRENTTIME + 1, $userid);
 $stat_month = Stats::summary($db, $aigw_table, $monthStart, NV_CURRENTTIME + 1, $userid);
 $daily = Stats::daily($db, $aigw_table, 14, $userid);
-$top_models = Stats::topModels($db, $aigw_table, $monthStart, $userid, 5);
-// Thanh tỷ lệ: theo chi phí, nếu chưa phát sinh chi phí thì theo số request
-$top_field = 'charged';
-$top_max = 0.0;
-foreach ($top_models as $m) {
-    $top_max = max($top_max, (float) $m['charged']);
-}
-if ($top_max <= 0) {
-    $top_field = 'requests';
-    foreach ($top_models as $m) {
-        $top_max = max($top_max, (float) $m['requests']);
-    }
-}
-foreach ($top_models as $i => $m) {
-    $top_models[$i]['pct'] = $top_max > 0 ? round(max(2, (float) $m[$top_field] / $top_max * 100), 1) : 0;
-}
+$top_models = nv_aigw_top_pct(Stats::topModels($db, $aigw_table, $monthStart, $userid, 5));
 
 $keys = [];
 $result = $db->query('SELECT * FROM ' . $aigw_table . '_keys WHERE userid=' . $userid . ' ORDER BY last_used DESC, id DESC LIMIT 4');

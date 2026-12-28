@@ -131,7 +131,7 @@
     </div>
 </div>
 
-<div class="modal fade" id="aigw-key-create" tabindex="-1" aria-hidden="true">
+<div class="modal fade" id="aigw-key-create" tabindex="-1" aria-hidden="true" data-bs-backdrop="static" data-bs-keyboard="false">
     <div class="modal-dialog modal-dialog-centered">
         <form class="modal-content ajax-submit" method="post" action="{$FORM_ACTION}" data-callback="aigwAdminKeyCreated" novalidate>
             <input type="hidden" name="checkss" value="{$CHECKSS}">
@@ -156,7 +156,7 @@
                     <div class="alert alert-warning small"><i class="fa-solid fa-triangle-exclamation"></i> {$LANG->getModule('key_show_once')}</div>
                     <div class="input-group">
                         <input type="text" class="form-control font-monospace" readonly data-aigw-newkey aria-label="API key">
-                        <button type="button" class="btn btn-outline-primary" data-aigw-copy="[data-aigw-newkey]"><i class="fa-solid fa-copy"></i></button>
+                        <button type="button" class="btn btn-outline-primary" data-aigw-copy="[data-aigw-newkey]"><i class="fa-solid fa-copy"></i> {$LANG->getModule('copy')}</button>
                     </div>
                 </div>
             </div>

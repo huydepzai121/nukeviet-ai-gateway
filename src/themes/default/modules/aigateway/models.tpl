@@ -1,122 +1,125 @@
-<div class="aigw aigw-app aigw-shell" id="aigw-app">
-    {include file='sidebar.tpl'}
-    <div class="aigw-shell-main">
-        {include file='topbar.tpl'}
-        <div class="aigw-shell-content">
-                <div class="aigw-pagehead">
-                    <div>
-                        <h1>{$LANG->getModule('pricing_title')}</h1>
-                        <p>{$LANG->getModule('pricing_desc')}</p>
-                    </div>
-                </div>
-                <div class="aigw-chips mb-3">
-                    <span class="aigw-chip">{'check'|icon} OpenAI API</span>
-                    <span class="aigw-chip">{'check'|icon} Anthropic API</span>
-                    <span class="aigw-chip">{'stream'|icon} Streaming</span>
-                    <span class="aigw-chip">{'settings'|icon} Tool calling</span>
-                </div>
-                <div class="aigw-toolbar">
-                    <div class="aigw-search">
-                        {'search'|icon}
-                        <input type="search" class="form-control" id="aigw-model-search" placeholder="{$LANG->getModule('models_search_ph')}" aria-label="{$LANG->getModule('models_search_ph')}">
-                    </div>
-                    <div class="aigw-toolbar-note">{'info'|icon} {$LANG->getModule('price_per_million_cur', $CURRENCY)}</div>
-                </div>
+{extends file='shell.tpl'}
+{block name=content}
+{function name=aigw_price v=0 sub=false}{if $v > 0}<span class="{if $sub}aigw-m-val-sub{else}aigw-m-val{/if}">{$v|money}</span>{elseif $sub}<span class="aigw-m-val-sub">-</span>{else}<span class="aigw-m-missing">{$LANG->getModule('lp_no_price')}</span>{/if}{/function}
+{function name=aigw_model_id id=''}<button type="button" class="aigw-m-id-btn" data-copy-text="{$id|escape:'html'}" data-copy-failed="{$LANG->getModule('lp_copy_failed')}" title="{$LANG->getModule('lp_copy_model')}"><span>{$id|escape:'html'}</span>{'copy'|icon}</button>{/function}
+<div class="aigw-page-head">
+    <div class="aigw-page-head-main">
+        <h1 class="aigw-page-title">{$LANG->getModule('pricing_title')}</h1>
+        <p class="aigw-page-desc">{$LANG->getModule('pricing_desc')}</p>
+    </div>
+    <div class="aigw-page-head-actions">
+        {if $IS_USER}
+        <a href="{$URLS.keys}" class="aigw-btn aigw-btn-secondary">{$LANG->getModule('models_manage_keys')}</a>
+        {else}
+        <a href="{if $CAN_REGISTER}{$URLS.register}{else}{$URLS.login}{/if}" class="aigw-btn aigw-btn-primary">{$LANG->getModule('models_create_key')} {'arrow-right'|icon}</a>
+        {/if}
+    </div>
+</div>
 
-                {if $COMBOS}
-                <div class="aigw-panel aigw-model-group" data-vendor="combo">
-                    <div class="aigw-panel-head">
-                        <h2><span class="aigw-vendor">Combo</span> <span class="aigw-count">{$COMBOS|count}</span></h2>
-                    </div>
-                    <div class="table-responsive">
-                        <table class="table aigw-table align-middle mb-0">
-                            <tbody>
-                                {foreach from=$COMBOS item=c}
-                                <tr data-model-row="{$c.name|lower|escape:'html'} {$c.title|lower|escape:'html'}">
-                                    <td>
-                                        <div class="aigw-cell-title">{$c.title|default:$c.name|escape:'html'}</div>
-                                        <button type="button" class="aigw-modelid" data-copy-text="{$c.name|escape:'html'}" title="{$LANG->getModule('copy')}"><code>{$c.name|escape:'html'}</code> {'copy'|icon}</button>
-                                    </td>
-                                    <td class="aigw-cell-muted">{if $c.strategy eq 'fusion'}{$LANG->getModule('combo_price_fusion')}{else}{$LANG->getModule('combo_price')}{/if}</td>
-                                </tr>
-                                {/foreach}
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-                {/if}
-                {foreach from=$GROUPS key=vendor item=rows}
-                <div class="aigw-panel aigw-model-group" data-vendor="{$vendor|escape:'html'}">
-                    <div class="aigw-panel-head">
-                        <h2><span class="aigw-vendor aigw-vendor-{$vendor|escape:'html'}">{$vendor|capitalize|escape:'html'}</span> <span class="aigw-count">{$rows|count}</span></h2>
-                    </div>
-                    <div class="table-responsive">
-                        <table class="table aigw-table align-middle mb-0">
-                            <thead>
-                                <tr>
-                                    <th>Model</th>
-                                    <th class="text-end">Input</th>
-                                    <th class="text-end">Output</th>
-                                    <th class="text-end">{$LANG->getModule('cache_write')}</th>
-                                    <th class="text-end">{$LANG->getModule('cache_read')}</th>
-                                    <th class="text-end">Context</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {foreach from=$rows item=m}
-                                <tr data-model-row="{$m.model|lower|escape:'html'} {$m.title|lower|escape:'html'}">
-                                    <td>
-                                        <div class="aigw-cell-title">{$m.title|default:$m.model|escape:'html'}</div>
-                                        <button type="button" class="aigw-modelid" data-copy-text="{$m.model|escape:'html'}" title="{$LANG->getModule('copy')}"><code>{$m.model|escape:'html'}</code> {'copy'|icon}</button>
-                                    </td>
-                                    <td class="text-end aigw-cell-title">{$m.sell_price_input|money}</td>
-                                    <td class="text-end aigw-cell-title">{$m.sell_price_output|money}</td>
-                                    <td class="text-end aigw-cell-muted">{if $m.price_cache_write > 0}{$m.sell_price_cache_write|money}{else}-{/if}</td>
-                                    <td class="text-end aigw-cell-muted">{if $m.price_cache_read > 0}{$m.sell_price_cache_read|money}{else}-{/if}</td>
-                                    <td class="text-end aigw-cell-muted">{if $m.context_window > 0}{$m.context_window|tokens}{else}-{/if}</td>
-                                </tr>
-                                {/foreach}
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-                {/foreach}
-                {foreach from=$MEDIA key=kind item=rows}
-                <div class="aigw-panel aigw-model-group" data-vendor="{$kind}">
-                    <div class="aigw-panel-head">
-                        <h2><span class="aigw-vendor">{$LANG->getModule("kind_`$kind`")}</span> <span class="aigw-count">{$rows|count}</span></h2>
-                    </div>
-                    <div class="table-responsive">
-                        <table class="table aigw-table align-middle mb-0">
-                            <thead>
-                                <tr>
-                                    <th>Model</th>
-                                    <th class="text-end">{$LANG->getModule('price_each')} {$LANG->getModule("unit_`$kind`")}</th>
-                                    <th class="text-end">{if $kind eq 'tts'}{$LANG->getModule('price_chars')}{else}Input{/if}</th>
-                                    {if $kind neq 'tts'}<th class="text-end">Output</th>{/if}
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {foreach from=$rows item=m}
-                                <tr data-model-row="{$m.model|lower|escape:'html'} {$m.title|lower|escape:'html'}">
-                                    <td>
-                                        <div class="aigw-cell-title">{$m.title|default:$m.model|escape:'html'}</div>
-                                        <button type="button" class="aigw-modelid" data-copy-text="{$m.model|escape:'html'}" title="{$LANG->getModule('copy')}"><code>{$m.model|escape:'html'}</code> {'copy'|icon}</button>
-                                    </td>
-                                    <td class="text-end aigw-cell-title">{if $m.price_unit > 0}{$m.sell_price_unit|money}{else}-{/if}</td>
-                                    <td class="text-end aigw-cell-muted">{if $m.price_input > 0}{$m.sell_price_input|money}{else}-{/if}</td>
-                                    {if $kind neq 'tts'}<td class="text-end aigw-cell-muted">{if $m.price_output > 0}{$m.sell_price_output|money}{else}-{/if}</td>{/if}
-                                </tr>
-                                {/foreach}
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-                {/foreach}
-                {if !$GROUPS and !$MEDIA}
-                <div class="aigw-panel"><div class="aigw-panel-body"><div class="aigw-empty aigw-empty-lg">{'tag'|icon}<p>{$LANG->getModule('no_models')}</p></div></div></div>
-                {/if}
-                <div class="aigw-empty d-none" id="aigw-model-empty">{'search'|icon}<p>{$LANG->getModule('models_no_match')}</p></div>
+<div class="aigw-models-spec-strip">
+    <div class="aigw-models-spec-items">
+        {foreach from=['OpenAI API', 'Anthropic API', 'Streaming', 'Tool calling'] item=spec}
+        <span>{'check'|icon} {$spec}</span>
+        {/foreach}
+    </div>
+    <span>{$LANG->getModule('price_per_million_cur', $CURRENCY)}</span>
+</div>
+
+{if $MODEL_COUNT}
+<div class="aigw-models-toolbar">
+    <div class="aigw-search-box">
+        {'search'|icon}
+        <input type="search" class="aigw-input" id="aigw-model-search" placeholder="{$LANG->getModule('models_search_ph')}" aria-label="{$LANG->getModule('models_search_ph')}" autocomplete="off">
+    </div>
+    <div class="aigw-filter-pills" role="group" aria-label="{$LANG->getModule('models_filter_vendor')}">
+        <button type="button" class="aigw-filter-pill" data-model-vendor="" aria-pressed="true"><span>{$LANG->getModule('all')}</span><span class="cnt">{$MODEL_COUNT}</span></button>
+        {foreach from=$VENDORS key=code item=v}
+        <button type="button" class="aigw-filter-pill" data-model-vendor="{$code|escape:'html'}" aria-pressed="false"><span>{$v.name|escape:'html'}</span><span class="cnt">{$v.count}</span></button>
+        {/foreach}
+    </div>
+</div>
+{/if}
+
+{if $COMBOS}
+<section class="aigw-panel" data-model-group="combo">
+    <div class="aigw-panel-head"><h2 class="aigw-panel-title"><span class="aigw-vendor-dot aigw-v-combo"></span><span>{$LANG->getModule('models_combo')}</span><span class="aigw-panel-count">{$COMBOS|count}</span></h2></div>
+    {foreach from=$COMBOS item=c}
+    <div class="aigw-combo-row" data-model-row="combo {$c.name|lower|escape:'html'} {$c.title|lower|escape:'html'}" data-vendor="">
+        <div>
+            <div class="aigw-m-name">{$c.title|default:$c.name|escape:'html'}</div>
+            {aigw_model_id id=$c.name}
+        </div>
+        <div class="aigw-combo-note">{if $c.strategy eq 'fusion'}{$LANG->getModule('combo_price_fusion')}{else}{$LANG->getModule('combo_price')}{/if}</div>
+    </div>
+    {/foreach}
+</section>
+{/if}
+
+{foreach from=$GROUPS key=vendor item=rows}
+<section class="aigw-panel" data-model-group>
+    <div class="aigw-panel-head"><h2 class="aigw-panel-title"><span class="aigw-vendor-dot aigw-v-{$VENDORS[$vendor].dot}"></span><span>{$VENDORS[$vendor].name|escape:'html'}</span><span class="aigw-panel-count">{$rows|count}</span></h2></div>
+    <div class="aigw-m-head"><span>Model</span><span class="r">Input</span><span class="r">Output</span><span class="r">{$LANG->getModule('cache_write')}</span><span class="r">{$LANG->getModule('cache_read')}</span><span class="r">Context</span></div>
+    {foreach from=$rows item=m}
+    <div class="aigw-m-row" data-model-row="{$m.model|lower|escape:'html'} {$m.title|lower|escape:'html'} {$VENDORS[$vendor].name|lower|escape:'html'}" data-vendor="{$vendor|escape:'html'}">
+        <div class="aigw-m-info">
+            <div class="aigw-m-title-line"><span class="aigw-m-name">{$m.title|default:$m.model|escape:'html'}</span>{if $m.context_window > 0}<span class="aigw-m-ctx-mobile">{$m.context_window|tokens}</span>{/if}</div>
+            {aigw_model_id id=$m.model}
+        </div>
+        <div class="aigw-m-metrics">
+            <div class="aigw-m-primary-prices">
+                <div class="aigw-m-cell"><span class="aigw-m-lbl">Input / 1M</span>{aigw_price v=$m.sell_price_input}</div>
+                <div class="aigw-m-cell"><span class="aigw-m-lbl">Output / 1M</span>{aigw_price v=$m.sell_price_output}</div>
+            </div>
+            <div class="aigw-m-secondary-prices">
+                <div class="aigw-m-cell"><span class="aigw-m-lbl">{$LANG->getModule('cache_write')}</span>{aigw_price v=$m.sell_price_cache_write sub=true}</div>
+                <div class="aigw-m-cell"><span class="aigw-m-lbl">{$LANG->getModule('cache_read')}</span>{aigw_price v=$m.sell_price_cache_read sub=true}</div>
+            </div>
+            <div class="aigw-m-cell aigw-m-cell-ctx-desktop"><span class="aigw-m-val-sub">{if $m.context_window > 0}{$m.context_window|tokens}{else}-{/if}</span></div>
+        </div>
+    </div>
+    {/foreach}
+</section>
+{/foreach}
+
+{foreach from=$MEDIA key=kind item=rows}
+{capture assign=unit_label}{$LANG->getModule('price_each')} {$LANG->getModule("unit_`$kind`")}{/capture}
+{capture assign=input_label}{if $kind eq 'tts'}{$LANG->getModule('price_chars')}{else}Input / 1M{/if}{/capture}
+<section class="aigw-panel aigw-m-media" data-model-group>
+    <div class="aigw-panel-head"><h2 class="aigw-panel-title"><span class="aigw-vendor-dot aigw-v-other"></span><span>{$LANG->getModule("kind_`$kind`")}</span><span class="aigw-panel-count">{$rows|count}</span></h2></div>
+    <div class="aigw-m-head"><span>Model</span><span class="r">{$unit_label}</span><span class="r">{$input_label}</span><span class="r">{if $kind neq 'tts'}Output / 1M{/if}</span></div>
+    {foreach from=$rows item=m}
+    <div class="aigw-m-row" data-model-row="{$m.model|lower|escape:'html'} {$m.title|lower|escape:'html'} {$VENDORS[$m.vendor].name|lower|escape:'html'}" data-vendor="{$m.vendor|escape:'html'}">
+        <div class="aigw-m-info">
+            <div class="aigw-m-title-line"><span class="aigw-m-name">{$m.title|default:$m.model|escape:'html'}</span></div>
+            {aigw_model_id id=$m.model}
+        </div>
+        <div class="aigw-m-metrics">
+            <div class="aigw-m-primary-prices">
+                <div class="aigw-m-cell"><span class="aigw-m-lbl">{$unit_label}</span>{if $m.price_unit > 0 or ($m.price_input <= 0 and $m.price_output <= 0)}{aigw_price v=$m.sell_price_unit}{else}{aigw_price v=0 sub=true}{/if}</div>
+            </div>
+            <div class="aigw-m-secondary-prices">
+                <div class="aigw-m-cell"><span class="aigw-m-lbl">{$input_label}</span>{aigw_price v=$m.sell_price_input sub=true}</div>
+                <div class="aigw-m-cell">{if $kind neq 'tts'}<span class="aigw-m-lbl">Output / 1M</span>{aigw_price v=$m.sell_price_output sub=true}{/if}</div>
             </div>
         </div>
     </div>
+    {/foreach}
+</section>
+{/foreach}
+
+{if not $MODEL_COUNT}
+<div class="aigw-panel"><div class="aigw-panel-body"><div class="aigw-empty-state">
+    {'inbox'|icon}
+    <h3>{$LANG->getModule('no_models')}</h3>
+    <p>{$LANG->getModule('no_models_desc')}</p>
+    <a href="{$URLS.docs}" class="aigw-btn aigw-btn-secondary">{$LANG->getModule('models_see_docs')}</a>
+</div></div></div>
+{else}
+<div class="aigw-panel" id="aigw-model-empty" role="status" hidden><div class="aigw-panel-body"><div class="aigw-empty-state">
+    {'search'|icon}
+    <h3>{$LANG->getModule('models_no_match')}</h3>
+    <p>{$LANG->getModule('models_no_match_desc')}</p>
+    <button type="button" class="aigw-btn aigw-btn-secondary" data-model-reset>{$LANG->getModule('models_reset')}</button>
+</div></div></div>
+{/if}
+{/block}

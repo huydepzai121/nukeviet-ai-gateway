@@ -1,0 +1,1 @@
+<button type="button" class="aigw-icon-btn" data-aigw-theme-toggle aria-label="{$LANG->getModule('lp_theme_toggle')}" title="{$LANG->getModule('lp_theme_toggle')}">{'moon'|icon:'aigw-theme-moon'}{'sun'|icon:'aigw-theme-sun'}</button>
