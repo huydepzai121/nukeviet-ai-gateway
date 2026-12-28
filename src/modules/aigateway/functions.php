@@ -17,8 +17,7 @@ require_once NV_ROOTDIR . '/modules/' . $module_file . '/global.functions.php';
 $aigw_base_url = NV_BASE_SITEURL . 'index.php?' . NV_LANG_VARIABLE . '=' . NV_LANG_DATA . '&amp;' . NV_NAME_VARIABLE . '=' . $module_name;
 
 // Trang chủ, bảng giá và tài liệu xem công khai, các trang còn lại cần đăng nhập
-// Chỉ trang chủ công khai, các trang khác phải đăng nhập (giống sub2api)
-$aigw_public_ops = ['main'];
+$aigw_public_ops = ['main', 'models', 'docs'];
 if (!in_array($op, $aigw_public_ops, true) and !defined('NV_IS_USER')) {
     $aigw_login = NV_BASE_SITEURL . 'index.php?' . NV_LANG_VARIABLE . '=' . NV_LANG_DATA . '&' . NV_NAME_VARIABLE . '=users&' . NV_OP_VARIABLE . '=login';
     $aigw_login .= '&nv_redirect=' . nv_redirect_encrypt($client_info['selfurl']);
@@ -56,8 +55,22 @@ function nv_aigw_nav(): array
     foreach ($items as $k => $v) {
         $items[$k]['url'] = nv_aigw_url($k);
         $items[$k]['active'] = $op === $k;
-        $items[$k]['desc'] = $nv_Lang->existsModule('page_' . $k . '_desc') ? $nv_Lang->getModule('page_' . $k . '_desc') : '';
     }
 
     return $items;
+}
+
+/**
+ * Thêm độ dài thanh tỷ lệ (pct) cho danh sách model dùng nhiều:
+ * theo chi phí, nếu chưa phát sinh chi phí thì theo số request
+ */
+function nv_aigw_top_pct(array $models): array
+{
+    $field = max([0, ...array_map('floatval', array_column($models, 'charged'))]) > 0 ? 'charged' : 'requests';
+    $max = max([0, ...array_map('floatval', array_column($models, $field))]);
+    foreach ($models as $i => $m) {
+        $models[$i]['pct'] = $max > 0 ? round(max(2, (float) $m[$field] / $max * 100), 1) : 0;
+    }
+
+    return $models;
 }

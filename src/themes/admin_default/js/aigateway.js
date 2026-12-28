@@ -188,13 +188,18 @@
             return;
         }
         const text = input.value || input.textContent;
-        const ok = () => nvToast($('html').attr('lang') === 'vi' ? 'Đã sao chép' : 'Copied', 'success');
-        if (navigator.clipboard && window.isSecureContext) {
-            navigator.clipboard.writeText(text).then(ok);
-        } else {
+        const vi = $('html').attr('lang') === 'vi';
+        const done = (ok) => ok
+            ? nvToast(vi ? 'Đã sao chép' : 'Copied', 'success')
+            : nvToast(vi ? 'Trình duyệt chặn sao chép. Hãy nhấn Ctrl+C.' : 'Copying was blocked. Press Ctrl+C.', 'error');
+        const fallback = () => {
             input.select && input.select();
-            document.execCommand('copy');
-            ok();
+            done(document.execCommand('copy'));
+        };
+        if (navigator.clipboard && window.isSecureContext) {
+            navigator.clipboard.writeText(text).then(() => done(true), fallback);
+        } else {
+            fallback();
         }
     });
 
@@ -324,6 +329,8 @@
         modal.find('.aigw-created').removeClass('d-none');
         modal.find('[data-aigw-newkey]').val(res.key);
         modal.find('input, button').prop('disabled', false);
+        // Nút gửi đã ẩn vẫn nhận phím Enter, khóa lại để không tạo thêm khóa thứ hai
+        modal.find('[type="submit"]').prop('disabled', true);
         modal.data('reload', 1);
         return false;
     };

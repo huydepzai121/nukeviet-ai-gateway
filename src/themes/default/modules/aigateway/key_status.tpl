@@ -1,0 +1,1 @@
+<span class="aigw-pill{if $k.expired} aigw-pill-warn{elseif $k.status eq 1} aigw-pill-ok{elseif $k.status eq 2} aigw-pill-danger{/if}">{if $k.expired}{$LANG->getModule('key_expired')}{else}{$LANG->getModule("key_status_`$k.status`")}{/if}</span>

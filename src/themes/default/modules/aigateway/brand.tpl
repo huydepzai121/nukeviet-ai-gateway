@@ -1,0 +1,1 @@
+<span class="aigw-brand-mark" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5H7.2L9.5 8L7.2 11.5H2.5"/><path d="M8.5 4.5H13.5M11.2 2.3L13.5 4.5L11.2 6.7"/><path d="M8.5 11.5H13.5M11.2 9.3L13.5 11.5L11.2 13.7"/></svg></span>
