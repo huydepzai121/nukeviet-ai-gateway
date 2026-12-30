@@ -99,7 +99,7 @@ class GoogleAuth
      */
     public static function forget($db, string $table, int $id): void
     {
-        $db->exec('UPDATE ' . $table . '_upstreams SET access_token=NULL WHERE id=' . $id);
+        $db->exec('UPDATE ' . $table . '_channels SET access_token=NULL WHERE id=' . $id);
     }
 
     /**
@@ -128,7 +128,7 @@ class GoogleAuth
             return [(string) $saved['token'], $json['project']];
         }
         [$token, $expire] = self::fetch($json);
-        $sth = $db->prepare('UPDATE ' . $table . '_upstreams SET access_token=:t WHERE id=' . (int) $up['id']);
+        $sth = $db->prepare('UPDATE ' . $table . '_channels SET access_token=:t WHERE id=' . (int) $up['id']);
         $sth->bindValue(':t', $crypt->encrypt((string) json_encode(['key' => $print, 'token' => $token, 'expire' => $expire])), \PDO::PARAM_STR);
         $sth->execute();
 

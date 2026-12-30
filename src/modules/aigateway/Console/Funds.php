@@ -334,7 +334,7 @@ final class Funds
         }
         $quota = $this->app->req->int('quota');
         if ($quota < App::QUOTA_PER_UNIT) {
-            return Reply::refuse('Minimum transfer quota is ' . $this->app->shownQuota(App::QUOTA_PER_UNIT) . '!');
+            return Reply::refuse('Minimum transfer quota is ' . $this->app->core->shownQuota(App::QUOTA_PER_UNIT) . '!');
         }
         if ($quota > self::MOST) {
             return Reply::refuse('Invalid parameters');

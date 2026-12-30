@@ -307,6 +307,7 @@ class OptionDefaults
         'kept.started' => '',
         'kept.stripe_url' => '',
         'kept.sync_base' => '',
+        'kept.tick' => '0',
         'kept.turnstile_url' => '',
         'kept.uptime' => '',
         'kept.waffo_live_key' => '',

@@ -19,18 +19,22 @@ use NukeViet\Module\wallet\Shared\Ledger;
 /**
  * Số dư và trừ tiền
  *
- * Tiền của thành viên nằm ở một nơi duy nhất là ví của module wallet. Chi phí gọi API cộng dồn vào wallet_pending,
- * đủ ngưỡng thì ghi một giao dịch trừ tiền vào ví, nên số dư dùng được luôn là số trong ví trừ đi phần đang chờ.
+ * Tiền của thành viên nằm ở một nơi duy nhất là ví của module wallet. Bảng _balance chỉ có hai khoản tạm:
+ * - owed: VND đã dùng mà chưa trừ vào ví, đủ ngưỡng thì ghi một giao dịch trừ tiền
+ * - held: quota giữ trước cho các lượt gọi chưa xong, xong thì đổi thành giá thật
+ * Số dư dùng được là số trong ví trừ đi hai khoản này. Quota là đơn vị của New API, 500000 quota bằng 1 USD.
  *
  * Hai chế độ:
  * - wallet: trừ tiền vào ví. Chưa cài module wallet thì không ai gọi được API, tránh dùng mà không tính tiền
  * - none: chỉ đếm token và chi phí, không trừ tiền
  *
- * Số tiền vào ra của lớp này tính theo tiền của site (cấu hình currency). Ví và wallet_pending luôn là VND, tiền USD
- * trong ví cũng dùng được, quy đổi theo cấu hình usd_rate.
+ * Trừ các hàm nói rõ là quota, số tiền vào ra tính theo tiền của site (cấu hình currency). Tiền USD trong ví cũng dùng
+ * được, quy đổi theo cấu hình usd_rate.
  */
 class Billing
 {
+    public const QUOTA_PER_UNIT = 500000;
+
     private $db;
     private string $table;
     private array $config;
@@ -119,13 +123,12 @@ class Billing
     }
 
     /**
-     * Thông tin số dư, theo tiền của site
+     * Tiền trong ví quy ra VND: còn lại và đã nạp
      *
-     * @return array balance, total_topup, total_spent, pending
+     * @return float[]
      */
-    public function info(int $userid): array
+    private function walletVnd(int $userid): array
     {
-        $row = $this->db->query('SELECT total_spent, wallet_pending FROM ' . $this->table . '_balance WHERE userid=' . $userid)->fetch() ?: [];
         $total = $in = 0.0;
         if ($this->mode() === 'wallet' and $this->walletReady()) {
             foreach ($this->db->query('SELECT money_unit, money_total, money_in FROM ' . $this->walletTable() . '_money WHERE userid=' . $userid . " AND money_unit IN ('VND', 'USD')")->fetchAll() as $w) {
@@ -134,12 +137,101 @@ class Billing
                 $in += (float) $w['money_in'] * $rate;
             }
         }
-        $pending = (float) ($row['wallet_pending'] ?? 0);
+
+        return [$total, $in];
+    }
+
+    /**
+     * Quota đổi ra VND
+     */
+    private function quotaVnd(int $quota): float
+    {
+        return $quota / self::QUOTA_PER_UNIT * $this->usdRate();
+    }
+
+    /**
+     * Tiền của site đổi ra quota
+     */
+    public function toQuota(float $amount): int
+    {
+        return (int) round($amount * $this->unit() / $this->usdRate() * self::QUOTA_PER_UNIT);
+    }
+
+    /**
+     * Quota đổi ra tiền của site
+     */
+    public function fromQuota(int $quota): float
+    {
+        return $this->quotaVnd($quota) / $this->unit();
+    }
+
+    /**
+     * Số dư theo quota
+     *
+     * @param bool $lock Khóa dòng của thành viên tới hết giao dịch
+     * @return int[] quota, used, count
+     */
+    public function account(int $userid, bool $lock = false): array
+    {
+        $row = $this->db->query('SELECT owed, held, used_quota, request_count FROM ' . $this->table . '_balance WHERE userid=' . $userid . ($lock ? ' FOR UPDATE' : ''))->fetch() ?: [];
 
         return [
-            'balance' => round(($total - $pending) / $this->unit(), 6),
+            'quota' => (int) floor(($this->walletVnd($userid)[0] - (float) ($row['owed'] ?? 0)) / $this->usdRate() * self::QUOTA_PER_UNIT + 0.0001) - (int) ($row['held'] ?? 0),
+            'used' => (int) ($row['used_quota'] ?? 0),
+            'count' => (int) ($row['request_count'] ?? 0)
+        ];
+    }
+
+    /**
+     * Quota phải còn lại trong tài khoản thì mới được gọi, theo cấu hình min_balance
+     */
+    public function reserve(): int
+    {
+        return $this->toQuota(max((float) $this->config['min_balance'], 0));
+    }
+
+    /**
+     * Giữ thêm quota, số âm là nhả bớt
+     */
+    public function hold(int $userid, int $quota): void
+    {
+        $this->db->exec('UPDATE ' . $this->table . '_balance SET held=held+(' . $quota . ') WHERE userid=' . $userid);
+    }
+
+    /**
+     * Ghi phí của một lượt gọi đã xong
+     */
+    public function spend(int $userid, int $quota, int $calls = 1): void
+    {
+        $owed = $this->mode() === 'none' ? '0' : number_format($this->quotaVnd($quota), 6, '.', '');
+        $this->db->exec('UPDATE ' . $this->table . '_balance SET owed=owed+' . $owed . ', used_quota=used_quota+' . $quota . ', request_count=request_count+' . $calls . ', updated_time=' . time() . ' WHERE userid=' . $userid);
+    }
+
+    /**
+     * Trừ vào ví khi phần nợ đã đủ ngưỡng
+     */
+    public function settleIfDue(int $userid): void
+    {
+        if ($this->mode() === 'wallet' and (float) $this->db->query('SELECT owed FROM ' . $this->table . '_balance WHERE userid=' . $userid)->fetchColumn() >= max(1.0, (float) $this->config['wallet_settle_amount'])) {
+            $this->settleWallet($userid);
+        }
+    }
+
+    /**
+     * Thông tin số dư, theo tiền của site
+     *
+     * @return array balance, total_topup, total_spent, pending
+     */
+    public function info(int $userid): array
+    {
+        $row = $this->db->query('SELECT owed, held, used_quota FROM ' . $this->table . '_balance WHERE userid=' . $userid)->fetch() ?: [];
+        [$total, $in] = $this->walletVnd($userid);
+        $pending = (float) ($row['owed'] ?? 0);
+
+        return [
+            'balance' => round(($total - $pending - $this->quotaVnd((int) ($row['held'] ?? 0))) / $this->unit(), 6),
             'total_topup' => round($in / $this->unit(), 6),
-            'total_spent' => (float) ($row['total_spent'] ?? 0),
+            'total_spent' => round($this->fromQuota((int) ($row['used_quota'] ?? 0)), 6),
             'pending' => round($pending / $this->unit(), 6)
         ];
     }
@@ -151,7 +243,7 @@ class Billing
      */
     public function totals(): array
     {
-        $own = $this->db->query('SELECT SUM(total_spent) AS spent, SUM(wallet_pending) AS pending FROM ' . $this->table . '_balance')->fetch();
+        $own = $this->db->query('SELECT SUM(used_quota) AS spent, SUM(owed) AS pending FROM ' . $this->table . '_balance')->fetch();
         $sum = ['balance' => 0.0, 'topup' => 0.0];
         if ($this->walletReady()) {
             $rate = number_format($this->usdRate(), 6, '.', '');
@@ -161,7 +253,7 @@ class Billing
         return [
             'balance' => ((float) $sum['balance'] - (float) $own['pending']) / $this->unit(),
             'topup' => (float) $sum['topup'] / $this->unit(),
-            'spent' => (float) $own['spent'],
+            'spent' => $this->fromQuota((int) $own['spent']),
             'pending' => (float) $own['pending'] / $this->unit()
         ];
     }
@@ -172,40 +264,6 @@ class Billing
     public function available(int $userid): float
     {
         return $this->info($userid)['balance'];
-    }
-
-    /**
-     * Còn đủ tiền để gọi API không
-     */
-    public function canSpend(int $userid): bool
-    {
-        if ($this->mode() === 'none') {
-            return true;
-        }
-
-        return $this->walletReady() and $this->available($userid) > (float) $this->config['min_balance'];
-    }
-
-    /**
-     * Trừ tiền sau mỗi request
-     */
-    public function charge(int $userid, float $amount): void
-    {
-        if ($amount <= 0) {
-            return;
-        }
-        $this->ensureRow($userid);
-        $amt = number_format($amount, 4, '.', '');
-        if ($this->mode() === 'none') {
-            $this->db->exec('UPDATE ' . $this->table . '_balance SET total_spent=total_spent+' . $amt . ', updated_time=' . time() . ' WHERE userid=' . $userid);
-
-            return;
-        }
-        $this->db->exec('UPDATE ' . $this->table . '_balance SET wallet_pending=wallet_pending+' . number_format($amount * $this->unit(), 4, '.', '') . ', total_spent=total_spent+' . $amt . ', updated_time=' . time() . ' WHERE userid=' . $userid);
-        $pending = (float) $this->db->query('SELECT wallet_pending FROM ' . $this->table . '_balance WHERE userid=' . $userid)->fetchColumn();
-        if ($pending >= max(1.0, (float) $this->config['wallet_settle_amount'])) {
-            $this->settleWallet($userid);
-        }
     }
 
     /**
@@ -221,7 +279,7 @@ class Billing
         }
         try {
             $money = $this->ledger()->atomic(function () use ($userid) {
-                $pending = (float) $this->db->query('SELECT wallet_pending FROM ' . $this->table . '_balance WHERE userid=' . $userid . ' FOR UPDATE')->fetchColumn();
+                $pending = (float) $this->db->query('SELECT owed FROM ' . $this->table . '_balance WHERE userid=' . $userid . ' FOR UPDATE')->fetchColumn();
                 $money = floor($pending);
                 if ($money <= 0) {
                     return 0.0;
@@ -241,7 +299,7 @@ class Billing
                     $left -= floor($left);
                 }
                 $money -= $left;
-                $this->db->exec('UPDATE ' . $this->table . '_balance SET wallet_pending=wallet_pending-' . number_format($money, 4, '.', '') . ' WHERE userid=' . $userid);
+                $this->db->exec('UPDATE ' . $this->table . '_balance SET owed=owed-' . number_format($money, 6, '.', '') . ' WHERE userid=' . $userid);
                 $this->log($userid, -$money / $this->unit(), 'settle', null, 'Quyết toán sang ví', 0);
 
                 return $money;

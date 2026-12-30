@@ -73,6 +73,39 @@ final class Req
         return $this->json;
     }
 
+    /**
+     * Một phần của thân yêu cầu, đọc bằng cùng các hàm
+     */
+    public function part(mixed $value): self
+    {
+        is_array($value) || Stop::refuse('Invalid parameters');
+        $part = clone $this;
+        $part->json = $value;
+
+        return $part;
+    }
+
+    /**
+     * Số có thể có phần lẻ, null khi không gửi
+     */
+    public function number(string $name): ?float
+    {
+        $value = $this->body()[$name] ?? null;
+        if ($value !== null and !is_int($value) and !is_float($value)) {
+            Stop::refuse('Invalid parameters');
+        }
+
+        return $value === null ? null : (float) $value;
+    }
+
+    /**
+     * Thân yêu cầu có trường này, null coi như không có
+     */
+    public function has(string $name): bool
+    {
+        return isset($this->body()[$name]);
+    }
+
     public function str(string $name, string $default = ''): string
     {
         $value = $this->body()[$name] ?? null;

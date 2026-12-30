@@ -22,6 +22,8 @@ final class Reply
     /** @var array<string, string> */
     public array $headers = [];
 
+    private ?\Closure $write = null;
+
     public function __construct(public int $status, public string $body, public string $type = 'application/json; charset=utf-8')
     {
     }
@@ -91,6 +93,17 @@ final class Reply
         return $r;
     }
 
+    /**
+     * Câu trả lời dài, viết dần ra khi gửi
+     */
+    public static function stream(string $type, \Closure $write): self
+    {
+        $r = new self(200, '', $type);
+        $r->write = $write;
+
+        return $r;
+    }
+
     public function with(string $name, string $value): self
     {
         $this->headers[$name] = $value;
@@ -107,6 +120,29 @@ final class Reply
         foreach ($this->headers as $name => $value) {
             header($name . ': ' . str_replace(["\r", "\n"], '', $value));
         }
+        if ($this->write === null and !function_exists('fastcgi_finish_request')) {
+            // Không có PHP-FPM thì trình duyệt biết đã hết nhờ độ dài
+            header('Content-Length: ' . strlen($this->body));
+        }
         echo $this->body;
+        $this->write && ($this->write)();
+    }
+
+    /**
+     * Bên gọi đã nhận đủ câu trả lời, phần sau chạy tiếp mà không bắt họ chờ
+     */
+    public static function letGo(): void
+    {
+        ignore_user_abort(true);
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
+        while (ob_get_level()) {
+            ob_end_flush();
+        }
+        flush();
+        if (function_exists('fastcgi_finish_request')) {
+            fastcgi_finish_request();
+        }
     }
 }

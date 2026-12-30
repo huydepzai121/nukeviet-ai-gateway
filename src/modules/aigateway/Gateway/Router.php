@@ -10,6 +10,8 @@ declare(strict_types=1);
 
 namespace NukeViet\Module\aigateway\Gateway;
 
+use NukeViet\Module\aigateway\Relay\Channel;
+use NukeViet\Module\aigateway\Relay\Core;
 use NukeViet\Module\aigateway\Shared\ProviderCatalog;
 
 if (!defined('NV_MAINFILE')) {
@@ -24,41 +26,53 @@ class Router
     private $db;
     private string $table;
     private array $config;
+    /** @var string[] */
+    private array $groups = [];
 
-    public function __construct($db, string $table, array $config)
+    public function __construct($db, private Core $core)
     {
         $this->db = $db;
-        $this->table = $table;
-        $this->config = $config;
+        $this->table = $core->table;
+        $this->config = $core->config;
     }
 
     /**
-     * Kiểm tra upstream có phục vụ model không, trả về tên model gửi lên upstream hoặc null
+     * Các nhóm giá mà khóa đang gọi được dùng, thử theo thứ tự
+     *
+     * @param string[] $groups
      */
-    public static function mapModel(string $models, string $model): ?string
+    public function useGroups(array $groups): void
     {
-        $lines = preg_split('/[\r\n,]+/', $models);
-        $wild = null;
-        foreach ($lines as $line) {
-            $line = trim($line);
-            if ($line === '') {
-                continue;
-            }
-            $target = null;
-            if (str_contains($line, '=')) {
-                [$line, $target] = array_map('trim', explode('=', $line, 2));
-            }
-            if ($line === $model) {
-                return $target ?: $model;
-            }
-            if ($line === '*') {
-                $wild ??= $target ?: $model;
-            } elseif (str_ends_with($line, '*') and str_starts_with($model, substr($line, 0, -1))) {
-                $wild ??= $target ?: $model;
+        $this->groups = $groups;
+    }
+
+    /**
+     * Nhóm giá phục vụ một model: nhóm đầu tiên có kênh
+     */
+    public function groupOf(string $model): string
+    {
+        foreach ($this->groups as $g) {
+            if ($this->core->channels->serving($model, $g)) {
+                return $g;
             }
         }
 
-        return $wild;
+        return $this->groups[0] ?? '';
+    }
+
+    /**
+     * Kênh viết theo khuôn của phần này
+     */
+    public function seat(Channel $c, string $model): array
+    {
+        $seat = $c->seat($model, $c->mapped($model, $this->core->names));
+        foreach (['plain_key' => 'api_key', 'plain_secret' => 'aws_secret_key'] as $from => $to) {
+            if (isset($seat[$from])) {
+                $seat[$to] = $seat[$from] === '' ? '' : $this->core->crypt->encrypt($seat[$from]);
+            }
+        }
+
+        return $seat;
     }
 
     /**
@@ -69,17 +83,10 @@ class Router
     public function candidates(string $model, string $clientFormat, ?string $sessionHash): array
     {
         $now = time();
-        $rows = $this->db->query('SELECT * FROM ' . $this->table . '_upstreams WHERE status=1 ORDER BY priority ASC, id ASC')->fetchAll();
         $ready = [];
         $cooling = [];
-        foreach ($rows as $row) {
-            $mapped = self::mapModel((string) $row['models'], $model);
-            if ($mapped === null) {
-                continue;
-            }
-            $row['upstream_model'] = $mapped;
-            $row['client_model'] = $model;
-            $row = ProviderCatalog::adapt($row, $clientFormat);
+        foreach ($this->core->channels->serving($model, $this->groupOf($model)) as $channel) {
+            $row = ProviderCatalog::adapt($this->seat($channel, $model), $clientFormat);
             if ($row === null) {
                 continue;
             }
@@ -103,7 +110,7 @@ class Router
         foreach ($ready as $row) {
             $groups[(int) $row['priority']][] = $row;
         }
-        ksort($groups);
+        krsort($groups);
         $ordered = [];
         foreach ($groups as $group) {
             $ordered = array_merge($ordered, self::weightedShuffle($group));
@@ -134,9 +141,9 @@ class Router
      */
     public function upstream(int $id, string $kind): ?array
     {
-        $row = $this->db->query('SELECT * FROM ' . $this->table . '_upstreams WHERE status=1 AND id=' . $id)->fetch();
+        $c = $this->core->channels->find($id);
 
-        return $row ? ProviderCatalog::adapt($row + ['client_model' => '', 'upstream_model' => ''], $kind) : null;
+        return $c !== null && $c->status === Channel::ENABLED ? ProviderCatalog::adapt($this->seat($c, ''), $kind) : null;
     }
 
     /**
@@ -144,13 +151,14 @@ class Router
      */
     public function byProvider(string $provider, string $kind): ?array
     {
-        $sth = $this->db->prepare('SELECT id FROM ' . $this->table . "_upstreams WHERE status=1 AND (catalog=:c OR (catalog='' AND provider=:p)) ORDER BY priority ASC, id ASC LIMIT 1");
-        $sth->bindValue(':c', $provider, \PDO::PARAM_STR);
-        $sth->bindValue(':p', $provider, \PDO::PARAM_STR);
-        $sth->execute();
-        $id = (int) $sth->fetchColumn();
+        foreach ($this->core->channels->live() as $c) {
+            $seat = $this->seat($c, '');
+            if (($seat['catalog'] ?: $seat['provider']) === $provider) {
+                return ProviderCatalog::adapt($seat, $kind);
+            }
+        }
 
-        return $id > 0 ? $this->upstream($id, $kind) : null;
+        return null;
     }
 
     private static function weightedShuffle(array $rows): array
@@ -227,27 +235,18 @@ class Router
         } elseif ($status === 400 or $status === 404 or $status === 413 or $status === 422) {
             $cool = 0;
         }
-        $sth = $this->db->prepare('UPDATE ' . $this->table . '_upstreams SET fail_count=fail_count+1, total_errors=total_errors+1, total_requests=total_requests+1,
-            cooldown_until=:c, backoff_level=:l, last_error=:e, last_error_time=:t WHERE id=:id');
-        $sth->bindValue(':c', $cool > 0 ? time() + $cool : 0, \PDO::PARAM_INT);
-        $sth->bindValue(':l', $level, \PDO::PARAM_INT);
-        $sth->bindValue(':e', mb_substr(($status ? $status . ' ' : '') . $message, 0, 250), \PDO::PARAM_STR);
-        $sth->bindValue(':t', time(), \PDO::PARAM_INT);
-        $sth->bindValue(':id', $id, \PDO::PARAM_INT);
-        $sth->execute();
+        $this->core->sql->exec('UPDATE ' . $this->table . '_channels SET cooldown_until=?, backoff_level=? WHERE id=?', [$cool > 0 ? time() + $cool : 0, $level, $id]);
+        $this->core->channels->ban($id, $status, (string) json_encode(['error' => ['message' => $message]], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
     }
 
     private function backoffLevel(int $id): int
     {
-        return (int) $this->db->query('SELECT backoff_level FROM ' . $this->table . '_upstreams WHERE id=' . $id)->fetchColumn();
+        return (int) $this->core->sql->val('SELECT backoff_level FROM ' . $this->table . '_channels WHERE id=?', [$id]);
     }
 
     public function markSuccess(int $id): void
     {
-        $sth = $this->db->prepare('UPDATE ' . $this->table . '_upstreams SET fail_count=0, cooldown_until=0, backoff_level=0, last_used=:t, total_requests=total_requests+1 WHERE id=:id');
-        $sth->bindValue(':t', time(), \PDO::PARAM_INT);
-        $sth->bindValue(':id', $id, \PDO::PARAM_INT);
-        $sth->execute();
+        $this->core->sql->exec('UPDATE ' . $this->table . '_channels SET cooldown_until=0, backoff_level=0 WHERE id=? AND (cooldown_until>0 OR backoff_level>0)', [$id]);
     }
 
     /**

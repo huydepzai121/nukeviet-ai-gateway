@@ -26,6 +26,16 @@ final class Sql
     {
     }
 
+    /**
+     * Kết nối của NukeViet, cho phần Gateway dùng PDO trực tiếp
+     *
+     * @return \PDO
+     */
+    public function db()
+    {
+        return $this->db;
+    }
+
     public function run(string $sql, array $args = []): \PDOStatement
     {
         $sth = $this->db->prepare($sql);

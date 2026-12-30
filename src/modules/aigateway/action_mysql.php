@@ -14,65 +14,221 @@ if (!defined('NV_IS_FILE_MODULES')) {
 $_t = $db_config['prefix'] . '_' . $module_data;
 
 $sql_drop_module = [];
-foreach (['upstreams', 'models', 'combos', 'combo_sessions', 'keys', 'logs', 'balance', 'transactions', 'topups', 'sticky', 'inflight', 'rate', 'config', 'options', 'members', 'sessions', 'flows'] as $_name) {
+// upstreams, models, keys, logs là bảng của các bản trước 5.0.09, site nâng cấp còn giữ làm bản sao
+foreach (['upstreams', 'models', 'keys', 'logs', 'channels', 'tokens', 'usage_logs', 'catalogue', 'vendors', 'model_prices', 'holds', 'relay_hits', 'affinity', 'system_tasks', 'perf_metrics', 'combos', 'combo_sessions', 'balance', 'transactions', 'topups', 'sticky', 'inflight', 'rate', 'config', 'options', 'members', 'sessions', 'flows'] as $_name) {
     $sql_drop_module[] = 'DROP TABLE IF EXISTS ' . $_t . '_' . $_name;
 }
 
 $sql_create_module = $sql_drop_module;
 
-// Upstream: nguồn API chính thức (key Anthropic, OpenAI, Gemini, Bedrock hoặc Base URL tương thích)
-$sql_create_module[] = 'CREATE TABLE ' . $_t . "_upstreams (
- id smallint(5) unsigned NOT NULL AUTO_INCREMENT,
- title varchar(190) NOT NULL DEFAULT '',
- provider varchar(20) NOT NULL DEFAULT 'openai' COMMENT 'anthropic|openai|gemini|bedrock',
- catalog varchar(40) NOT NULL DEFAULT '' COMMENT 'Mã trong danh mục nhà cung cấp, trống là tự khai báo',
- api_format varchar(20) NOT NULL DEFAULT 'openai' COMMENT 'anthropic|openai|responses',
- base_url varchar(255) NOT NULL DEFAULT '',
+// Kênh: tài khoản nhà cung cấp mà cổng gọi tới
+$sql_create_module[] = 'CREATE TABLE ' . $_t . "_channels (
+ id int(11) unsigned NOT NULL AUTO_INCREMENT,
+ type smallint(5) unsigned NOT NULL DEFAULT '1' COMMENT 'Mã loại kênh của New API',
  api_key text NOT NULL COMMENT 'Mã hóa bằng sitekey',
+ status tinyint(1) unsigned NOT NULL DEFAULT '1' COMMENT '1 bật, 2 tắt, 3 cổng tự tắt',
+ name varchar(190) NOT NULL DEFAULT '',
+ weight int(11) unsigned NOT NULL DEFAULT '0',
+ created_time int(11) unsigned NOT NULL DEFAULT '0',
+ test_time int(11) unsigned NOT NULL DEFAULT '0',
+ response_time int(11) unsigned NOT NULL DEFAULT '0' COMMENT 'Mili giây',
+ base_url varchar(255) NOT NULL DEFAULT '',
+ models mediumtext NOT NULL COMMENT 'Cách nhau bằng dấu phẩy, * ở cuối là mọi tên bắt đầu như vậy',
+ grp varchar(255) NOT NULL DEFAULT 'default' COMMENT 'Các nhóm được dùng kênh, cách nhau bằng dấu phẩy',
+ used_quota bigint(20) NOT NULL DEFAULT '0',
+ model_mapping text NULL COMMENT 'JSON, tên khách gọi sang tên gửi nhà cung cấp',
+ priority bigint(20) NOT NULL DEFAULT '0' COMMENT 'Lớn hơn được ưu tiên',
+ auto_ban tinyint(1) unsigned NOT NULL DEFAULT '1',
+ tag varchar(190) NULL,
+ remark varchar(255) NULL,
+ test_model varchar(190) NULL,
+ openai_organization varchar(190) NULL,
+ balance decimal(24,6) NOT NULL DEFAULT '0.000000' COMMENT 'USD còn lại ở nhà cung cấp',
+ balance_updated_time int(11) unsigned NOT NULL DEFAULT '0',
+ balance_error varchar(500) NOT NULL DEFAULT '',
+ plugin varchar(100) NOT NULL DEFAULT '',
+ settings mediumtext NOT NULL COMMENT 'JSON, theo dõi danh sách model của nhà cung cấp',
+ setting mediumtext NOT NULL COMMENT 'JSON, luật riêng của kênh',
+ legacy text NULL COMMENT 'JSON, phần khai báo của bản trước 5.0.09 mà New API không có',
  access_token text NULL COMMENT 'Token Google Cloud còn hạn, mã hóa bằng sitekey',
- aws_region varchar(30) NOT NULL DEFAULT '',
- aws_access_key varchar(190) NOT NULL DEFAULT '',
- aws_secret_key text NOT NULL COMMENT 'Mã hóa bằng sitekey',
- extra_headers text NOT NULL COMMENT 'JSON',
- models text NOT NULL COMMENT 'Mỗi dòng: model hoặc model=model_upstream, * là tất cả',
- priority smallint(5) NOT NULL DEFAULT '10' COMMENT 'Nhỏ hơn được ưu tiên',
- weight smallint(5) unsigned NOT NULL DEFAULT '1' COMMENT 'Trọng số chia tải cùng mức ưu tiên',
- max_concurrency smallint(5) unsigned NOT NULL DEFAULT '0',
- timeout smallint(5) unsigned NOT NULL DEFAULT '600',
- status tinyint(1) unsigned NOT NULL DEFAULT '1',
- fail_count int(11) unsigned NOT NULL DEFAULT '0',
  cooldown_until int(11) unsigned NOT NULL DEFAULT '0',
  backoff_level tinyint(3) unsigned NOT NULL DEFAULT '0' COMMENT 'Mức nghỉ tăng dần khi bị giới hạn tốc độ',
- last_error varchar(255) NOT NULL DEFAULT '',
- last_error_time int(11) unsigned NOT NULL DEFAULT '0',
- last_used int(11) unsigned NOT NULL DEFAULT '0',
- total_requests bigint(20) unsigned NOT NULL DEFAULT '0',
- total_errors bigint(20) unsigned NOT NULL DEFAULT '0',
- add_time int(11) unsigned NOT NULL DEFAULT '0',
- edit_time int(11) unsigned NOT NULL DEFAULT '0',
  PRIMARY KEY (id),
- KEY status (status, priority)
+ KEY status (status, priority),
+ KEY tag (tag)
 ) ENGINE=InnoDB";
 
-// Bảng giá model, giá tính bằng USD cho 1 triệu token
-$sql_create_module[] = 'CREATE TABLE ' . $_t . "_models (
- id smallint(5) unsigned NOT NULL AUTO_INCREMENT,
- model varchar(150) NOT NULL DEFAULT '' COMMENT 'Tên model, khớp theo tiền tố dài nhất',
- title varchar(190) NOT NULL DEFAULT '',
- kind varchar(10) NOT NULL DEFAULT '' COMMENT 'Trống là chat và embeddings, còn lại: image, tts, stt, video, web',
- vendor varchar(30) NOT NULL DEFAULT '',
- price_input decimal(12,6) NOT NULL DEFAULT '0.000000',
- price_output decimal(12,6) NOT NULL DEFAULT '0.000000',
- price_cache_write decimal(12,6) NOT NULL DEFAULT '0.000000',
- price_cache_read decimal(12,6) NOT NULL DEFAULT '0.000000',
- price_unit decimal(12,6) NOT NULL DEFAULT '0.000000' COMMENT 'Giá mỗi ảnh, mỗi phút âm thanh, mỗi giây video hoặc mỗi lượt gọi',
- context_window int(11) unsigned NOT NULL DEFAULT '0',
- is_public tinyint(1) unsigned NOT NULL DEFAULT '1' COMMENT 'Hiện trong /v1/models',
- status tinyint(1) unsigned NOT NULL DEFAULT '1',
- weight smallint(5) unsigned NOT NULL DEFAULT '0',
- add_time int(11) unsigned NOT NULL DEFAULT '0',
+// Khóa API của thành viên. Hạn mức tính bằng quota, 500000 là 1 USD
+$sql_create_module[] = 'CREATE TABLE ' . $_t . "_tokens (
+ id int(11) unsigned NOT NULL AUTO_INCREMENT,
+ userid mediumint(8) unsigned NOT NULL DEFAULT '0',
+ key_hash char(64) NOT NULL COMMENT 'SHA-256 để tra cứu',
+ key_enc varchar(500) NOT NULL DEFAULT '' COMMENT 'Khóa mã hóa bằng sitekey để chủ khóa xem lại, trống với khóa tạo trước 5.0.09',
+ key_hint varchar(40) NOT NULL DEFAULT '',
+ status tinyint(1) unsigned NOT NULL DEFAULT '1' COMMENT '1 bật, 2 tắt, 3 hết hạn, 4 hết hạn mức',
+ name varchar(190) NOT NULL DEFAULT '',
+ created_time int(11) unsigned NOT NULL DEFAULT '0',
+ accessed_time int(11) unsigned NOT NULL DEFAULT '0',
+ expired_time bigint(20) NOT NULL DEFAULT '-1',
+ remain_quota bigint(20) NOT NULL DEFAULT '0',
+ unlimited_quota tinyint(1) unsigned NOT NULL DEFAULT '0',
+ model_limits_enabled tinyint(1) unsigned NOT NULL DEFAULT '0',
+ model_limits text NOT NULL,
+ allow_ips text NOT NULL,
+ used_quota bigint(20) NOT NULL DEFAULT '0',
+ grp varchar(64) NOT NULL DEFAULT '',
+ auto_groups text NOT NULL,
+ cross_group_retry tinyint(1) unsigned NOT NULL DEFAULT '0',
+ rpm_limit int(11) unsigned NOT NULL DEFAULT '0' COMMENT 'Quản trị đặt thêm, 0 là không giới hạn',
+ concurrency_limit smallint(5) unsigned NOT NULL DEFAULT '0',
+ day_limit bigint(20) NOT NULL DEFAULT '0',
+ month_limit bigint(20) NOT NULL DEFAULT '0',
+ day_key int(8) unsigned NOT NULL DEFAULT '0',
+ day_quota bigint(20) NOT NULL DEFAULT '0',
+ month_key int(6) unsigned NOT NULL DEFAULT '0',
+ month_quota bigint(20) NOT NULL DEFAULT '0',
  PRIMARY KEY (id),
- UNIQUE KEY model (model)
+ UNIQUE KEY key_hash (key_hash),
+ KEY userid (userid)
+) ENGINE=InnoDB";
+
+// Nhật ký gọi API
+$sql_create_module[] = 'CREATE TABLE ' . $_t . "_usage_logs (
+ id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+ userid mediumint(8) unsigned NOT NULL DEFAULT '0',
+ created_at int(11) unsigned NOT NULL DEFAULT '0',
+ type tinyint(1) unsigned NOT NULL DEFAULT '2' COMMENT '1 nạp tiền, 2 dùng, 3 quản lý, 4 hệ thống, 5 lỗi, 6 hoàn tiền',
+ content text NOT NULL,
+ username varchar(100) NOT NULL DEFAULT '',
+ token_name varchar(190) NOT NULL DEFAULT '',
+ model_name varchar(190) NOT NULL DEFAULT '',
+ quota bigint(20) NOT NULL DEFAULT '0',
+ prompt_tokens int(11) unsigned NOT NULL DEFAULT '0',
+ completion_tokens int(11) unsigned NOT NULL DEFAULT '0',
+ use_time int(11) unsigned NOT NULL DEFAULT '0' COMMENT 'Giây',
+ is_stream tinyint(1) unsigned NOT NULL DEFAULT '0',
+ channel_id int(11) unsigned NOT NULL DEFAULT '0',
+ token_id int(11) unsigned NOT NULL DEFAULT '0',
+ grp varchar(64) NOT NULL DEFAULT '',
+ ip varchar(64) NOT NULL DEFAULT '',
+ request_id varchar(64) NOT NULL DEFAULT '',
+ other mediumtext NOT NULL COMMENT 'JSON',
+ PRIMARY KEY (id),
+ KEY userid (userid, created_at),
+ KEY created_at (created_at, type),
+ KEY token_id (token_id, created_at),
+ KEY model_name (model_name),
+ KEY request_id (request_id)
+) ENGINE=InnoDB";
+
+// Thông tin giới thiệu của model và nhà cung cấp, hiện ở bảng giá
+$sql_create_module[] = 'CREATE TABLE ' . $_t . "_catalogue (
+ id int(11) unsigned NOT NULL AUTO_INCREMENT,
+ model_name varchar(190) COLLATE utf8mb4_bin NOT NULL,
+ description text NOT NULL,
+ icon varchar(190) NOT NULL DEFAULT '',
+ tags varchar(255) NOT NULL DEFAULT '',
+ vendor_id int(11) unsigned NOT NULL DEFAULT '0',
+ endpoints text NOT NULL,
+ status tinyint(1) unsigned NOT NULL DEFAULT '1',
+ sync_official tinyint(1) unsigned NOT NULL DEFAULT '1',
+ created_time int(11) unsigned NOT NULL DEFAULT '0',
+ updated_time int(11) unsigned NOT NULL DEFAULT '0',
+ name_rule tinyint(1) unsigned NOT NULL DEFAULT '0' COMMENT '0 đúng tên, 1 bắt đầu, 2 chứa, 3 kết thúc',
+ PRIMARY KEY (id),
+ UNIQUE KEY model_name (model_name)
+) ENGINE=InnoDB";
+
+$sql_create_module[] = 'CREATE TABLE ' . $_t . "_vendors (
+ id int(11) unsigned NOT NULL AUTO_INCREMENT,
+ name varchar(190) NOT NULL,
+ description text NOT NULL,
+ icon varchar(190) NOT NULL DEFAULT '',
+ status tinyint(1) unsigned NOT NULL DEFAULT '1',
+ created_time int(11) unsigned NOT NULL DEFAULT '0',
+ updated_time int(11) unsigned NOT NULL DEFAULT '0',
+ PRIMARY KEY (id),
+ UNIQUE KEY name (name)
+) ENGINE=InnoDB";
+
+// Giá do quản trị đặt, model không có ở đây dùng bảng giá đi kèm của New API. Tỷ lệ 1 là 2 USD cho 1 triệu token
+$sql_create_module[] = 'CREATE TABLE ' . $_t . "_model_prices (
+ model_name varchar(190) COLLATE utf8mb4_bin NOT NULL,
+ per_call decimal(20,8) NOT NULL DEFAULT '-1.00000000' COMMENT 'USD mỗi lượt gọi, -1 là tính theo token',
+ input decimal(20,8) NOT NULL DEFAULT '-1.00000000',
+ completion decimal(20,8) NOT NULL DEFAULT '-1.00000000' COMMENT 'So với đầu vào, -1 là theo quy tắc',
+ cache decimal(20,8) NOT NULL DEFAULT '-1.00000000',
+ cache_write decimal(20,8) NOT NULL DEFAULT '-1.00000000',
+ kind varchar(10) NOT NULL DEFAULT '' COMMENT 'Trống là chat và embeddings, còn lại: image, tts, stt, video, web',
+ unit_price decimal(20,8) NOT NULL DEFAULT '0.00000000' COMMENT 'USD mỗi ảnh, phút âm thanh, giây video',
+ by_prefix tinyint(1) unsigned NOT NULL DEFAULT '0' COMMENT '1 là dùng cho cả các tên bắt đầu như vậy',
+ PRIMARY KEY (model_name)
+) ENGINE=InnoDB";
+
+// Tiền đang giữ cho các lượt gọi chưa xong
+$sql_create_module[] = 'CREATE TABLE ' . $_t . "_holds (
+ request_id varchar(64) NOT NULL,
+ userid mediumint(8) unsigned NOT NULL,
+ token_id int(11) unsigned NOT NULL DEFAULT '0',
+ sub_id int(11) unsigned NOT NULL DEFAULT '0',
+ amount bigint(20) NOT NULL,
+ created_at int(11) unsigned NOT NULL,
+ PRIMARY KEY (request_id),
+ KEY created_at (created_at)
+) ENGINE=InnoDB";
+
+// Lượt gọi trong khoảng thời gian giới hạn tần suất
+$sql_create_module[] = 'CREATE TABLE ' . $_t . "_relay_hits (
+ id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+ userid mediumint(8) unsigned NOT NULL,
+ at int(11) unsigned NOT NULL,
+ ok tinyint(1) unsigned NOT NULL DEFAULT '0',
+ PRIMARY KEY (id),
+ KEY userid (userid, at),
+ KEY at (at)
+) ENGINE=InnoDB";
+
+// Kênh đã trả lời các lượt trước của một cuộc trò chuyện
+$sql_create_module[] = 'CREATE TABLE ' . $_t . "_affinity (
+ hash char(64) NOT NULL,
+ channel_id int(11) unsigned NOT NULL,
+ expires_at int(11) unsigned NOT NULL,
+ PRIMARY KEY (hash),
+ KEY expires_at (expires_at)
+) ENGINE=InnoDB";
+
+// Việc chạy nền: thử kênh, cập nhật số dư, dọn nhật ký
+$sql_create_module[] = 'CREATE TABLE ' . $_t . "_system_tasks (
+ id int(11) unsigned NOT NULL AUTO_INCREMENT,
+ task_id varchar(50) NOT NULL,
+ type varchar(50) NOT NULL,
+ status varchar(20) NOT NULL DEFAULT 'pending',
+ payload mediumtext NOT NULL,
+ state mediumtext NOT NULL,
+ result mediumtext NOT NULL,
+ error text NOT NULL,
+ locked_by varchar(100) NOT NULL DEFAULT '',
+ created_at int(11) unsigned NOT NULL DEFAULT '0',
+ updated_at int(11) unsigned NOT NULL DEFAULT '0',
+ PRIMARY KEY (id),
+ UNIQUE KEY task_id (task_id),
+ KEY status (status, type)
+) ENGINE=InnoDB";
+
+// Tỷ lệ thành công, độ trễ và tốc độ của từng model theo từng khoảng thời gian
+$sql_create_module[] = 'CREATE TABLE ' . $_t . "_perf_metrics (
+ model_name varchar(190) COLLATE utf8mb4_bin NOT NULL,
+ grp varchar(64) NOT NULL,
+ bucket_ts int(11) unsigned NOT NULL,
+ request_count bigint(20) unsigned NOT NULL DEFAULT '0',
+ success_count bigint(20) unsigned NOT NULL DEFAULT '0',
+ total_latency_ms bigint(20) unsigned NOT NULL DEFAULT '0',
+ ttft_sum_ms bigint(20) unsigned NOT NULL DEFAULT '0',
+ ttft_count bigint(20) unsigned NOT NULL DEFAULT '0',
+ output_tokens bigint(20) unsigned NOT NULL DEFAULT '0',
+ generation_ms bigint(20) unsigned NOT NULL DEFAULT '0',
+ PRIMARY KEY (model_name, grp, bucket_ts),
+ KEY bucket_ts (bucket_ts)
 ) ENGINE=InnoDB";
 
 // Combo: một tên model đại diện cho nhiều model
@@ -104,75 +260,13 @@ $sql_create_module[] = 'CREATE TABLE ' . $_t . "_combo_sessions (
  KEY last_used (last_used)
 ) ENGINE=InnoDB";
 
-// Key của người dùng
-$sql_create_module[] = 'CREATE TABLE ' . $_t . "_keys (
- id int(11) unsigned NOT NULL AUTO_INCREMENT,
- userid int(11) unsigned NOT NULL DEFAULT '0',
- title varchar(190) NOT NULL DEFAULT '',
- key_hash char(64) NOT NULL DEFAULT '',
- key_hint varchar(40) NOT NULL DEFAULT '',
- status tinyint(1) unsigned NOT NULL DEFAULT '1',
- allowed_models text NOT NULL,
- rpm_limit int(11) unsigned NOT NULL DEFAULT '0',
- concurrency_limit smallint(5) unsigned NOT NULL DEFAULT '0',
- daily_limit decimal(20,4) NOT NULL DEFAULT '0.0000' COMMENT 'Hạn mức chi tiêu theo ngày, 0 là không giới hạn',
- monthly_limit decimal(20,4) NOT NULL DEFAULT '0.0000',
- total_limit decimal(20,4) NOT NULL DEFAULT '0.0000',
- expire_time int(11) unsigned NOT NULL DEFAULT '0',
- day_key int(8) unsigned NOT NULL DEFAULT '0',
- day_cost decimal(20,4) NOT NULL DEFAULT '0.0000',
- month_key int(6) unsigned NOT NULL DEFAULT '0',
- month_cost decimal(20,4) NOT NULL DEFAULT '0.0000',
- total_requests bigint(20) unsigned NOT NULL DEFAULT '0',
- total_input bigint(20) unsigned NOT NULL DEFAULT '0',
- total_output bigint(20) unsigned NOT NULL DEFAULT '0',
- total_cost decimal(20,4) NOT NULL DEFAULT '0.0000',
- last_used int(11) unsigned NOT NULL DEFAULT '0',
- last_ip varchar(64) NOT NULL DEFAULT '',
- add_time int(11) unsigned NOT NULL DEFAULT '0',
- PRIMARY KEY (id),
- UNIQUE KEY key_hash (key_hash),
- KEY userid (userid)
-) ENGINE=InnoDB";
-
-// Nhật ký request
-$sql_create_module[] = 'CREATE TABLE ' . $_t . "_logs (
- id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
- key_id int(11) unsigned NOT NULL DEFAULT '0',
- userid int(11) unsigned NOT NULL DEFAULT '0',
- upstream_id smallint(5) unsigned NOT NULL DEFAULT '0',
- endpoint varchar(30) NOT NULL DEFAULT '',
- model varchar(150) NOT NULL DEFAULT '',
- combo varchar(150) NOT NULL DEFAULT '' COMMENT 'Tên combo khách đã gọi',
- upstream_model varchar(190) NOT NULL DEFAULT '',
- is_stream tinyint(1) unsigned NOT NULL DEFAULT '0',
- status_code smallint(5) unsigned NOT NULL DEFAULT '0',
- attempts tinyint(3) unsigned NOT NULL DEFAULT '1',
- input_tokens int(11) unsigned NOT NULL DEFAULT '0',
- output_tokens int(11) unsigned NOT NULL DEFAULT '0',
- cache_write_tokens int(11) unsigned NOT NULL DEFAULT '0',
- cache_read_tokens int(11) unsigned NOT NULL DEFAULT '0',
- units decimal(12,3) NOT NULL DEFAULT '0.000' COMMENT 'Số ảnh, phút, giây hoặc lượt gọi',
- cost_usd decimal(16,8) NOT NULL DEFAULT '0.00000000',
- charged decimal(20,4) NOT NULL DEFAULT '0.0000',
- duration_ms int(11) unsigned NOT NULL DEFAULT '0',
- ttft_ms int(11) unsigned NOT NULL DEFAULT '0',
- client_ip varchar(64) NOT NULL DEFAULT '',
- user_agent varchar(190) NOT NULL DEFAULT '',
- error varchar(255) NOT NULL DEFAULT '',
- add_time int(11) unsigned NOT NULL DEFAULT '0',
- PRIMARY KEY (id),
- KEY user_time (userid, add_time),
- KEY key_time (key_id, add_time),
- KEY add_time (add_time),
- KEY model (model)
-) ENGINE=InnoDB";
-
-// Số dư (chế độ ví nội bộ) và số tiền chờ quyết toán sang module wallet
+// Phần quota đã dùng mà chưa trừ vào ví, và phần đang giữ cho các lượt gọi chưa xong. 500000 quota là 1 USD
 $sql_create_module[] = 'CREATE TABLE ' . $_t . "_balance (
  userid int(11) unsigned NOT NULL,
- total_spent decimal(20,4) NOT NULL DEFAULT '0.0000',
- wallet_pending decimal(20,4) NOT NULL DEFAULT '0.0000' COMMENT 'VND chờ trừ vào ví',
+ owed decimal(24,6) NOT NULL DEFAULT '0.000000' COMMENT 'Chờ trừ vào ví',
+ held bigint(20) NOT NULL DEFAULT '0' COMMENT 'Đang giữ',
+ used_quota bigint(20) NOT NULL DEFAULT '0',
+ request_count bigint(20) unsigned NOT NULL DEFAULT '0',
  updated_time int(11) unsigned NOT NULL DEFAULT '0',
  PRIMARY KEY (userid)
 ) ENGINE=InnoDB";
@@ -212,7 +306,7 @@ $sql_create_module[] = 'CREATE TABLE ' . $_t . "_topups (
 // Phiên dính upstream (sticky session)
 $sql_create_module[] = 'CREATE TABLE ' . $_t . "_sticky (
  session_hash char(40) NOT NULL,
- upstream_id smallint(5) unsigned NOT NULL DEFAULT '0',
+ upstream_id int(11) unsigned NOT NULL DEFAULT '0',
  expire_time int(11) unsigned NOT NULL DEFAULT '0',
  PRIMARY KEY (session_hash),
  KEY expire_time (expire_time)
@@ -223,7 +317,7 @@ $sql_create_module[] = 'CREATE TABLE ' . $_t . "_inflight (
  id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
  key_id int(11) unsigned NOT NULL DEFAULT '0',
  userid int(11) unsigned NOT NULL DEFAULT '0',
- upstream_id smallint(5) unsigned NOT NULL DEFAULT '0',
+ upstream_id int(11) unsigned NOT NULL DEFAULT '0',
  start_time int(11) unsigned NOT NULL DEFAULT '0',
  PRIMARY KEY (id),
  KEY key_id (key_id, start_time),
@@ -250,16 +344,9 @@ $sql_create_module[] = 'INSERT INTO ' . $_t . "_config (config_name, config_valu
 ('billing_mode', 'wallet'),
 ('currency', 'VND'),
 ('usd_rate', '26000'),
-('price_markup', '1.2'),
 ('min_balance', '0'),
 ('free_credit', '0'),
-('allow_unknown_models', '0'),
 ('allowed_groups', ''),
-('max_keys_per_user', '10'),
-('default_rpm', '60'),
-('default_concurrency', '5'),
-('default_daily_limit', '0'),
-('default_monthly_limit', '0'),
 ('default_max_tokens', '8192'),
 ('max_attempts', '3'),
 ('cooldown_seconds', '60'),
@@ -285,16 +372,6 @@ $sql_create_module[] = 'INSERT INTO ' . $_t . "_config (config_name, config_valu
 ('sepay_api_key', ''),
 ('wallet_module', 'wallet'),
 ('wallet_settle_amount', '10000')";
-
-// Bảng giá mẫu, admin chỉnh lại theo giá thực tế của nhà cung cấp
-$sql_create_module[] = 'INSERT INTO ' . $_t . "_models (model, title, vendor, price_input, price_output, price_cache_write, price_cache_read, context_window, is_public, status, weight, add_time) VALUES
-('claude-opus-4-5', 'Claude Opus 4.5', 'anthropic', 5, 25, 6.25, 0.5, 200000, 1, 1, 1, " . NV_CURRENTTIME . "),
-('claude-sonnet-4-5', 'Claude Sonnet 4.5', 'anthropic', 3, 15, 3.75, 0.3, 200000, 1, 1, 2, " . NV_CURRENTTIME . "),
-('claude-haiku-4-5', 'Claude Haiku 4.5', 'anthropic', 1, 5, 1.25, 0.1, 200000, 1, 1, 3, " . NV_CURRENTTIME . "),
-('gpt-5', 'GPT-5', 'openai', 1.25, 10, 0, 0.125, 400000, 1, 1, 4, " . NV_CURRENTTIME . "),
-('gpt-5-mini', 'GPT-5 mini', 'openai', 0.25, 2, 0, 0.025, 400000, 1, 1, 5, " . NV_CURRENTTIME . "),
-('gemini-2.5-pro', 'Gemini 2.5 Pro', 'google', 1.25, 10, 0, 0.31, 1000000, 1, 1, 6, " . NV_CURRENTTIME . "),
-('gemini-2.5-flash', 'Gemini 2.5 Flash', 'google', 0.3, 2.5, 0, 0.075, 1000000, 1, 1, 7, " . NV_CURRENTTIME . ")";
 
 // Cài đặt của console, mỗi tên một dòng
 $sql_create_module[] = 'CREATE TABLE ' . $_t . "_options (
