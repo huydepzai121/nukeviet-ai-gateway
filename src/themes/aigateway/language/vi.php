@@ -138,9 +138,6 @@ $lang_module['ag_footer_endpoints'] = 'Danh sách endpoint';
 $lang_module['ag_footer_errors'] = 'Mã lỗi';
 $lang_module['ag_footer_terms'] = 'Điều khoản sử dụng';
 $lang_module['ag_rights'] = 'Bảo lưu mọi quyền.';
-$lang_module['ag_nav_features'] = 'Tính năng';
-$lang_module['ag_nav_integrations'] = 'Tích hợp';
-$lang_module['ag_nav_faq'] = 'Câu hỏi';
 
 // Trang đăng nhập, đăng ký, quên mật khẩu
 $lang_module['ag_auth_kicker_login'] = 'Xác thực thành viên';

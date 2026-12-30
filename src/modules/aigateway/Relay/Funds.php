@@ -112,9 +112,10 @@ final class Funds
     {
         $sql = $this->core->sql;
         $billing = $this->core->billing;
-        $billing->ensureRow($userid);
         // Khóa dòng số dư trước, cùng thứ tự với lúc giữ tiền, để hai việc không chờ nhau
-        $sql->val('SELECT userid FROM ' . $this->core->table . '_balance WHERE userid=? FOR UPDATE', [$userid]);
+        if (!$sql->val('SELECT userid FROM ' . $this->core->table . '_balance WHERE userid=? FOR UPDATE', [$userid])) {
+            $billing->ensureRow($userid);
+        }
         // Phần giữ quá lâu có thể đã được trả lại
         $taken = $hold->taken > 0 && $sql->exec('DELETE FROM ' . $this->core->table . '_holds WHERE request_id=?', [$rid]) ? $hold->taken : 0;
         $taken && $billing->hold($userid, -$taken);

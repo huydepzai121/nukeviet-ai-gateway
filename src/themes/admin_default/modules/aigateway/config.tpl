@@ -62,24 +62,6 @@
                             </div>
                             <div class="form-text">{$LANG->getModule('cfg_allowed_groups_help')}</div>
                         </div>
-                        <div class="form-check form-switch">
-                            <input class="form-check-input" type="checkbox" role="switch" id="cfg-unknown" name="allow_unknown_models" value="1"{if $CONFIG.allow_unknown_models} checked{/if}>
-                            <label class="form-check-label" for="cfg-unknown">{$LANG->getModule('cfg_allow_unknown')}</label>
-                        </div>
-                    </div>
-                </div>
-                <div class="card mb-3">
-                    <div class="card-header fw-medium"><i class="fa-solid fa-gauge-high me-1"></i> {$LANG->getModule('cfg_limits')}</div>
-                    <div class="card-body">
-                        <div class="row g-3">
-                            <div class="col-6 col-md-4"><label class="form-label">{$LANG->getModule('cfg_max_keys')}</label><input type="number" min="0" class="form-control" name="max_keys_per_user" value="{$CONFIG.max_keys_per_user}"></div>
-                            <div class="col-6 col-md-4"><label class="form-label">{$LANG->getModule('rpm_limit')}</label><input type="number" min="0" class="form-control" name="default_rpm" value="{$CONFIG.default_rpm}"></div>
-                            <div class="col-6 col-md-4"><label class="form-label">{$LANG->getModule('concurrency_limit')}</label><input type="number" min="0" class="form-control" name="default_concurrency" value="{$CONFIG.default_concurrency}"></div>
-                            <div class="col-6 col-md-4"><label class="form-label">{$LANG->getModule('daily_limit')}</label><input type="number" min="0" step="any" class="form-control" name="default_daily_limit" value="{$CONFIG.default_daily_limit}"></div>
-                            <div class="col-6 col-md-4"><label class="form-label">{$LANG->getModule('monthly_limit')}</label><input type="number" min="0" step="any" class="form-control" name="default_monthly_limit" value="{$CONFIG.default_monthly_limit}"></div>
-                            <div class="col-6 col-md-4"><label class="form-label">{$LANG->getModule('cfg_max_tokens')}</label><input type="number" min="1" class="form-control" name="default_max_tokens" value="{$CONFIG.default_max_tokens}"></div>
-                        </div>
-                        <div class="form-text">{$LANG->getModule('cfg_limits_help')}</div>
                     </div>
                 </div>
                 <div class="card mb-3">
@@ -90,6 +72,7 @@
                             <div class="col-6 col-md-3"><label class="form-label">{$LANG->getModule('cfg_cooldown')}</label><input type="number" min="5" class="form-control" name="cooldown_seconds" value="{$CONFIG.cooldown_seconds}"></div>
                             <div class="col-6 col-md-3"><label class="form-label">{$LANG->getModule('cfg_sticky_ttl')}</label><input type="number" min="0" class="form-control" name="sticky_ttl" value="{$CONFIG.sticky_ttl}"></div>
                             <div class="col-6 col-md-3"><label class="form-label">{$LANG->getModule('cfg_log_days')}</label><input type="number" min="1" class="form-control" name="log_retention_days" value="{$CONFIG.log_retention_days}"></div>
+                            <div class="col-6 col-md-3"><label class="form-label">{$LANG->getModule('cfg_max_tokens')}</label><input type="number" min="1" class="form-control" name="default_max_tokens" value="{$CONFIG.default_max_tokens}"></div>
                             <div class="col-6 col-md-3"><label class="form-label">{$LANG->getModule('cfg_combo_sticky')}</label><input type="number" min="1" max="1000" class="form-control" name="combo_sticky_limit" value="{$CONFIG.combo_sticky_limit}"></div>
                         </div>
                         <div class="form-text">{$LANG->getModule('cfg_routing_help')}</div>
@@ -123,7 +106,6 @@
                                 <select class="form-select" name="currency"><option value="VND"{if $CONFIG.currency eq 'VND'} selected{/if}>VND</option><option value="USD"{if $CONFIG.currency eq 'USD'} selected{/if}>USD</option></select>
                             </div>
                             <div class="col-6 col-md-3"><label class="form-label">{$LANG->getModule('cfg_usd_rate')}</label><input type="number" step="any" min="0" class="form-control" name="usd_rate" value="{$CONFIG.usd_rate}"></div>
-                            <div class="col-6 col-md-3"><label class="form-label">{$LANG->getModule('cfg_markup')}</label><div class="input-group"><span class="input-group-text">×</span><input type="number" step="0.01" min="0" class="form-control" name="price_markup" value="{$CONFIG.price_markup}"></div></div>
                             <div class="col-6 col-md-3"><label class="form-label">{$LANG->getModule('cfg_min_balance')}</label><input type="number" step="any" class="form-control" name="min_balance" value="{$CONFIG.min_balance}"></div>
                             <div class="col-md-6"><label class="form-label">{$LANG->getModule('cfg_free_credit')}</label><input type="number" step="any" min="0" class="form-control" name="free_credit" value="{$CONFIG.free_credit}"><div class="form-text">{$LANG->getModule('cfg_free_credit_help')}</div></div>
                         </div>

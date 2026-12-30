@@ -90,24 +90,30 @@ final class Sql
     }
 
     /**
-     * Chạy trong một giao dịch, lỗi thì hoàn lại hết
+     * Chạy trong một giao dịch, lỗi thì hoàn lại hết. $work có thể được chạy lại từ đầu
      */
     public function atomic(callable $work)
     {
         if ($this->db->inTransaction()) {
             return $work();
         }
-        $this->db->beginTransaction();
-        try {
-            $result = $work();
-            $this->db->commit();
+        for ($left = 4; ; --$left) {
+            $this->db->beginTransaction();
+            try {
+                $result = $work();
+                $this->db->commit();
 
-            return $result;
-        } catch (\Throwable $e) {
-            if ($this->db->inTransaction()) {
-                $this->db->rollBack();
+                return $result;
+            } catch (\Throwable $e) {
+                if ($this->db->inTransaction()) {
+                    $this->db->rollBack();
+                }
+                // Hai giao dịch chờ nhau thì cơ sở dữ liệu hủy một bên, làm lại là được
+                if ($left <= 0 or !($e instanceof \PDOException) or (int) ($e->errorInfo[1] ?? 0) !== 1213) {
+                    throw $e;
+                }
+                usleep(random_int(2000, 20000));
             }
-            throw $e;
         }
     }
 

@@ -49,17 +49,13 @@ def call(model, messages=MSG, stream=False, **more):
     return r, [e['body'].get('model') for e in t.mock_entries(since)]
 
 
-def log_rows():
-    return re.sub(r'<[^>]+>', ' ', t.web.get(ADMIN + 'logs').text)
-
-
 def price(model, inp=100, out=30, cached=20):
     """Tiền của một câu trả lời giả: 100 token vào, 20 cache, 30 token ra. Giá ra gấp 5 giá vào"""
     p = MODELS[model][1]
-    return (inp * p + out * p * 5 + cached * p * 0.1) / 1e6 * 1.2 * 26000
+    return (inp * p + out * p * 5 + cached * p * 0.1) / 1e6 * 26000
 
 
-NEW = {'upstreams': [], 'models': [], 'combos': []}
+NEW = {'upstreams': [], 'combos': []}
 KEY = None
 
 
@@ -74,21 +70,18 @@ def main():
             cs = re.search(r'name="checkss" value="([^"]+)"', page).group(1)
             t.web.post(ADMIN + 'upstreams&add=1', headers=t.H, data={
                 'save': 1, 'title': m, 'provider': 'openai_compat', 'base_url': MOCK + mode + '/v1', 'api_key': 'sk-test', 'models': m,
-                'priority': 1, 'weight': 1, 'timeout': 60, 'status': 1, 'checkss': cs})
-            t.admin_post('models', {'action': 'save', 'model': m, 'price_input': p, 'price_output': p * 5, 'price_cache_write': 0, 'price_cache_read': p * 0.1, 'is_public': 1, 'status': 1})
+                'priority': 1000, 'weight': 0, 'timeout': 60, 'status': 1, 'checkss': cs})
+            t.set_price(m, p, p * 5, read=p * 0.1)
         NEW['upstreams'] = list(set(ids('upstreams')) - before['upstreams'])
         t.check('tạo %d nhà cung cấp thử' % len(MODELS), len(NEW['upstreams']) == len(MODELS), NEW)
-        j = t.front_post('keys', {'action': 'create', 'title': 'Test combo'})
-        KEY = j.get('key')
-        t.check('tạo khóa', bool(KEY), j)
+        KEY = t.new_key('Test combo')
         run()
     finally:
         for op in NEW:
             for i in set(ids(op)) - before[op]:
                 t.admin_post(op, {'action': 'delete', 'id': i})
-        m = re.search(r'Test combo.*?data-id="(\d+)"', t.web.get(ADMIN + 'keys').text, re.S)
-        if m:
-            t.admin_post('keys', {'action': 'delete', 'id': m.group(1)})
+        t.drop_price(*MODELS)
+        t.drop_keys()
     passed = sum(1 for _, ok in t.RESULTS if ok)
     print('\nKết quả: %d/%d đạt' % (passed, len(t.RESULTS)))
     sys.exit(0 if passed == len(t.RESULTS) else 1)
@@ -145,12 +138,16 @@ def run():
 
     print('== Nghỉ tăng dần khi bị 429')
     reset()
-    for _ in range(3):
-        r, got = call('tcombo-429')
+    r, got = call('tcombo-429')
     t.check('gọi thẳng model bị 429 trả 429', r.status_code == 429, (r.status_code, r.txt))
-    r, got = call('tcombo-only429')
-    wait = int(r.headers.get('Retry-After') or 0)
-    t.check('429 lần thứ 3 nghỉ khoảng 8 giây, combo báo Retry-After', got == [] and 5 <= wait <= 8, (r.status_code, wait, got))
+    waits = []
+    for _ in range(3):
+        call('tcombo-only429')
+        r, got = call('tcombo-only429')
+        waits.append(int(r.headers.get('Retry-After') or 0))
+        if _ < 2:
+            time.sleep(waits[-1] + 0.5)
+    t.check('nghỉ dài dần, combo báo Retry-After và không gọi lại', got == [] and 0 < waits[0] < waits[1] < waits[2] <= 8, (r.status_code, waits, got))
     reset()
 
     print('== Xoay vòng')
@@ -191,7 +188,7 @@ def run():
     time.sleep(0.3)
     cost = b0 - t.admin_balance()
     t.check('dự phòng tính theo model trả lời (%.2f)' % price('tcombo-b'), abs(cost - price('tcombo-b')) < 0.05, cost)
-    t.check('nhật ký ghi tên combo', 'combo: tcombo-fb503' in log_rows())
+    t.check('nhật ký ghi tên combo', t.last_log()['more'].get('combo') == 'tcombo-fb503', t.last_log())
     r = t.gw('/v1/messages', {'model': 'tcombo-fbempty', 'max_tokens': 50, 'messages': MSG, 'stream': True}, headers={'x-api-key': KEY, 'anthropic-version': '2023-06-01'}, stream=True)
     txt, info = t.anthropic_text(r, True)
     t.check('khách Anthropic: chuyển model, luồng chỉ có một message_start', t.TEXT in txt and info['events'].count('message_start') == 1, (txt, info))

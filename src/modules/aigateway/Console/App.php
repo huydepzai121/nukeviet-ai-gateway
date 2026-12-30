@@ -95,11 +95,16 @@ final class App
 
     public function run(): Reply
     {
+        $audit = new Audit($this);
+        $noted = $audit->look();
         try {
-            return $this->route();
+            $reply = $this->route();
         } catch (Stop $e) {
-            return $e->reply;
+            $reply = $e->reply;
         }
+        $noted && $audit->end($reply);
+
+        return $reply;
     }
 
     private function route(): Reply
@@ -182,6 +187,11 @@ final class App
             'GET /api/log/self/stat' => fn () => $mine->stat(),
             'GET /api/log/self/export' => fn () => $mine->export(),
             'GET /api/data/self' => fn () => $mine->hourly(),
+            'GET /api/audit/self' => fn () => (new Audit($this))->list($me, true),
+            'GET /api/audit' => fn () => $me->isAdmin() ? (new Audit($this))->list($me, false) : Reply::forbidden(),
+            'GET /api/option' => fn () => $me->isRoot() ? (new Desk($this))->list() : Reply::forbidden(),
+            'PUT /api/option' => fn () => $me->isRoot() ? (new Desk($this))->save(false) : Reply::forbidden(),
+            'PUT /api/option/batch' => fn () => $me->isRoot() ? (new Desk($this))->save(true) : Reply::forbidden(),
             default => null
         };
         if ($own !== null) {

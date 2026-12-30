@@ -49,24 +49,30 @@ final class Ledger
     }
 
     /**
-     * Chạy trong một giao dịch, lỗi thì hoàn lại hết
+     * Chạy trong một giao dịch, lỗi thì hoàn lại hết. $work có thể được chạy lại từ đầu
      */
     public function atomic(callable $work)
     {
         if ($this->db->inTransaction()) {
             return $work();
         }
-        $this->db->beginTransaction();
-        try {
-            $result = $work();
-            $this->db->commit();
+        for ($left = 4; ; --$left) {
+            $this->db->beginTransaction();
+            try {
+                $result = $work();
+                $this->db->commit();
 
-            return $result;
-        } catch (\Throwable $e) {
-            if ($this->db->inTransaction()) {
-                $this->db->rollBack();
+                return $result;
+            } catch (\Throwable $e) {
+                if ($this->db->inTransaction()) {
+                    $this->db->rollBack();
+                }
+                // Hai giao dịch chờ nhau thì cơ sở dữ liệu hủy một bên, làm lại là được
+                if ($left <= 0 or !($e instanceof \PDOException) or (int) ($e->errorInfo[1] ?? 0) !== 1213) {
+                    throw $e;
+                }
+                usleep(random_int(2000, 20000));
             }
-            throw $e;
         }
     }
 
@@ -93,8 +99,12 @@ final class Ledger
      */
     public function add(int $userid, string $unit, float $amount, int $by = 0): void
     {
-        $this->open($userid, $unit, $by);
-        $this->run('UPDATE ' . $this->table . '_money SET money_in=money_in+?, money_total=money_total+? WHERE userid=? AND money_unit=?', [$amount, $amount, $userid, $unit]);
+        $sql = 'UPDATE ' . $this->table . '_money SET money_in=money_in+?, money_total=money_total+? WHERE userid=? AND money_unit=?';
+        // Cập nhật trước rồi mới tạo ví khi thiếu: tạo trước sẽ khóa chung dòng có sẵn, hai lượt cùng lúc phải chờ nhau
+        if (!$this->run($sql, [$amount, $amount, $userid, $unit])->rowCount()) {
+            $this->open($userid, $unit, $by);
+            $this->run($sql, [$amount, $amount, $userid, $unit]);
+        }
     }
 
     /**
@@ -105,15 +115,20 @@ final class Ledger
      */
     public function take(int $userid, string $unit, float $amount, bool $overdraft = false): bool
     {
-        if ($overdraft) {
-            $this->open($userid, $unit);
-        }
         $args = [$amount, $amount, $userid, $unit];
         $sql = 'UPDATE ' . $this->table . '_money SET money_out=money_out+?, money_total=money_total-? WHERE userid=? AND money_unit=?';
         if (!$overdraft) {
             $sql .= ' AND money_total>=?';
             $args[] = $amount;
         }
+
+        if ($this->run($sql, $args)->rowCount() > 0) {
+            return true;
+        }
+        if (!$overdraft) {
+            return false;
+        }
+        $this->open($userid, $unit);
 
         return $this->run($sql, $args)->rowCount() > 0;
     }

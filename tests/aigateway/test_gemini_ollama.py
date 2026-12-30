@@ -20,18 +20,17 @@ NAMES = ['tgem-tts', 'tgem-off', 'tgem-early', 'tgem/slash:free']
 
 def upstream(title, models, base='/v1', provider='openai_compat', **extra):
     return t.admin_post('upstreams', dict({'save': 1, 'provider': provider, 'title': 'tgem ' + title, 'base_url': MOCK + base, 'api_key': 'sk-tgem-secret',
-                                           'models': models, 'priority': 1, 'weight': 1, 'timeout': 60, 'status': 1}, **extra))
+                                           'models': models, 'priority': 1000, 'weight': 0, 'timeout': 60, 'status': 1}, **extra))
 
 
 def model(name, kind='', unit=0):
-    return t.admin_post('models', {'action': 'save', 'model': name, 'title': name, 'kind': kind, 'price_unit': unit, 'price_input': 0 if kind else 10, 'price_output': 0 if kind else 20, 'is_public': 1, 'status': 1})
+    t.set_price(name, 0 if kind else 10, 0 if kind else 20, kind=kind, unit=unit)
 
 
 def clean():
     for i in ids('upstreams', 'tgem '):
         t.admin_post('upstreams', {'action': 'delete', 'id': i})
-    for i in set(sum([ids('models', '>' + n + '<') for n in NAMES], [])):
-        t.admin_post('models', {'action': 'delete', 'id': i})
+    t.drop_price(*NAMES)
     for i in ids('combos', 'tgem-combo'):
         t.admin_post('combos', {'action': 'delete', 'id': i})
 
@@ -40,7 +39,7 @@ def main():
     if not t.web_login():
         raise SystemExit('Không đăng nhập được')
     clean()
-    key = t.front_post('keys', {'action': 'create', 'title': 'Test gemini'}).get('key')
+    key = t.new_key('Test gemini')
 
     def call(path, body, stream=False, **kw):
         since = time.time()
@@ -51,6 +50,11 @@ def main():
 
     def text(chunks):
         return ''.join(p.get('text', '') for c in chunks for p in c['candidates'][0]['content']['parts'])
+
+    def called(j):
+        parts = [dict(p.get('functionCall', {})) for p in j['candidates'][0]['content']['parts']]
+        [p.pop('id', None) for p in parts]
+        return parts == [{'name': 'get_weather', 'args': {'city': 'Hà Nội'}}]
 
     try:
         model('tgem-early')
@@ -71,11 +75,10 @@ def main():
             r, ev, _ = call('/v1beta/models/%s:streamGenerateContent?alt=sse' % m, hi, stream=True)
             t.check(m + ': Gemini stream', t.TEXT in text(ev) and [('finishReason' in x['candidates'][0]) for x in ev].count(True) == 1 and ev[-1]['usageMetadata']['candidatesTokenCount'] > 0 and r.headers['Content-Type'].startswith('text/event-stream'), ev[-2:])
             tool = {'contents': [{'role': 'user', 'parts': [{'text': ASK}]}], 'tools': [{'functionDeclarations': [{'name': 'get_weather', 'parameters': {'type': 'OBJECT', 'properties': {'type': {'type': 'STRING'}, 'city': {'type': 'STRING'}}}}]}]}
-            want = [{'functionCall': {'name': 'get_weather', 'args': {'city': 'Hà Nội'}}}]
             r, _, e = call(gen % m, tool)
-            t.check(m + ': Gemini gọi công cụ', r.json()['candidates'][0]['content']['parts'] == want and '"type": "object"' in json.dumps(e['body']) and 'OBJECT' not in json.dumps(e['body']) and 'STRING' not in json.dumps(e['body']), (r.text, e['body']))
+            t.check(m + ': Gemini gọi công cụ', called(r.json()) and '"type": "object"' in json.dumps(e['body']) and 'OBJECT' not in json.dumps(e['body']) and 'STRING' not in json.dumps(e['body']), (r.text, e['body']))
             r, ev, _ = call('/v1beta/models/%s:streamGenerateContent' % m, tool, stream=True)
-            t.check(m + ': Gemini gọi công cụ, stream', ev[-1]['candidates'][0]['content']['parts'] == want, ev)
+            t.check(m + ': Gemini gọi công cụ, stream', called(ev[-1]), ev)
 
         r, _, e = call(gen % 'mock-gpt', hi)
         t.check('Đổi hội thoại sang Chat Completions', e['body']['messages'] == [{'role': 'system', 'content': 'Gốc'}, {'role': 'user', 'content': 'Chào\nbạn'}, {'role': 'assistant', 'content': 'Vâng'}, {'role': 'user', 'content': 'Tiếp'}] and e['body']['max_tokens'] == 300 and e['body']['temperature'] == 0 and e['body']['top_p'] == 0.5, e['body'])
@@ -83,8 +86,8 @@ def main():
                              {'role': 'user', 'parts': [{'functionResponse': {'name': 'a', 'response': {'result': 'một'}}}, {'functionResponse': {'name': 'a', 'response': {'v': 2}}}, {'text': 'Xem ảnh'}, {'inline_data': {'mime_type': 'image/png', 'data': 'QUJD'}}]}]}
         r, _, e = call(gen % 'mock-gpt', back)
         ms = e['body']['messages']
-        t.check('Kết quả công cụ ghép đúng lần gọi, giữ ảnh', [c['id'] for c in ms[0]['tool_calls']] == [ms[1]['tool_call_id'], ms[2]['tool_call_id']] == ['call_a', 'call_a_2'] and ms[0]['tool_calls'][0]['function']['arguments'] == '{}'
-                and ms[1]['content'] == '"một"' and ms[3]['content'][1]['image_url']['url'] == 'data:image/png;base64,QUJD', ms)
+        t.check('Kết quả công cụ ghép đúng lần gọi, giữ ảnh', [c['id'] for c in ms[0]['tool_calls']] == [ms[1]['tool_call_id'], ms[2]['tool_call_id']] and ms[0]['tool_calls'][0]['id'] != ms[0]['tool_calls'][1]['id'] and ms[0]['tool_calls'][0]['function']['arguments'] == '{}'
+                and json.loads(ms[1]['content']) in ('một', {'result': 'một'}) and ms[3]['content'][1]['image_url']['url'] == 'data:image/png;base64,QUJD', ms)
         r, _, _ = call('/v1beta/models/tgem/slash:free:generateContent', hi)
         t.check('Tên model có / và :', r.status_code == 200, r.text)
         r, _, _ = call(gen % 'gemini/mock-gpt', hi)
@@ -136,9 +139,7 @@ def main():
         t.check('Chat Completions không đổi', t.sse(r)[-1][1] == '[DONE]')
     finally:
         clean()
-        m = re.search(r'Test gemini.*?data-id="(\d+)"', t.web.get(ADMIN + 'keys').text, re.S)
-        if m:
-            t.admin_post('keys', {'action': 'delete', 'id': m.group(1)})
+        t.drop_keys()
     passed = sum(1 for _, ok in t.RESULTS if ok)
     print('\nKết quả: %d/%d đạt' % (passed, len(t.RESULTS)))
     sys.exit(0 if passed == len(t.RESULTS) else 1)

@@ -181,6 +181,9 @@ final class Relay
         }
         $body = $given ? $body : new \stdClass();
         $model = $way === Ask::GEMINI ? (preg_match('#^/v1(?:beta)?/models/(.+):[^:]*$#', $path, $m) ? $m[1] : '') : Field::str($body, 'model');
+        if ($way === Ask::GEMINI and str_starts_with($model, 'gemini/')) {
+            $model = substr($model, 7);
+        }
         if ($model === '') {
             throw new Refused(400, '', 'Model name not specified, model name cannot be empty');
         }
@@ -206,6 +209,14 @@ final class Relay
         if ($this->needsGateway($path, $model, $found) or ($found and CapacityAdapter::models(CapacityAdapter::pools((string) $core->config['capacity_adapter'])) !== [])) {
             return null;
         }
+        $price = $core->prices->find($model);
+        if ($price !== null and $price->kind !== '') {
+            // Ảnh, giọng nói, video và tìm kiếm tính tiền theo đơn vị nên không bán được qua đường chat
+            if ($way === Ask::GEMINI) {
+                return null;
+            }
+            throw new Refused(404, 'model_not_found', 'Model ' . $model . ' is not available on this endpoint');
+        }
         $token->id > 0 && $token->rpm > 0 && $this->limiter->checkRpm(['id' => $token->id, 'rpm_limit' => $token->rpm]);
         $why = $core->tokens->overLimit($user->id, $group);
         if ($why !== null) {
@@ -226,7 +237,6 @@ final class Relay
                 $more && $later[] = [$g, $more];
             }
         }
-        $price = $core->prices->find($model);
         if ($price === null and !$core->options->on('SelfUseModeEnabled') and empty($user->setting['accept_unset_model_ratio_model'])) {
             throw new Refused(500, 'model_price_error', 'Model ' . $model . ' has no price. Turn on self-use mode or set one.');
         }
@@ -274,7 +284,7 @@ final class Relay
         // Các số này theo nhân dân tệ và theo token, nhưng không theo loại tiền riêng của site, như bản gốc
         $coin = $o->get('general_setting.quota_display_type');
         $shown = fn (int $quota) => $coin === 'TOKENS' ? $quota : $quota / Price::QUOTA_PER_UNIT * ($coin === 'CNY' ? $o->float('USDExchangeRate') : 1);
-        $used = $byKey ? $token->usedQuota : $user->usedQuota;
+        $used = $byKey ? $token->used : $user->usedQuota;
         if ($usage) {
             return [200, ['object' => 'list', 'total_usage' => $shown($used) * 100]];
         }

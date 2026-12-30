@@ -72,7 +72,7 @@ $params = $q !== '' ? [':q' => '%' . $db->dblikeescape($q) . '%'] : [];
 
 if ($tab === 'balances') {
     $sqlFrom = ' FROM ' . $aigw_table . '_balance b LEFT JOIN ' . NV_USERS_GLOBALTABLE . ' u ON u.userid=b.userid' . $userWhere;
-    $order = ' ORDER BY b.total_spent DESC, b.userid';
+    $order = ' ORDER BY b.used_quota DESC, b.userid';
     $select = 'SELECT b.*, u.username, u.email';
 } elseif ($tab === 'transactions') {
     $sqlFrom = ' FROM ' . $aigw_table . '_transactions t LEFT JOIN ' . NV_USERS_GLOBALTABLE . ' u ON u.userid=t.userid LEFT JOIN ' . NV_USERS_GLOBALTABLE . ' a ON a.userid=t.admin_id' . $userWhere;
@@ -92,7 +92,7 @@ $rows = $sth->fetchAll();
 if ($tab === 'balances') {
     foreach ($rows as &$row) {
         $info = $aigw_billing->info((int) $row['userid']);
-        $row = ['balance' => $info['balance'], 'total_topup' => $info['total_topup'], 'wallet_pending' => $info['pending']] + $row;
+        $row = ['balance' => $info['balance'], 'total_topup' => $info['total_topup'], 'total_spent' => $info['total_spent'], 'wallet_pending' => $info['pending']] + $row;
     }
     unset($row);
 }

@@ -108,7 +108,7 @@ final class Bodies
         if ($m->router and !Field::has($c, 'usage')) {
             $more['usage'] = ['include' => true];
         }
-        [$newLimit, $developer, $temperature, $topP] = ChatWords::can($m->model, $effort);
+        ['newLimit' => $newLimit, 'developer' => $developer, 'temperature' => $temperature, 'topP' => $topP] = ChatWords::can($m->model, $effort);
         $most = Field::int($c, 'max_tokens');
         if ($newLimit and Field::int($c, 'max_completion_tokens') === 0 and $most > 0) {
             array_push($drop, 'max_tokens', 'max_completion_tokens');
@@ -153,7 +153,7 @@ final class Bodies
         $ignored = '';
         $think = Intent::fromClaude($c, $ignored)->withName($m->think);
         $asked = Field::int($c, 'max_tokens');
-        [$thinking, $effort, $most, $strict, $narrow] = ClaudeWords::thought($m->model, $think, $asked > 0 ? $asked : $m->claudeMax, $asked > 0, $m->share);
+        ['thinking' => $thinking, 'effort' => $effort, 'most' => $most, 'strict' => $strict, 'narrow' => $narrow] = ClaudeWords::thought($m->model, $think, $asked > 0 ? $asked : $m->claudeMax, $asked > 0, $m->share);
         $drop = ['thinking', 'output_config'];
         $more = ['model' => $m->model, 'max_tokens' => $most];
         if ($thinking !== null) {

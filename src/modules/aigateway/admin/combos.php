@@ -11,11 +11,14 @@ if (!defined('NV_IS_FILE_ADMIN')) {
 }
 
 use NukeViet\Module\aigateway\Gateway\CapacityAdapter;
-use NukeViet\Module\aigateway\Gateway\Router;
+use NukeViet\Module\aigateway\Relay\Channel;
+use NukeViet\Module\aigateway\Relay\Core;
 use NukeViet\Module\aigateway\Shared\Combos;
 use NukeViet\Module\aigateway\Shared\ModelCaps;
 use NukeViet\Module\aigateway\Shared\Pricing;
 use NukeViet\Module\aigateway\Shared\Settings;
+
+$aigw_core = Core::ofSite($module_name);
 
 // Mọi POST tới trang này là thao tác AJAX: thiếu "action" vẫn trả JSON lỗi thay vì trang HTML
 if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST' || $nv_Request->isset_request('action', 'post')) {
@@ -51,29 +54,24 @@ if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST' || $nv
         if ($sth->fetchColumn()) {
             nv_jsonOutput(['status' => 'error', 'input' => 'name', 'mess' => $nv_Lang->getModule('combo_name_exists')]);
         }
-        $sth = $db->prepare('SELECT id FROM ' . $aigw_table . '_models WHERE model=:n');
-        $sth->bindValue(':n', $data['name'], PDO::PARAM_STR);
-        $sth->execute();
-        if ($sth->fetchColumn()) {
+        if (isset($aigw_core->prices->own()[$data['name']])) {
             nv_jsonOutput(['status' => 'error', 'input' => 'name', 'mess' => $nv_Lang->getModule('combo_name_is_model')]);
         }
         if (empty($models)) {
             nv_jsonOutput(['status' => 'error', 'input' => 'models', 'mess' => $nv_Lang->getModule('combo_models_empty')]);
         }
         if ($data['strategy'] === 'smart') {
-            $served = array_filter($db->query('SELECT models FROM ' . $aigw_table . "_upstreams WHERE status=1 AND api_format='openai'")->fetchAll(PDO::FETCH_COLUMN), fn ($m) => Router::mapModel((string) $m, $data['router_model']) !== null);
+            $served = array_filter($aigw_core->channels->live(), fn (Channel $c) => $c->speech() === 'openai' && $c->serves($data['router_model']));
             if ($data['router_model'] === '' or empty($served)) {
                 nv_jsonOutput(['status' => 'error', 'input' => 'router_model', 'mess' => $nv_Lang->getModule('combo_router_invalid')]);
             }
         }
         // Model phải có giá hoặc là combo khác, nếu không khách gọi sẽ luôn bị từ chối
-        if (empty($aigw_config['allow_unknown_models'])) {
-            $names = $db->query('SELECT name FROM ' . $aigw_table . '_combos')->fetchAll(PDO::FETCH_COLUMN);
-            foreach (['models' => $models, 'judge_model' => array_filter([$data['judge_model']])] as $input => $list) {
-                foreach ($list as $m) {
-                    if (!in_array($m, $names, true) and Pricing::find($db, $aigw_table, $m, null) === null) {
-                        nv_jsonOutput(['status' => 'error', 'input' => $input, 'mess' => $nv_Lang->getModule('combo_model_unknown', nv_htmlspecialchars($m))]);
-                    }
+        $names = $db->query('SELECT name FROM ' . $aigw_table . '_combos')->fetchAll(PDO::FETCH_COLUMN);
+        foreach (['models' => $models, 'judge_model' => array_filter([$data['judge_model']])] as $input => $list) {
+            foreach ($list as $m) {
+                if (!in_array($m, $names, true) and Pricing::find($aigw_core, $m, null) === null) {
+                    nv_jsonOutput(['status' => 'error', 'input' => $input, 'mess' => $nv_Lang->getModule('combo_model_unknown', nv_htmlspecialchars($m))]);
                 }
             }
         }
@@ -104,7 +102,7 @@ if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST' || $nv
                 if (in_array($m, $names, true)) {
                     continue;
                 }
-                if (empty($aigw_config['allow_unknown_models']) and Pricing::find($db, $aigw_table, $m, null) === null) {
+                if (Pricing::find($aigw_core, $m, null) === null) {
                     nv_jsonOutput(['status' => 'error', 'input' => $input, 'mess' => $nv_Lang->getModule('combo_model_unknown', nv_htmlspecialchars($m))]);
                 }
                 if (!ModelCaps::supports($m, [$cap])) {
@@ -148,7 +146,7 @@ $tpl = nv_aigw_admin_tpl('combos.tpl');
 $tpl->assign('ROWS', $rows);
 $tpl->assign('STRATEGIES', Combos::STRATEGIES);
 $tpl->assign('POLICIES', Combos::POLICIES);
-$tpl->assign('MODELS', array_merge(array_column($rows, 'name'), array_map('strval', array_keys(Pricing::all($db, $aigw_table)))));
+$tpl->assign('MODELS', array_values(array_unique(array_merge(array_column($rows, 'name'), array_merge(...array_map(fn (Channel $c) => $aigw_core->channels->namesOf($c), $aigw_core->channels->live()))))));
 $tpl->assign('POOLS', CapacityAdapter::pools((string) $aigw_config['capacity_adapter']));
 $contents = $tpl->fetch('combos.tpl');
 

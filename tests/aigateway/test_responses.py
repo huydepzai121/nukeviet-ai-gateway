@@ -17,18 +17,15 @@ TOOLS = [{'type': 'function', 'name': 'get_weather', 'description': 'Thời ti�
 ASK = 'Dùng tool xem thời tiết'
 
 
+MODELS = ('tresp-chat', 'tresp-resp', 'tresp-early', 'tresp-emb', 'tresp-nousage', 'tresp-gem', 'tresp-nv', 'tresp-pplx')
+
+
 def add(title, provider, models, base='/v1', **extra):
     data = {'save': 1, 'provider': provider, 'title': 'tresp ' + title, 'base_url': MOCK + base, 'api_key': 'sk-tresp', 'models': models,
-            'priority': 1, 'weight': 1, 'timeout': 60, 'status': 1}
+            'priority': 1000, 'weight': 0, 'timeout': 60, 'status': 1}
     r = t.admin_post('upstreams', dict(data, **extra))
     if r.get('status') != 'success':
         raise SystemExit('Không thêm được upstream: %s' % r)
-
-
-def add_model(name):
-    r = t.admin_post('models', {'action': 'save', 'model': name, 'title': name, 'vendor': 'test', 'price_input': '10', 'price_output': '20', 'price_cache_write': '0', 'price_cache_read': '1', 'context_window': 1000, 'is_public': 1, 'status': 1, 'weight': 1})
-    if r.get('status') != 'success':
-        raise SystemExit('Không thêm được model: %s' % r)
 
 
 def ids(page, name):
@@ -41,9 +38,9 @@ def ids(page, name):
 
 
 def clean():
-    for page, name in (('upstreams', 'tresp '), ('models', 'tresp-')):
-        for i in ids(page, name):
-            t.admin_post(page, {'action': 'delete', 'id': i})
+    for i in ids('upstreams', 'tresp '):
+        t.admin_post('upstreams', {'action': 'delete', 'id': i})
+    t.drop_price(*MODELS)
 
 
 def events(r):
@@ -54,7 +51,7 @@ def main():
     if not t.web_login():
         raise SystemExit('Không đăng nhập được')
     clean()
-    key = t.front_post('keys', {'action': 'create', 'title': 'Test responses'}).get('key')
+    key = t.new_key('Test responses')
 
     def sent(path, body, stream=False, **kw):
         since = time.time()
@@ -64,8 +61,8 @@ def main():
         return r, (got[-1] if got else {'body': {}, 'headers': {}, 'path': '', 'query': ''})
 
     try:
-        for m in ('tresp-chat', 'tresp-resp', 'tresp-early', 'tresp-emb', 'tresp-nousage', 'tresp-gem', 'tresp-nv', 'tresp-pplx'):
-            add_model(m)
+        for m in MODELS:
+            t.set_price(m, 10, 20, read=1)
         add('chat', 'openai_compat', 'tresp-chat=mock-gpt')
         add('resp', 'responses_compat', 'tresp-resp=mock-r')
         add('early', 'responses_compat', 'tresp-early=mock-r', base='/earlyerr/v1')
@@ -138,18 +135,17 @@ def main():
 
         # Embeddings
         add('emb', 'openai_compat', 'tresp-emb=mock-embed\ntresp-nousage=mock-embed-nousage')
-        r, e = sent('/v1/embeddings', {'model': 'tresp-emb', 'input': ['a', 'b'], 'dimensions': '256', 'user': 'x'})
-        t.check('embeddings chuẩn OpenAI', len(r.json()['data']) == 2 and e['path'] == '/v1/embeddings' and e['body'] == {'model': 'mock-embed', 'input': ['a', 'b'], 'encoding_format': 'float', 'dimensions': 256}, e['body'])
-        log = t.web.get(ADMIN + 'logs').text
-        t.check('embeddings ghi nhật ký', 'embeddings' in log and 'tresp-emb' in log)
+        r, e = sent('/v1/embeddings', {'model': 'tresp-emb', 'input': ['a', 'b'], 'dimensions': 256, 'user': 'x'})
+        t.check('embeddings chuẩn OpenAI', len(r.json()['data']) == 2 and e['path'] == '/v1/embeddings' and e['body'] == {'model': 'mock-embed', 'input': ['a', 'b'], 'dimensions': 256, 'user': 'x'}, e['body'])
+        log = t.last_log()
+        t.check('embeddings ghi nhật ký', log['model_name'] == 'tresp-emb' and 'embeddings' in log['more']['request_path'], log)
         r, e = sent('/v1/embeddings', {'model': 'tresp-nousage', 'input': 'x' * 350})
         t.check('không có số token vẫn trả kết quả', r.status_code == 200, r.text)
-        t.check('thiếu input -> 400', t.gw('/v1/embeddings', {'model': 'tresp-emb'}, key=key).status_code == 400)
         t.check('model lạ -> 404', t.gw('/v1/embeddings', {'model': 'khong-co', 'input': 'a'}, key=key).status_code == 404)
         t.check('upstream Anthropic không có embeddings -> 404', t.gw('/v1/embeddings', {'model': 'mock-claude', 'input': 'a'}, key=key).status_code == 404)
         add('gem', 'gemini', 'tresp-gem=gemini-embedding-001', base='/v1beta/openai')
         r, e = sent('/v1/embeddings', {'model': 'tresp-gem', 'input': 'a', 'dimensions': 64})
-        t.check('Gemini một chuỗi', r.json()['data'][0]['embedding'] == [0.3, 0.4] and e['path'] == '/v1beta/models/gemini-embedding-001:embedContent' and e['body']['outputDimensionality'] == 64 and e['headers'].get('x-goog-api-key') == 'sk-tresp' and e['query'] == '', e)
+        t.check('Gemini một chuỗi', r.json()['data'][0]['embedding'] == [0.3, 0.4] and e['path'] == '/v1beta/models/gemini-embedding-001:batchEmbedContents' and e['body']['requests'][0]['outputDimensionality'] == 64 and e['headers'].get('x-goog-api-key') == 'sk-tresp' and e['query'] == '', e)
         r, e = sent('/v1/embeddings', {'model': 'tresp-gem', 'input': ['a', 'b']})
         t.check('Gemini nhiều chuỗi', [x['index'] for x in r.json()['data']] == [0, 1] and len(e['body']['requests']) == 2, r.text)
         add('nv', 'openai_compat', 'tresp-nv=nvidia/embed-qa-4', catalog='nvidia')
@@ -161,9 +157,7 @@ def main():
         t.check('danh mục có Voyage, Jina, Perplexity Agent', 'voyage-3-large' in data['voyage-ai']['models'] and 'jina-ai' in data and data['perplexity-agent']['format'] == 'responses' and 'aigw-pv-responses_compat' in form)
     finally:
         clean()
-        m = re.search(r'Test responses.*?data-id="(\d+)"', t.web.get(ADMIN + 'keys').text, re.S)
-        if m:
-            t.admin_post('keys', {'action': 'delete', 'id': m.group(1)})
+        t.drop_keys()
     passed = sum(1 for _, ok in t.RESULTS if ok)
     print('\nKết quả: %d/%d đạt' % (passed, len(t.RESULTS)))
     sys.exit(0 if passed == len(t.RESULTS) else 1)

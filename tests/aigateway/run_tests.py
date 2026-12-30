@@ -73,6 +73,67 @@ def admin_post(op, data):
     return web.post(SITE + '/admin/index.php?language=vi&nv=' + ARGS.module + '&op=' + op, data=dict(data, checkss=cs), headers=H).json()
 
 
+# ---------- API của giao diện console ----------
+TOKEN = None
+KEYS = []
+
+
+def console(method, path, body=None):
+    """Gọi API của console bằng tài khoản quản trị, trả về phần data"""
+    global TOKEN
+    head = {'Origin': SITE}
+    if TOKEN is None:
+        r = requests.post(SITE + '/console/api/user/login', json={'username': ARGS.user, 'password': ARGS.password}, headers=head, timeout=60).json()
+        TOKEN = r['data']['access_token']
+    r = requests.request(method, SITE + '/console' + path, json=body, headers=dict(head, Authorization='Bearer ' + TOKEN), timeout=60).json()
+    if not r.get('success'):
+        raise RuntimeError('%s %s: %s' % (method, path, r))
+    return r.get('data')
+
+
+def new_key(title):
+    """Tạo khóa API qua console, trả về khóa đầy đủ. drop_keys() xóa các khóa đã tạo"""
+    title += ' %d' % (time.time() * 1000)
+    console('POST', '/api/token', {'name': title, 'unlimited_quota': True, 'expired_time': -1})
+    row = next(x for x in console('GET', '/api/token?p=1&page_size=100')['items'] if x['name'] == title)
+    KEYS.append(row)
+    return 'sk-' + console('POST', '/api/token/%d/key' % row['id'])['key']
+
+
+def drop_keys():
+    while KEYS:
+        console('DELETE', '/api/token/%d' % KEYS.pop()['id'])
+
+
+def set_price(model, inp=1, out=1, read=0, write=0, kind='', unit=0):
+    """Đặt giá: model chat qua console, ảnh, giọng nói, video và tìm kiếm qua trang quản trị"""
+    if kind:
+        r = admin_post('models', {'action': 'save', 'model': model, 'kind': kind, 'price_unit': unit, 'price_input': inp, 'price_output': out})
+        if r.get('status') != 'success':
+            raise RuntimeError('Không đặt được giá %s: %s' % (model, r))
+    else:
+        console('POST', '/api/models/price', {'model_name': model, 'input': inp, 'output': out, 'cache_read': read, 'cache_write': write})
+
+
+def drop_price(*models):
+    for m in models:
+        console('POST', '/api/models/price', {'model_name': m, 'reset': True})
+
+
+def drop_catalogue(prefix):
+    for m in console('GET', '/api/models?p=1&page_size=100&keyword=' + prefix)['items']:
+        if m['model_name'].startswith(prefix):
+            console('DELETE', '/api/models/%d' % m['id'])
+
+
+def last_log():
+    """Dòng nhật ký mới nhất: model, số tiền USD, nội dung phụ"""
+    row = console('GET', '/api/log?p=1&page_size=1')['items'][0]
+    row['usd'] = row['quota'] / 500000
+    row['more'] = json.loads(row['other'] or '{}')
+    return row
+
+
 # ---------- gọi gateway ----------
 def gw(path, body=None, key=None, headers=None, stream=False, method='POST'):
     h = {'Content-Type': 'application/json'}
@@ -162,10 +223,10 @@ def main():
     print('== Đăng nhập và tạo khóa')
     if not check('đăng nhập web', web_login()):
         sys.exit(1)
-    r = front_post('keys', {'action': 'create', 'title': 'Test key ' + time.strftime('%H%M%S')})
-    check('tạo khóa qua trang thành viên', r.get('status') == 'success' and r.get('key', '').startswith('sk-'), r)
-    key = r['key']
-    key_id = int(r['id'])
+    key = new_key('Test key')
+    check('tạo khóa qua console', key.startswith('sk-') and len(key) == 51, key)
+    row = KEYS[-1]
+    key_id = row['id']
 
     print('== Xác thực')
     check('không có khóa -> 401', gw('/v1/chat/completions', {'model': 'mock-gpt', 'messages': []}).status_code == 401)
@@ -178,10 +239,10 @@ def main():
     print('== Số dư và nạp tiền (webhook SePay giả)')
     bal0 = admin_balance()
     if bal0 > 0:
-        print('  (số dư đang có %.0f, bỏ qua kiểm tra 402)' % bal0)
+        print('  (số dư đang có %.0f, bỏ qua kiểm tra 403)' % bal0)
     else:
         r = gw('/v1/chat/completions', {'model': 'mock-gpt', 'messages': [{'role': 'user', 'content': 'hi'}]}, key=key)
-        check('số dư 0 -> 402', r.status_code == 402 and 'balance' in r.text.lower(), r.text)
+        check('số dư 0 -> 403', r.status_code == 403 and 'quota' in r.text.lower(), r.text)
     t = front_post('topup', {'action': 'create', 'amount': 100000})
     check('tạo lệnh nạp', t.get('status') == 'success' and t.get('code'), t)
     code = t['code']
@@ -308,30 +369,31 @@ def main():
     check('trừ đúng tiền theo token (≈%.2f đ)' % expect, abs((b_before - b_after) - expect) < 0.05, (b_before, b_after, b_before - b_after, expect))
 
     print('== Giới hạn')
-    j = admin_post('keys', {'action': 'save', 'id': key_id, 'title': 'Test key', 'rpm_limit': 3, 'concurrency_limit': 0, 'daily_limit': 0, 'monthly_limit': 0, 'total_limit': 0, 'allowed_models': '', 'expire': ''})
+    admin_post('keys', {'action': 'save', 'id': key_id, 'rpm_limit': 3, 'concurrency_limit': 0, 'daily_limit': 0, 'monthly_limit': 0})
     codes = [gw('/v1/chat/completions', {'model': 'mock-gpt', 'messages': [{'role': 'user', 'content': 'x'}]}, key=key).status_code for _ in range(5)]
     check('RPM = 3: request thứ 4 bị 429', 429 in codes, codes)
-    admin_post('keys', {'action': 'save', 'id': key_id, 'title': 'Test key', 'rpm_limit': 0, 'concurrency_limit': 1, 'daily_limit': 0, 'monthly_limit': 0, 'total_limit': 0, 'allowed_models': '', 'expire': ''})
+    admin_post('keys', {'action': 'save', 'id': key_id, 'rpm_limit': 0, 'concurrency_limit': 1, 'daily_limit': 0, 'monthly_limit': 0})
     with cf.ThreadPoolExecutor(3) as ex:
         futs = [ex.submit(gw, '/v1/chat/completions', {'model': 'mock-slow', 'messages': [{'role': 'user', 'content': 'x'}]}, key) for _ in range(3)]
         codes = sorted(f.result().status_code for f in futs)
     check('đồng thời = 1: 3 request song song có request bị 429', codes.count(200) >= 1 and 429 in codes, codes)
-    admin_post('keys', {'action': 'save', 'id': key_id, 'title': 'Test key', 'rpm_limit': 0, 'concurrency_limit': 0, 'daily_limit': 0, 'monthly_limit': 0, 'total_limit': 0, 'allowed_models': 'mock-gpt', 'expire': ''})
+    admin_post('keys', {'action': 'save', 'id': key_id, 'rpm_limit': 0, 'concurrency_limit': 0, 'daily_limit': 0, 'monthly_limit': 0})
+    console('PUT', '/api/token', dict(row, model_limits_enabled=True, model_limits='mock-gpt'))
     r = gw('/v1/chat/completions', {'model': 'mock-claude', 'messages': [{'role': 'user', 'content': 'x'}]}, key=key)
     check('model ngoài danh sách cho phép -> 403', r.status_code == 403, r.text)
-    admin_post('keys', {'action': 'save', 'id': key_id, 'title': 'Test key', 'rpm_limit': 0, 'concurrency_limit': 0, 'daily_limit': 0.01, 'monthly_limit': 0, 'total_limit': 0, 'allowed_models': '', 'expire': ''})
+    console('PUT', '/api/token', row)
+    admin_post('keys', {'action': 'save', 'id': key_id, 'rpm_limit': 0, 'concurrency_limit': 0, 'daily_limit': 0.01, 'monthly_limit': 0})
     r = gw('/v1/chat/completions', {'model': 'mock-gpt', 'messages': [{'role': 'user', 'content': 'x'}]}, key=key)
     check('vượt hạn mức ngày -> 429', r.status_code == 429 and 'Daily' in r.text, r.text)
-    admin_post('keys', {'action': 'save', 'id': key_id, 'title': 'Test key', 'rpm_limit': 0, 'concurrency_limit': 0, 'daily_limit': 0, 'monthly_limit': 0, 'total_limit': 0, 'allowed_models': '', 'expire': ''})
-    admin_post('keys', {'action': 'lock', 'id': key_id})
+    admin_post('keys', {'action': 'save', 'id': key_id, 'rpm_limit': 0, 'concurrency_limit': 0, 'daily_limit': 0, 'monthly_limit': 0})
+    console('PUT', '/api/token?status_only=true', {'id': key_id, 'status': 2})
     r = gw('/v1/chat/completions', {'model': 'mock-gpt', 'messages': [{'role': 'user', 'content': 'x'}]}, key=key)
-    check('admin khóa key -> 403', r.status_code == 403, r.text)
-    admin_post('keys', {'action': 'lock', 'id': key_id})
+    check('tắt khóa -> 401', r.status_code == 401, r.text)
+    console('PUT', '/api/token?status_only=true', {'id': key_id, 'status': 1})
     r = gw('/v1/chat/completions', {'model': 'mock-gpt', 'messages': [{'role': 'user', 'content': 'x'}]}, key=key)
-    check('mở khóa lại -> 200', r.status_code == 200, r.text)
+    check('bật khóa lại -> 200', r.status_code == 200, r.text)
 
-    # Dọn khóa thử để lần chạy sau không vượt giới hạn số khóa của thành viên
-    admin_post('keys', {'action': 'delete', 'id': key_id})
+    drop_keys()
 
     passed = sum(1 for _, ok in RESULTS if ok)
     print('\nKết quả: %d/%d đạt' % (passed, len(RESULTS)))

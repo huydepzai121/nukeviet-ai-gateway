@@ -18,7 +18,7 @@ MOCK = 'http://127.0.0.1:9100'
 
 def add(catalog, models, **extra):
     data = {'save': 1, 'catalog': catalog, 'provider': 'openai_compat', 'title': 'tcat ' + catalog, 'base_url': MOCK + '/v1',
-            'api_key': 'sk-tcat', 'models': models, 'priority': 1, 'weight': 1, 'timeout': 60, 'status': 1, 'add_models': 1}
+            'api_key': 'sk-tcat', 'models': models, 'priority': 1000, 'weight': 0, 'timeout': 60, 'status': 1, 'add_models': 1}
     return t.admin_post('upstreams', dict(data, **extra))
 
 
@@ -32,16 +32,17 @@ def ids(page, name):
 
 
 def clean():
-    for page, name in (('upstreams', 'tcat '), ('models', 'tcat-')):
-        for i in ids(page, name):
-            t.admin_post(page, {'action': 'delete', 'id': i})
+    for i in ids('upstreams', 'tcat '):
+        t.admin_post('upstreams', {'action': 'delete', 'id': i})
+    t.drop_price('tcat-ds', 'tcat-groq', 'tcat-cf', 'tcat-az', 'tcat-air', 'tcat-mm', 'tcat-ol')
+    t.drop_catalogue('tcat-')
 
 
 def main():
     if not t.web_login():
         raise SystemExit('Không đăng nhập được')
     clean()
-    key = t.front_post('keys', {'action': 'create', 'title': 'Test catalog'}).get('key')
+    key = t.new_key('Test catalog')
 
     def sent(path, body):
         since = time.time()
@@ -59,11 +60,11 @@ def main():
         t.check('thiếu khóa bị từ chối', add('groq', 'x', api_key='').get('input') == 'api_key')
 
         r = add('deepseek', 'tcat-ds=deepseek-v4-flash\ntcat-vague=mo-hinh-la\ndeepseek-v4-pro-max=deepseek-v4-pro')
-        t.check('lưu và thêm model vào bảng giá', r.get('status') == 'success' and 'Đã thêm' in r.get('mess', ''), r)
-        html = t.web.get(ADMIN + 'models').text
-        t.check('giá lấy theo bảng tham khảo', 'tcat-ds' in html and '0.14' in html)
+        t.check('lưu và thêm model vào bảng giá', r.get('status') == 'success' and 'Đã thêm giá cho 2 model' in r.get('mess', ''), r)
+        price = next(x for x in t.console('GET', '/api/models?keyword=tcat-ds')['items'] if x['model_name'] == 'tcat-ds')
+        t.check('giá lấy theo bảng tham khảo', '0.14' in json.dumps(price) or '0.07' in json.dumps(price), price)
         r, e = chat('tcat-vague')
-        t.check('model chưa rõ giá đang tắt', r.status_code == 404, r.text)
+        t.check('model chưa rõ giá thì chưa gọi được', r.status_code == 404, r.text)
 
         r, e = chat('tcat-ds', reasoning_effort='low', stream_options={'include_usage': True})
         b = e['body']
@@ -109,11 +110,9 @@ def main():
         t.check('tải danh sách model', r.get('status') == 'success' and len(r.get('models', [])) > 0, r)
     finally:
         clean()
-        for i in ids('models', 'deepseek-v4-pro-max'):
-            t.admin_post('models', {'action': 'delete', 'id': i})
-        m = re.search(r'Test catalog.*?data-id="(\d+)"', t.web.get(ADMIN + 'keys').text, re.S)
-        if m:
-            t.admin_post('keys', {'action': 'delete', 'id': m.group(1)})
+        t.drop_price('deepseek-v4-pro-max')
+        t.drop_catalogue('deepseek-v4-pro-max')
+        t.drop_keys()
     passed = sum(1 for _, ok in t.RESULTS if ok)
     print('\nKết quả: %d/%d đạt' % (passed, len(t.RESULTS)))
     sys.exit(0 if passed == len(t.RESULTS) else 1)

@@ -15,6 +15,7 @@ if (!defined('NV_MAINFILE')) {
 }
 
 
+use NukeViet\Module\aigateway\Gateway\Modality;
 use NukeViet\Module\aigateway\Gateway\TokenSaver;
 
 /**
@@ -184,7 +185,10 @@ final class Flight
             $call->with('OpenAI-Organization', (string) $c->organization);
         }
         if (!$asSent and !$this->isTest and $to !== Ask::GEMINI and $this->path !== '/v1/embeddings' and $this->path !== '/v1/completions' and $this->path !== '/v1/moderations') {
-            $call->body = TokenSaver::apply($call->body, $to === Ask::CLAUDE ? 'anthropic' : ($this->path === '/v1/responses' ? 'responses' : 'openai'), $this->core->config, $this->savers);
+            $format = $to === Ask::CLAUDE ? 'anthropic' : ($this->path === '/v1/responses' ? 'responses' : 'openai');
+            // Model không đọc được ảnh, âm thanh hoặc tệp thì nhận một dòng chữ thay cho phần đó
+            $call->body = Modality::strip($call->body, $format, $c->mapped($this->model, $this->core->names))[1] ?? $call->body;
+            $call->body = TokenSaver::apply($call->body, $format, $this->core->config, $this->savers);
         }
 
         return $call;
@@ -290,7 +294,28 @@ final class Flight
 
             return $back;
         };
-        curl_setopt($ch, CURLOPT_WRITEFUNCTION, function ($ch, $chunk) use ($judge) {
+        $first = null;
+        $code = 0;
+        curl_setopt($ch, CURLOPT_WRITEFUNCTION, function ($ch, $chunk) use ($judge, &$back, &$first, &$code) {
+            if ($back === null and $this->stream and $this->status === 200 and !$this->isTest) {
+                // Giữ sự kiện đầu của luồng: lỗi báo ngay ở đó thì bên gọi chưa nhận gì, còn sang kênh khác hoặc trả mã lỗi được
+                $first .= $chunk;
+                if (strlen($first) < self::MAX_FAILURE and !preg_match('/\r?\n\r?\n/', ltrim($first))) {
+                    return strlen($chunk);
+                }
+                $code = self::brokenStart($first);
+                if ($code > 0) {
+                    [$this->status, $this->kept] = [$code, self::firstData($first)];
+                    $back = $this->keepsBack();
+                    $back || $this->deliver($code, $this->kept);
+
+                    return 0;
+                }
+                $judge();
+                $this->out($this->take($first, false));
+
+                return strlen($chunk);
+            }
             if ($judge()) {
                 $this->kept .= $chunk;
 
@@ -317,6 +342,11 @@ final class Flight
         curl_exec($ch);
         $errno = curl_errno($ch);
         curl_close($ch);
+        if ($back === null and $first !== null and !$this->hungUp) {
+            // Luồng kết thúc khi chưa đủ một sự kiện
+            $judge();
+            $this->out($this->take($first, false));
+        }
         if ($back === null and $errno !== 0 and !$this->hungUp) {
             // Không mở được kết nối, hoặc đứt trước khi có chữ nào
             $slow = $errno === CURLE_OPERATION_TIMEDOUT;
@@ -336,9 +366,33 @@ final class Flight
         if ($judge()) {
             return $this->isTest;
         }
+        if ($code > 0) {
+            return true;
+        }
         $this->out($this->take('', true));
 
         return true;
+    }
+
+    /**
+     * Phần data của sự kiện đầu tiên trong luồng
+     */
+    private static function firstData(string $text): string
+    {
+        return preg_match('/^data:[ \t]*(\{.*)$/m', $text, $m) ? rtrim($m[1]) : '';
+    }
+
+    /**
+     * Mã lỗi khi luồng mở đầu bằng câu báo lỗi, 0 khi không phải
+     */
+    private static function brokenStart(string $text): int
+    {
+        $json = json_decode(self::firstData($text), true);
+        if (!is_array($json) or (empty($json['error']) and !in_array($json['type'] ?? '', ['error', 'response.failed'], true))) {
+            return 0;
+        }
+
+        return str_contains((string) json_encode($json['error'] ?? $json), 'invalid_request') ? 400 : 500;
     }
 
     /**

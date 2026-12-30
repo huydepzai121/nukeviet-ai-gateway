@@ -205,6 +205,35 @@ CREATE TABLE nv5_aigateway_perf_metrics (
  KEY bucket_ts (bucket_ts)
 ) ENGINE=InnoDB;
 
+CREATE TABLE nv5_aigateway_audit_logs (
+ id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+ event_id varchar(64) NOT NULL,
+ user_id mediumint(8) unsigned NOT NULL DEFAULT '0',
+ username varchar(100) NOT NULL DEFAULT '',
+ actor_role smallint(5) unsigned NOT NULL DEFAULT '1',
+ created_at int(11) unsigned NOT NULL DEFAULT '0',
+ category varchar(20) NOT NULL DEFAULT '',
+ action varchar(60) NOT NULL DEFAULT '',
+ token_ref varchar(100) NOT NULL DEFAULT '',
+ auth_method varchar(20) NOT NULL DEFAULT '',
+ ip varchar(64) NOT NULL DEFAULT '',
+ user_agent varchar(512) NOT NULL DEFAULT '',
+ method varchar(10) NOT NULL DEFAULT '',
+ route varchar(255) NOT NULL DEFAULT '',
+ status smallint(5) unsigned NOT NULL DEFAULT '0',
+ success tinyint(1) unsigned NOT NULL DEFAULT '0',
+ request_id varchar(64) NOT NULL DEFAULT '',
+ content text NOT NULL,
+ op text NOT NULL,
+ admin_info text NOT NULL,
+ audit_info text NOT NULL,
+ login_method varchar(20) NOT NULL DEFAULT '',
+ PRIMARY KEY (id),
+ UNIQUE KEY event_id (event_id),
+ KEY user_id (user_id, created_at),
+ KEY created_at (created_at)
+) ENGINE=InnoDB;
+
 -- Tỷ giá, và số quota ứng với một đơn vị tiền của site (500000 quota là 1 USD)
 SET @rate = (SELECT GREATEST(CAST(config_value AS DECIMAL(20,6)), 0.000001) FROM nv5_aigateway_config WHERE config_name='usd_rate');
 SET @quota = 500000 / IF((SELECT config_value FROM nv5_aigateway_config WHERE config_name='currency')='USD', 1, @rate);

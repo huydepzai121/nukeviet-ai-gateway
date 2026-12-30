@@ -106,7 +106,7 @@
                         </div>
                         <div class="mb-3">
                             <label class="form-label" for="aigw-weight">{$LANG->getModule('weight')}</label>
-                            <input type="number" class="form-control" id="aigw-weight" name="weight" min="1" max="1000" value="{$ROW.weight}">
+                            <input type="number" class="form-control" id="aigw-weight" name="weight" min="0" max="1000" value="{$ROW.weight}">
                             <div class="form-text">{$LANG->getModule('weight_help')}</div>
                         </div>
                         <div class="mb-3">
