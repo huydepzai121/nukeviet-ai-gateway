@@ -46,6 +46,8 @@ final class Member
     public int $quota = 0;
     public int $usedQuota = 0;
     public int $requestCount = 0;
+    /** @var array<string, string>|\Closure Tài khoản ở dịch vụ khác, chỉ đọc khi cần */
+    public array|\Closure $linked = [];
 
     /**
      * @param array $row Dòng của bảng users, đã gộp với _members
@@ -68,6 +70,15 @@ final class Member
         $this->affQuota = (int) ($row['aff_quota'] ?? 0);
         $this->affHistory = (int) ($row['aff_history'] ?? 0);
         $this->inviterId = (int) ($row['inviter_id'] ?? 0);
+    }
+
+    private function accountAt(string $service): string
+    {
+        if ($this->linked instanceof \Closure) {
+            $this->linked = ($this->linked)();
+        }
+
+        return $this->linked[$service] ?? '';
     }
 
     public function isAdmin(): bool
@@ -94,11 +105,11 @@ final class Member
             'role' => $this->role,
             'status' => $this->status,
             'email' => $this->email,
-            'github_id' => '',
-            'discord_id' => '',
-            'oidc_id' => '',
-            'wechat_id' => '',
-            'telegram_id' => '',
+            'github_id' => $this->accountAt('github'),
+            'discord_id' => $this->accountAt('discord'),
+            'oidc_id' => $this->accountAt('oidc'),
+            'wechat_id' => $this->accountAt('wechat'),
+            'telegram_id' => $this->accountAt('telegram'),
             'verification_code' => '',
             'quota' => $this->quota,
             'used_quota' => $this->usedQuota,
@@ -110,7 +121,7 @@ final class Member
             'aff_history_quota' => $this->affHistory,
             'inviter_id' => $this->inviterId,
             'DeletedAt' => null,
-            'linux_do_id' => '',
+            'linux_do_id' => $this->accountAt('linuxdo'),
             'setting' => $this->setting ? Reply::encode($this->setting) : '',
             'stripe_customer' => (string) ($this->row['stripe_customer'] ?? ''),
             'created_at' => (int) $this->row['regdate'],
@@ -146,12 +157,12 @@ final class Member
             'has_password' => $this->row['password'] !== '',
             'setting' => $this->setting ? Reply::encode($this->setting) : '',
             'sidebar_modules' => (string) ($this->setting['sidebar_modules'] ?? ''),
-            'github_id' => '',
-            'discord_id' => '',
-            'linux_do_id' => '',
-            'oidc_id' => '',
-            'telegram_id' => '',
-            'wechat_id' => '',
+            'github_id' => $this->accountAt('github'),
+            'discord_id' => $this->accountAt('discord'),
+            'linux_do_id' => $this->accountAt('linuxdo'),
+            'oidc_id' => $this->accountAt('oidc'),
+            'telegram_id' => $this->accountAt('telegram'),
+            'wechat_id' => $this->accountAt('wechat'),
             'stripe_customer' => (string) ($this->row['stripe_customer'] ?? ''),
             'permissions' => $this->isAdmin() ? [
                 'admin_permissions' => [

@@ -138,5 +138,16 @@ CREATE TABLE nv5_aigateway_bindings (
  UNIQUE KEY account (provider, account_id)
 ) ENGINE=InnoDB;
 
+-- Phần của passkey mà bảng của module users không ghi
+CREATE TABLE nv5_aigateway_passkeys (
+ passkey_id int(11) unsigned NOT NULL COMMENT 'id trong bảng passkey của module users',
+ userid mediumint(8) unsigned NOT NULL,
+ rp_id varchar(253) NOT NULL DEFAULT '' COMMENT 'Tên miền mà khóa thuộc về',
+ transports varchar(190) NOT NULL DEFAULT '',
+ can_copy tinyint(1) unsigned NOT NULL DEFAULT '0' COMMENT 'Khóa có đồng bộ sang máy khác được không',
+ PRIMARY KEY (passkey_id),
+ KEY userid (userid)
+) ENGINE=InnoDB;
+
 -- Khách hàng ở Stripe, để lần sau không phải nhập lại
 ALTER TABLE nv5_aigateway_members ADD stripe_customer varchar(100) NOT NULL DEFAULT '' COMMENT 'Khách hàng ở Stripe' AFTER inviter_id;

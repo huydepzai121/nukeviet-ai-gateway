@@ -321,11 +321,15 @@ final class Plans
 
     private function buyThroughWallet(Member $me, array $plan, string $way): Reply
     {
+        global $site_mods, $sys_mods;
+
         $gate = (new Funds($this->app))->gateways()[$way] ?? null;
         if ($gate === null) {
             return Reply::refuse('Payment method does not exist');
         }
         $tradeNo = 'SUBWAL' . $me->id . 'NO' . Text::random(6) . time();
+        // Module wallet tra tên module trong danh sách mà index.php dựng, console không đi qua index.php
+        $site_mods ??= $sys_mods;
         require_once NV_ROOTDIR . '/modules/wallet/wallet.class.php';
         $made = (new \nukeviet_wallet())->getInfoPayment([
             'modname' => $this->app->core->module, 'id' => $tradeNo, 'order_object' => 'Gói đăng ký', 'order_name' => $plan['title'],

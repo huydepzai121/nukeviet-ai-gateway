@@ -145,7 +145,8 @@ final class App
         if ($told !== null) {
             return $told;
         }
-        if ($this->req->method !== 'GET' and !$this->sameOrigin()) {
+        // Trang được dùng passkey do cài đặt passkey quyết định, xét ngay trong bước này
+        if ($this->req->method !== 'GET' and $route !== 'POST /api/user/passkey/login/begin' and !$this->sameOrigin()) {
             return Reply::forbidden();
         }
 
@@ -161,6 +162,12 @@ final class App
             'GET /api/home_page_content' => fn () => Reply::data($this->options->get('HomePageContent')),
             'POST /api/user/login' => fn () => $auth->login(),
             'POST /api/user/login/2fa' => fn () => $auth->loginCode(),
+            'POST /api/user/login/passkey/begin' => fn () => (new Passkeys($this))->step(),
+            'POST /api/user/login/passkey/finish' => fn () => (new Passkeys($this))->stepEnd(),
+            'POST /api/user/passkey/login/begin' => fn () => (new Passkeys($this))->enter(),
+            'POST /api/user/passkey/login/finish' => fn () => (new Passkeys($this))->enterEnd(),
+            'POST /api/oauth/state' => fn () => (new Oauth($this))->start($this->sessions->member()),
+            'GET /api/oauth/telegram/login', 'POST /api/oauth/telegram/bind/start' => fn () => Oauth::retired(),
             'POST /api/user/register' => fn () => (new Register($this))->register(),
             'GET /api/verification' => fn () => (new Register($this))->sendCode(),
             'GET /api/reset_password' => fn () => (new Register($this))->sendReset(),
@@ -180,6 +187,9 @@ final class App
         if ($open !== null) {
             return $open();
         }
+        if (preg_match('#^GET /api/oauth/([a-z0-9-]{1,64})$#', $route, $m)) {
+            return (new Oauth($this))->finish($m[1]);
+        }
 
         $me = $this->sessions->member();
         if ($me === null) {
@@ -188,6 +198,7 @@ final class App
 
         $account = new Account($this, $me);
         $twoStep = new TwoStep($this);
+        $passkeys = new Passkeys($this);
         $funds = new Funds($this);
         [$plans, $stripe, $gates] = [new Plans($this), new Stripe($this), new Gates($this)];
         $keys = new ApiKeys($this, $me);
@@ -225,8 +236,18 @@ final class App
             'POST /api/option/payment_compliance' => fn () => $funds->agree($me),
             'GET /api/user/sessions' => fn () => Reply::data($this->sessions->list($me)),
             'POST /api/user/sessions/revoke-others' => fn () => Reply::data(['revoked' => $this->sessions->endOthers($me->id, $this->sessions->sid())]),
-            'GET /api/user/oauth/bindings' => fn () => Reply::data([]),
-            'GET /api/user/passkey' => fn () => Reply::data(['enabled' => false]),
+            'GET /api/user/oauth/bindings' => fn () => (new Bindings($this))->own($me),
+            'POST /api/oauth/wechat/bind' => fn () => (new Oauth($this))->bindWechat($me),
+            'POST /api/oauth/email/bind/start' => fn () => (new EmailChange($this, $me))->start(),
+            'POST /api/oauth/email/bind/resend' => fn () => (new EmailChange($this, $me))->resend(),
+            'POST /api/oauth/email/bind' => fn () => (new EmailChange($this, $me))->finish(),
+            'GET /api/user/passkey' => fn () => $passkeys->show($me),
+            'POST /api/user/passkey/register/begin' => fn () => $passkeys->register($me),
+            'POST /api/user/passkey/register/finish' => fn () => $passkeys->registerEnd($me),
+            'POST /api/user/passkey/verify/begin' => fn () => $passkeys->prove($me),
+            'POST /api/user/passkey/verify/finish' => fn () => $passkeys->proveEnd($me),
+            'DELETE /api/user/passkey', 'POST /api/user/passkey/remove' => fn () => $passkeys->delete($me),
+            'PUT /api/option/passkey/domains' => fn () => $me->isRoot() ? $passkeys->saveDomains() : Reply::forbidden(),
             'GET /api/user/2fa/status' => fn () => Reply::data($twoStep->status($me)),
             'POST /api/user/2fa/setup' => fn () => $twoStep->setup($me),
             'POST /api/user/2fa/enable' => fn () => $twoStep->enable($me),
@@ -260,6 +281,15 @@ final class App
             return $this->sessions->end($me, $m[3] ?? $m[2]) ? Reply::ok() : Reply::refuse('Session not found');
         }
 
+        if (preg_match('#^(?:DELETE /api/user/oauth/bindings/(\d{1,9})|POST /api/user/oauth/bindings/(\d{1,9})/unbind)$#', $route, $m)) {
+            return (new Bindings($this))->drops($me, (int) ($m[2] ?? $m[1]));
+        }
+        if ($path === '/api/custom-oauth-provider' or str_starts_with($path, '/api/custom-oauth-provider/')) {
+            return $me->isRoot() ? (new Realms($this))->serve($route) : Reply::forbidden();
+        }
+        if (str_starts_with($path, '/api/oauth/telegram/')) {
+            return Oauth::retired();
+        }
         if (preg_match('#^(GET|DELETE) /api/token/(\d{1,9})$#', $route, $m)) {
             return $m[1] === 'GET' ? $keys->show((int) $m[2]) : $keys->delete((int) $m[2]);
         }
@@ -407,6 +437,12 @@ final class App
         if (preg_match('#^GET /api/channel/update_balance/task/([\w-]{1,50})$#', $route, $m)) {
             return $chores->weighing($m[1]);
         }
+        if (preg_match('#^(?:DELETE /api/user/(\d{1,9})/oauth/bindings/(\d{1,9})|POST /api/user/(\d{1,9})/oauth/bindings/(\d{1,9})/unbind)$#', $route, $m)) {
+            return (new Bindings($this))->dropsFor($people, (int) ($m[3] ?? $m[1]), (int) ($m[4] ?? $m[2]));
+        }
+        if (preg_match('#^(?:DELETE /api/user/(\d{1,9})/bindings/([^/]+)|POST /api/user/(\d{1,9})/bindings/([^/]+)/clear)$#', $route, $m)) {
+            return (new Bindings($this))->clear($people, (int) ($m[3] ?? $m[1]), $m[4] ?? $m[2]);
+        }
         // Mã số trong đường dẫn thay bằng :id để so một lần
         $id = preg_match('#/(\d{1,9})(/|$)#', $route, $m) ? (int) $m[1] : 0;
         $do = match (preg_replace('#/\d{1,9}(?=/|$)#', '/:id', $route, 1)) {
@@ -420,6 +456,7 @@ final class App
             'GET /api/channel/:id/vllm/status' => fn () => (new Upstream($this))->engine($id, false),
             'GET /api/channel/:id/sglang/status' => fn () => (new Upstream($this))->engine($id, true),
             'GET /api/user/:id' => fn () => $people->show($id),
+            'GET /api/user/:id/oauth/bindings' => fn () => (new Bindings($this))->of($people, $id),
             'DELETE /api/user/:id', 'POST /api/user/:id/delete' => fn () => $people->delete($id),
             'DELETE /api/user/:id/2fa', 'POST /api/user/:id/2fa/disable' => fn () => $people->dropTwoStep($id),
             'DELETE /api/user/:id/reset_passkey', 'POST /api/user/:id/reset_passkey' => fn () => $people->dropPasskeys($id),

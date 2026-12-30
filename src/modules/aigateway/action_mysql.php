@@ -15,7 +15,7 @@ $_t = $db_config['prefix'] . '_' . $module_data;
 
 $sql_drop_module = [];
 // upstreams, models, keys, logs là bảng của các bản trước 5.0.09, site nâng cấp còn giữ làm bản sao
-foreach (['upstreams', 'models', 'keys', 'logs', 'channels', 'tokens', 'usage_logs', 'catalogue', 'vendors', 'model_prices', 'holds', 'relay_hits', 'affinity', 'system_tasks', 'nodes', 'perf_metrics', 'audit_logs', 'combos', 'combo_sessions', 'balance', 'transactions', 'topups', 'sticky', 'inflight', 'rate', 'config', 'options', 'members', 'sessions', 'flows', 'redemptions', 'checkins', 'plans', 'subscriptions', 'orders', 'realms', 'bindings'] as $_name) {
+foreach (['upstreams', 'models', 'keys', 'logs', 'channels', 'tokens', 'usage_logs', 'catalogue', 'vendors', 'model_prices', 'holds', 'relay_hits', 'affinity', 'system_tasks', 'nodes', 'perf_metrics', 'audit_logs', 'combos', 'combo_sessions', 'balance', 'transactions', 'topups', 'sticky', 'inflight', 'rate', 'config', 'options', 'members', 'sessions', 'flows', 'redemptions', 'checkins', 'plans', 'subscriptions', 'orders', 'realms', 'bindings', 'passkeys'] as $_name) {
     $sql_drop_module[] = 'DROP TABLE IF EXISTS ' . $_t . '_' . $_name;
 }
 
@@ -603,6 +603,17 @@ $sql_create_module[] = 'CREATE TABLE ' . $_t . "_bindings (
  created_at int(11) unsigned NOT NULL DEFAULT '0',
  PRIMARY KEY (userid, provider),
  UNIQUE KEY account (provider, account_id)
+) ENGINE=InnoDB";
+
+// Phần của passkey mà bảng của module users không ghi
+$sql_create_module[] = 'CREATE TABLE ' . $_t . "_passkeys (
+ passkey_id int(11) unsigned NOT NULL COMMENT 'id trong bảng passkey của module users',
+ userid mediumint(8) unsigned NOT NULL,
+ rp_id varchar(253) NOT NULL DEFAULT '' COMMENT 'Tên miền mà khóa thuộc về',
+ transports varchar(190) NOT NULL DEFAULT '',
+ can_copy tinyint(1) unsigned NOT NULL DEFAULT '0' COMMENT 'Khóa có đồng bộ sang máy khác được không',
+ PRIMARY KEY (passkey_id),
+ KEY userid (userid)
 ) ENGINE=InnoDB";
 
 // Mỗi cài đặt một dòng, vì trang cài đặt chỉ UPDATE. Thêm cài đặt mới thì thêm cả vào tệp SQL nâng cấp

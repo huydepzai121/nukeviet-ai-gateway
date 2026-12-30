@@ -3784,7 +3784,7 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
         .KeyCross => s.key_form.cross = !s.key_form.cross,
         .CopyGuide(back) => {
             let names = ["github", "discord", "oidc", "telegram", "linuxdo", "wechat"]
-            cmds.clipboard_write(if back { "${s.server()}/oauth/${names[s.option_tab.to_u64()]}" } else { s.server() })
+            cmds.clipboard_write(if back { "${s.origin}/oauth/${names[s.option_tab.to_u64()]}" } else { s.server() })
             toast(mut s, true, "Copied to clipboard", mut cmds)
         }
         .SignOut => {

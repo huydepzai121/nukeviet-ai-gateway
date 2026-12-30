@@ -14,7 +14,6 @@ if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
 }
 
-
 use NukeViet\Module\aigateway\Relay\Core;
 
 /**
@@ -222,7 +221,7 @@ final class Audit
             return false;
         }
         $params = match ($asked) {
-            'POST /api/user/passkey/verify/finish' => ['method' => 'passkey', 'scope' => (string) ($this->app->flows->find('passkey', $text('flow_token'))['scope'] ?? '')],
+            'POST /api/user/passkey/verify/finish' => ['method' => 'passkey', 'scope' => (string) ($this->app->flows->find('passkey', $text('flow_token'))['data']['scope'] ?? '')],
             'POST /api/verify' => ['method' => $text('method'), 'scope' => $text('scope')],
             'POST /api/oauth/email/bind/start', 'POST /api/oauth/email/bind' => ['provider' => 'email'],
             default => []
@@ -430,6 +429,32 @@ final class Audit
         $this->write([
             'user_id' => $id, 'username' => $name, 'actor_role' => $role, 'category' => 'login', 'action' => 'login', 'content' => 'Logged in successfully via ' . $way,
             'op' => Reply::encode(['action' => 'login', 'params' => ['method' => $way]]), 'login_method' => $way, 'method' => $method, 'route' => $route, 'status' => 200, 'success' => 1
+        ]);
+    }
+
+    /**
+     * Có người liên kết tài khoản ở dịch vụ khác
+     */
+    public function linked(Member $me, string $provider, bool $success): void
+    {
+        $this->byService($me, 'user.binding_bind', 'Account binding', ['provider' => $provider, 'success' => $success], $success);
+    }
+
+    /**
+     * Có người xác nhận thao tác bằng tài khoản đã liên kết
+     */
+    public function proved(Member $me, string $provider, string $scope): void
+    {
+        $this->byService($me, 'user.security_verify', 'Completed security verification', ['method' => 'oauth', 'provider' => $provider, 'scope' => $scope], true);
+    }
+
+    private function byService(Member $me, string $action, string $content, array $params, bool $success): void
+    {
+        $route = '/api/oauth/:provider';
+        $this->write([
+            'user_id' => $me->id, 'username' => $me->username, 'actor_role' => $me->role, 'category' => 'security', 'action' => $action, 'content' => $content,
+            'op' => Reply::encode(['action' => $action, 'params' => $params]), 'method' => 'GET', 'route' => $route, 'status' => 200, 'success' => (int) $success,
+            'audit_info' => Reply::encode(['method' => 'GET', 'route' => $route, 'path' => $route, 'status' => 200, 'success' => $success])
         ]);
     }
 

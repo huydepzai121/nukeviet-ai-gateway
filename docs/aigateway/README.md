@@ -117,7 +117,14 @@ Với stream, nên tắt buffering ở proxy (`proxy_buffering off`, `fastcgi_bu
 
 Mở `https://domain/console` (hoặc `https://domain/aigw.php/console` khi chưa có rule). Đây là giao diện của [blood-api-gateway](https://github.com/huydepzai121/blood-api-gateway), bản viết lại của [New API](https://github.com/QuantumNous/new-api), chạy trên API viết bằng PHP trong `src/modules/aigateway/Console`.
 
-Đang chuyển dần từng phần, mục nào chưa chuyển thì chưa hiện trong menu. Từ 5.0.09 đã có khóa API, kênh (thử, lấy danh sách model, xem số dư, sửa theo nhãn), model và nhà cung cấp, giá và nguồn đồng bộ giá, nhật ký dùng, nhật ký thao tác, bảng giá công khai. Từ 5.0.10 có thêm quản lý người dùng, xếp hạng, sân chơi, trò chuyện, thông tin hệ thống.
+Đang chuyển dần từng phần, mục nào chưa chuyển thì chưa hiện trong menu. Từ 5.0.09 đã có khóa API, kênh (thử, lấy danh sách model, xem số dư, sửa theo nhãn), model và nhà cung cấp, giá và nguồn đồng bộ giá, nhật ký dùng, nhật ký thao tác, bảng giá công khai. Từ 5.0.10 có thêm quản lý người dùng, xếp hạng, sân chơi, trò chuyện, thông tin hệ thống. Từ 5.0.11 có thêm gói đăng ký, mã đổi thưởng, thưởng giới thiệu, điểm danh, cổng Epay, Stripe, Creem, Waffo và các cách đăng nhập khác.
+
+Gói đăng ký, mã đổi thưởng, thưởng giới thiệu và cổng thanh toán chỉ chạy sau khi quản trị xác nhận điều khoản thanh toán (`payment_setting.compliance_confirmed`), giống bản gốc. Vài điểm cần biết:
+
+- **Tiền**: mọi khoản cộng trừ đều ghi vào module wallet. Site chưa điền Epay thì nút thanh toán trong console là các cổng của module wallet (SePay, VietQR, VNPAY...). Site đã điền Epay thì console dùng Epay và `Price` là tiền của Epay, các cổng của wallet vẫn dùng được ở trang ví của NukeViet.
+- **Đăng nhập bằng dịch vụ khác**: GitHub, Discord, LinuxDO, Telegram, WeChat, OIDC và nhà cung cấp tự thêm. Địa chỉ gọi về đăng ký với dịch vụ là `https://domain/console/oauth/<tên>` (`github`, `discord`, `linuxdo`, `telegram`, `oidc` hoặc slug tự đặt). Tài khoản mới tạo ở module users và theo quy định đăng ký ở đó, site để chế độ quản trị duyệt thì dịch vụ khác không tự mở tài khoản.
+- **Passkey**: dùng chung bảng khóa với module users nên đăng ký ở console thì trang thành viên cũng thấy. Nút gỡ passkey của console gỡ mọi passkey đăng nhập, giữ lại khóa bảo mật của xác thực hai bước. Tắt passkey trong console thì bước hai không đòi passkey nữa.
+- **Đổi email**: theo tùy chọn cho phép đổi email của module users. Ô đăng nhập của console nhận cả tên đăng nhập và email.
 
 - Đăng nhập, đăng ký, quên mật khẩu, xác thực 2 bước dùng chung tài khoản và quy định của module Thành viên: độ khó mật khẩu, khóa khi nhập sai nhiều lần, captcha, cho phép đăng ký hay không, nhóm mới. Đã đăng nhập ngoài site thì vào console không cần đăng nhập lại.
 - Quyền: quản trị tối cao và điều hành chung là Siêu quản trị viên, quản trị của module này là Quản trị viên, còn lại là thành viên. Đăng nhập quản trị ngay ở console vẫn qua danh sách IP, tường lửa và xác thực 2 bước của trang quản trị.
@@ -149,6 +156,7 @@ Một số phiên bản có thay đổi bảng dữ liệu. Module không tự c
 | 5.0.08 | `docs/aigateway/upgrade-5.0.08.sql` | Chuyển số dư cũ sang ví của module wallet. Phải chép mã mới và cài module wallet trước rồi mới chạy |
 | 5.0.09 | `docs/aigateway/upgrade-5.0.09.sql` | Bảng kênh, khóa, giá, nhật ký theo New API và chuyển dữ liệu cũ sang. Chép mã mới rồi chạy ngay |
 | 5.0.10 | `docs/aigateway/upgrade-5.0.10.sql` | Bảng máy chủ của trang System Info, bỏ hai cột mã truy cập của phiên console. Chép mã mới rồi chạy ngay |
+| 5.0.11 | `docs/aigateway/upgrade-5.0.11.sql` | Gói đăng ký, mã đổi thưởng, điểm danh, đơn hàng, liên kết tài khoản, passkey. Chép mã mới rồi chạy ngay |
 
 Khi lên 5.0.09, hệ số giá bán cũ được nhân sẵn vào giá của từng model và số ưu tiên của nhà cung cấp được đảo lại (số lớn chạy trước). Các bảng cũ `_upstreams`, `_keys`, `_models`, `_logs` được giữ nguyên để đối chiếu, xóa tay khi không cần nữa.
 

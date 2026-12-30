@@ -34,15 +34,25 @@ final class Proofs
     {
     }
 
-    private static function wrongScope(): Reply
+    public static function isScope(string $scope): bool
+    {
+        return in_array($scope, self::SCOPES, true);
+    }
+
+    public static function wrongScope(): Reply
     {
         return Reply::problem('SECURITY_PROOF_SCOPE_MISMATCH', 'Verification does not match this action.');
+    }
+
+    public static function wrongMethod(): Reply
+    {
+        return Reply::problem('SECURITY_PROOF_METHOD_MISMATCH', 'This verification method is not allowed for this action.');
     }
 
     /**
      * Một cách viết duy nhất cho mỗi thao tác
      */
-    private static function context(array $given): string
+    public static function context(array $given): string
     {
         $out = [];
         foreach (self::CONTEXT as $name => $empty) {
@@ -69,15 +79,47 @@ final class Proofs
         if (($scope === '2fa.disable' or $scope === '2fa.backup_codes.regenerate') and !$coded) {
             return Reply::problem('TWOFA_NOT_ENABLED', 'Two-factor authentication is not enabled.');
         }
-        if ($coded) {
-            $way = (new TwoStep($this->app))->way($me->id);
-        } elseif ($me->row['password'] === '') {
-            $way = ['method' => 'oauth', 'available' => false, 'reason' => 'No linked OAuth provider is available.'];
-        } else {
-            $way = ['method' => 'password', 'available' => true];
+        $keys = new Passkeys($this->app);
+        $ways = $this->steps($me->id, $coded);
+        $services = [];
+        if (!$ways and ($scope !== 'passkey.delete' or $keys->has($me->id))) {
+            if ($me->row['password'] !== '') {
+                $ways[] = ['method' => 'password', 'available' => true];
+            } else {
+                $services = (new Oauth($this->app))->proving($me);
+                $ways[] = $services ? ['method' => 'oauth', 'available' => true] : ['method' => 'oauth', 'available' => false, 'reason' => 'No linked OAuth provider is available.'];
+            }
+        }
+        if ($scope === 'passkey.register' and !$keys->on()) {
+            $ways = array_map(fn ($way) => ['method' => $way['method'], 'available' => false, 'reason' => $way['reason'] ?? Passkeys::OFF], $ways);
         }
 
-        return Reply::data(['scope' => $scope, 'methods' => [$way], 'oauth_providers' => [], 'password_encryption_enabled' => false]);
+        return Reply::data(['scope' => $scope, 'methods' => $ways, 'oauth_providers' => $services, 'password_encryption_enabled' => false]);
+    }
+
+    /**
+     * Những cách xác nhận ngoài mật khẩu mà người này đã đặt. Site tắt đăng nhập bằng passkey thì passkey không tính, để
+     * người đã tạo khóa ở trang của module users không bị chặn
+     *
+     * @param bool $coded Đã bật xác thực 2 bước
+     * @return array[]
+     */
+    public function steps(int $userid, bool $coded): array
+    {
+        $ways = $coded ? [(new TwoStep($this->app))->way($userid)] : [];
+        if ((new Passkeys($this->app))->helps($userid)) {
+            $ways[] = ['method' => 'passkey', 'available' => true];
+        }
+
+        return $ways;
+    }
+
+    /**
+     * Người này không có gì ở đây để xác nhận, nên phải dùng tài khoản đã liên kết ở dịch vụ khác
+     */
+    public function byService(Member $me): bool
+    {
+        return $me->row['password'] === '' && !$this->steps($me->id, !empty($me->row['active2step']));
     }
 
     public function verify(Member $me): Reply
@@ -91,8 +133,8 @@ final class Proofs
             return Reply::problem('SECURITY_VERIFICATION_FLOW_REQUIRED', 'This verification method requires its dedicated verification flow.');
         }
         $coded = !empty($me->row['active2step']);
-        if ($method !== ($coded ? '2fa' : 'password')) {
-            return Reply::problem('SECURITY_PROOF_METHOD_MISMATCH', 'This verification method is not allowed for this action.');
+        if ($method !== ($this->steps($me->id, $coded)[0]['method'] ?? 'password')) {
+            return self::wrongMethod();
         }
         $given = $this->app->req->body()['context'] ?? [];
         $context = self::context(is_array($given) ? $given : []);
@@ -101,6 +143,17 @@ final class Proofs
         } else {
             $this->password($me, $this->app->req->title('password'));
         }
+
+        return $this->give($me, $method, $scope, $context);
+    }
+
+    /**
+     * Mã xác nhận cho đúng một thao tác của phiên này
+     *
+     * @param string $context Kết quả của context()
+     */
+    public function give(Member $me, string $method, string $scope, string $context): Reply
+    {
         $token = $this->app->flows->open('proof', $me->id, ['scope' => $scope, 'context' => $context], self::SECONDS, $this->app->sessions->sid());
 
         return Reply::data(['proof_token' => $token, 'expires_at' => time() + self::SECONDS, 'method' => $method, 'scope' => $scope]);

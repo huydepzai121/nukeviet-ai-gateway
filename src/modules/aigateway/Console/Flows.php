@@ -75,6 +75,14 @@ final class Flows
         return $this->sql->exec('DELETE FROM ' . $this->table . ' WHERE hash=? AND kind=?', [self::hash($kind, $token), $kind]) === 1;
     }
 
+    /**
+     * Đổi dữ liệu của một mã, giữ nguyên giờ hết hạn và số lần sai
+     */
+    public function change(string $kind, string $token, array $data): void
+    {
+        $this->sql->exec('UPDATE ' . $this->table . ' SET data=? WHERE hash=? AND kind=?', [Reply::encode($data), self::hash($kind, $token), $kind]);
+    }
+
     public function miss(string $kind, string $token): void
     {
         $this->sql->exec('UPDATE ' . $this->table . ' SET tries=tries+1 WHERE hash=? AND kind=?', [self::hash($kind, $token), $kind]);

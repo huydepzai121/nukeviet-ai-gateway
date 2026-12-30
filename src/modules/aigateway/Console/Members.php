@@ -52,9 +52,26 @@ final class Members
             return null;
         }
         $member = new Member($row);
+        $member->linked = fn () => $this->links([$member->id])[$member->id] ?? [];
         $this->fillMoney($member);
 
         return $member;
+    }
+
+    /**
+     * Tài khoản ở dịch vụ khác của nhiều người
+     *
+     * @param int[] $ids
+     * @return array<int, array<string, string>>
+     */
+    private function links(array $ids): array
+    {
+        $out = [];
+        foreach ($ids ? $this->core->sql->all('SELECT userid, provider, account_id FROM ' . $this->core->table . '_bindings WHERE userid IN (' . implode(',', array_map('intval', $ids)) . ')') : [] as $row) {
+            $out[(int) $row['userid']][$row['provider']] = $row['account_id'];
+        }
+
+        return $out;
     }
 
     private function from(): string
@@ -85,13 +102,17 @@ final class Members
      */
     public function many(string $rest, array $args): array
     {
-        return array_map(function ($row) {
+        $rows = $this->core->sql->all('SELECT ' . self::COLUMNS . ', ' . $this->roleSql() . ' AS site_role' . $this->from() . $rest, $args);
+        $links = $this->links(array_column($rows, 'userid'));
+
+        return array_map(function ($row) use ($links) {
             $member = new Member($row);
+            $member->linked = $links[$member->id] ?? [];
             $member->role = (int) $row['site_role'];
             $this->fillMoney($member);
 
             return $member;
-        }, $this->core->sql->all('SELECT ' . self::COLUMNS . ', ' . $this->roleSql() . ' AS site_role' . $this->from() . $rest, $args));
+        }, $rows);
     }
 
     /**

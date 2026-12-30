@@ -230,8 +230,8 @@ pub fn RealmField.id(f: RealmField) -> str {
 
 /// The address to register for a provider called `slug`.
 pub fn State.realm_back(s: State, slug: str) -> str {
-    let site = if s.site.server_address.trim().is_empty() { s.tr("Site URL") } else { s.site.server_address.trim().clone() }
-    while site.ends_with("/") { site = site[0..site.len() - 1].clone() }
+    // The console lives below the site's address here, and the browser asks to be sent back to where the console is.
+    let site = if s.origin.is_empty() { s.tr("Site URL") } else { s.origin.clone() }
     "$site/oauth/${if slug.trim().is_empty() { "{slug}" } else { slug.trim() }}"
 }
 
