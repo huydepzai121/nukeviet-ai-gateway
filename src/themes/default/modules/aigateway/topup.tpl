@@ -19,7 +19,7 @@
             </div>
         </div>
 
-        {if $MODE eq 'wallet'}
+        {if not $ENABLED and $WALLET_URL}
         <section class="aigw-panel">
             <div class="aigw-panel-head"><h2 class="aigw-panel-title">{'wallet'|icon}<span>{$LANG->getModule('wallet_mode_title')}</span></h2></div>
             <div class="aigw-panel-body">
@@ -80,7 +80,7 @@
     </div>
 
     <div>
-        {if $MODE neq 'wallet'}
+        {if $ENABLED or not empty($HISTORY)}
         <section class="aigw-panel">
             <div class="aigw-panel-head"><h2 class="aigw-panel-title">{$LANG->getModule('topup_history')}</h2></div>
             {if empty($HISTORY)}

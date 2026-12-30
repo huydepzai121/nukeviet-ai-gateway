@@ -52,7 +52,7 @@ if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST' || $nv
         $sth = $db->prepare('SELECT COUNT(*) FROM ' . NV_USERS_GLOBALTABLE . ' u' . $where);
         $sth->execute($bind);
         $total = (int) $sth->fetchColumn();
-        $sth = $db->prepare('SELECT u.userid, u.username, u.email, u.first_name, u.last_name, b.balance FROM ' . NV_USERS_GLOBALTABLE . ' u LEFT JOIN ' . $aigw_table . '_balance b ON b.userid=u.userid' . $where . ' ORDER BY ' . ($q !== '' ? 'u.username ASC' : 'u.userid DESC') . ' LIMIT ' . $perPage . ' OFFSET ' . (($pageNum - 1) * $perPage));
+        $sth = $db->prepare('SELECT u.userid, u.username, u.email, u.first_name, u.last_name FROM ' . NV_USERS_GLOBALTABLE . ' u' . $where . ' ORDER BY ' . ($q !== '' ? 'u.username ASC' : 'u.userid DESC') . ' LIMIT ' . $perPage . ' OFFSET ' . (($pageNum - 1) * $perPage));
         $sth->execute($bind);
         $results = [];
         while ($r = $sth->fetch()) {
@@ -62,7 +62,7 @@ if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST' || $nv
                 'text' => $r['username'],
                 'email' => $r['email'],
                 'full_name' => $full,
-                'balance' => $aigw_billing->mode() === 'wallet' ? '' : nv_aigw_money((float) $r['balance'])
+                'balance' => nv_aigw_money($aigw_billing->available((int) $r['userid']))
             ];
         }
         nv_jsonOutput(['results' => $results, 'pagination' => ['more' => ($pageNum * $perPage) < $total]]);

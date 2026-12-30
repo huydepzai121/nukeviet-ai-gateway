@@ -171,10 +171,8 @@ $sql_create_module[] = 'CREATE TABLE ' . $_t . "_logs (
 // Số dư (chế độ ví nội bộ) và số tiền chờ quyết toán sang module wallet
 $sql_create_module[] = 'CREATE TABLE ' . $_t . "_balance (
  userid int(11) unsigned NOT NULL,
- balance decimal(20,4) NOT NULL DEFAULT '0.0000',
- total_topup decimal(20,4) NOT NULL DEFAULT '0.0000',
  total_spent decimal(20,4) NOT NULL DEFAULT '0.0000',
- wallet_pending decimal(20,4) NOT NULL DEFAULT '0.0000',
+ wallet_pending decimal(20,4) NOT NULL DEFAULT '0.0000' COMMENT 'VND chờ trừ vào ví',
  updated_time int(11) unsigned NOT NULL DEFAULT '0',
  PRIMARY KEY (userid)
 ) ENGINE=InnoDB";
@@ -249,7 +247,7 @@ $sql_create_module[] = 'CREATE TABLE ' . $_t . "_config (
 $sql_create_module[] = 'INSERT INTO ' . $_t . "_config (config_name, config_value) VALUES
 ('gateway_enabled', '1'),
 ('gateway_url', ''),
-('billing_mode', 'balance'),
+('billing_mode', 'wallet'),
 ('currency', 'VND'),
 ('usd_rate', '26000'),
 ('price_markup', '1.2'),

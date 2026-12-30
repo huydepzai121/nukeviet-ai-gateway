@@ -45,7 +45,7 @@ if ($nv_Request->isset_request('action', 'post')) {
         ['id' => $id, 'key' => $key, 'hint' => $hint] = Keys::create($db, $aigw_table, $userid, $title, $aigw_config, $limits);
         nv_insert_logs(NV_LANG_DATA, $module_name, 'Create API key', $title . ' (' . $hint . ')', $userid);
         // Quà tặng khi tạo khóa đầu tiên, mỗi thành viên một lần (ref không trùng)
-        if ($count === 0 and (float) $aigw_config['free_credit'] > 0 and $aigw_billing->mode() === 'balance') {
+        if ($count === 0 and (float) $aigw_config['free_credit'] > 0 and $aigw_billing->mode() !== 'none') {
             $aigw_billing->credit($userid, (float) $aigw_config['free_credit'], 'admin', 'free:' . $userid, $nv_Lang->getModule('free_credit_note'));
         }
         nv_jsonOutput(['status' => 'success', 'key' => $key, 'id' => $id]);

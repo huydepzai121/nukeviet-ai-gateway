@@ -1,0 +1,188 @@
+/**
+ * NukeViet Content Management System
+ * @version 5.x
+ * @author VINADES.,JSC <contact@vinades.vn>
+ * @copyright (C) 2018-2026 VINADES.,JSC. All rights reserved
+ * @license GNU/GPL version 2 or any later version
+ * @see https://github.com/nukeviet/module-wallet Module wallet 4.6.00, chỉnh cho NukeViet 5
+ */
+
+.mb-1 {
+    margin-bottom: 5px!important;
+}
+
+.hidden {
+    display: none;
+}
+
+.w60 {
+    width: 60px;
+}
+
+.w180 {
+    width: 180px;
+}
+
+.w250 {
+    width: 250px;
+}
+
+.form-control-fullwidth {
+    width: 100% !important;
+}
+
+.margin-bottom {
+    margin-bottom: 10px;
+}
+
+.mb0 {
+    margin-bottom: 0;
+}
+
+a.btn-default {
+    color: #333;
+}
+
+.payport-item {
+    border: 1px #ddd solid;
+    padding: 6px;
+    border-radius: 4px;
+    margin-bottom: 10px;
+}
+
+.payport-item a.im {
+    display: block;
+    margin-bottom: 10px;
+    height: 70px;
+    overflow: hidden;
+    text-align: center;
+}
+
+.payport-item img {
+    height: 100%;
+    width: auto;
+    max-width: 100%;
+    object-fit: contain;
+}
+
+.help-block-bottom {
+    margin-bottom: 0;
+    margin-top: 6px;
+    font-style: italic;
+}
+
+.money-exchange-count {
+    margin-top: 7px;
+}
+
+.money-exchange-count strong {
+    float: right;
+    color: red;
+}
+
+.payment-term {
+    padding: 10px;
+    max-height: 250px;
+    overflow: auto;
+    background-color: #eee;
+    margin-bottom: 10px;
+}
+
+.payment-term-label {
+    font-style: italic;
+    font-weight: normal;
+}
+
+.payment-term-label input {
+    margin-top: -2px;
+}
+
+#rechargeMoneyOther {
+    margin-top: 10px;
+}
+
+.paycollapse {
+    display: none;
+}
+
+.btn-group-pickbank {
+    display: block;
+}
+
+.mt-2 {
+    margin-top: 10px !important;
+}
+
+.btn-group-pickbank>.btn {
+    width: 100%;
+    text-overflow: ellipsis;
+    overflow: hidden;
+}
+
+.vietqr-image img {
+    width: 500px;
+    max-width: 100%;
+    height: auto;
+}
+
+.atm-logo-bank {
+    text-align: center;
+}
+
+.atm-logo-bank img {
+    width: 200px;
+    max-width: 100%;
+    height: auto;
+}
+
+.atm-bank-row {
+    display: flex;
+    align-items: center;
+    margin-bottom: 5px;
+}
+
+.atm-bank-row .lb {
+    flex: 0 0 120px;
+    max-width: 120px;
+}
+
+.atm-bank-row .vl {
+    flex-grow: 1;
+    flex-shrink: 1;
+    font-weight: 700;
+}
+
+.atm-bank-row .cp {
+    flex: 0 0 120px;
+    max-width: 120px;
+}
+
+/* PAY */
+@media (min-width: 768px) {
+    .wpay_submit {
+        margin-left: 180px;
+    }
+}
+
+@media (min-width: 992px) {
+    .mt-md-70 {
+        margin-top: 7px;
+    }
+}
+
+.visible-sm-block, .visible-md-block, .visible-md-block {
+    display: none !important;
+}
+
+/* Fix Chủ động các lỗi CSS NukeViet */
+@media (min-width: 1200px) {
+    .visible-lg-block {
+        display: block !important;
+    }
+}
+
+@media (max-width: 991px) and (min-width: 768px) {
+    .visible-sm-block {
+        display: block !important;
+    }
+}

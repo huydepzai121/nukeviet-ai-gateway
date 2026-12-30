@@ -39,7 +39,7 @@ $is_post = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST'
 if ($is_post || $nv_Request->isset_request('saveconfig', 'post')) {
     nv_aigw_admin_check();
     $groups = array_map('intval', $nv_Request->get_typed_array('allowed_groups', 'post', 'int', []));
-    $mode = $nv_Request->get_title('billing_mode', 'post', 'balance');
+    $mode = $nv_Request->get_title('billing_mode', 'post', 'wallet');
     $gatewayUrl = trim($nv_Request->get_title('gateway_url', 'post', ''));
     if ($gatewayUrl !== '' and !preg_match('#^https?://[^\s]+$#i', $gatewayUrl)) {
         nv_jsonOutput(['status' => 'error', 'input' => 'gateway_url', 'mess' => $nv_Lang->getModule('url_invalid')]);
@@ -48,7 +48,7 @@ if ($is_post || $nv_Request->isset_request('saveconfig', 'post')) {
     $new = [
         'gateway_enabled' => (int) $nv_Request->get_bool('gateway_enabled', 'post', false),
         'gateway_url' => rtrim($gatewayUrl, '/'),
-        'billing_mode' => in_array($mode, ['balance', 'wallet', 'none'], true) ? $mode : 'balance',
+        'billing_mode' => $mode === 'none' ? 'none' : 'wallet',
         'currency' => in_array($cur = strtoupper($nv_Request->get_title('currency', 'post', 'VND')), ['VND', 'USD'], true) ? $cur : 'VND',
         'usd_rate' => max(0.0001, $nv_Request->get_float('usd_rate', 'post', 26000)),
         'price_markup' => max(0, $nv_Request->get_float('price_markup', 'post', 1)),

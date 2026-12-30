@@ -24,7 +24,7 @@ final class Site
      */
     private const NOT_READY = [
         'nav.pricing', 'nav.rankings', 'side.chat', 'side.admin', 'side.drawing', 'side./playground', 'side./chat', 'side./keys', 'side./usage-logs/common',
-        'side./usage-logs/audit', 'side./usage-logs/task', 'side./wallet', 'side./channels', 'side./models/metadata', 'side./users',
+        'side./usage-logs/audit', 'side./usage-logs/task', 'side./channels', 'side./models/metadata', 'side./users',
         'side./redemption-codes', 'side./subscriptions', 'side./system-info', 'side./task-plugins', 'side./request-processing',
         'side./system-settings'
     ];

@@ -107,7 +107,7 @@
                     <div class="card-body">
                         <label class="form-label">{$LANG->getModule('billing_mode')}</label>
                         <div class="row g-2 mb-3">
-                            {foreach from=['balance', 'wallet', 'none'] item=bm}
+                            {foreach from=['wallet', 'none'] item=bm}
                             <div class="col-md-4">
                                 <input type="radio" class="btn-check" name="billing_mode" id="cfg-bm-{$bm}" value="{$bm}"{if $CONFIG.billing_mode eq $bm} checked{/if}>
                                 <label class="btn btn-outline-secondary w-100 h-100 text-start" for="cfg-bm-{$bm}">

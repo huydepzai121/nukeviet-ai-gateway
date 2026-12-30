@@ -24,7 +24,7 @@ class Settings
     public const DEFAULTS = [
         'gateway_enabled' => '1',
         'gateway_url' => '',
-        'billing_mode' => 'balance',
+        'billing_mode' => 'wallet',
         'currency' => 'VND',
         'usd_rate' => '26000',
         'price_markup' => '1',

@@ -1,0 +1,59 @@
+<?php
+
+/**
+ * NukeViet Content Management System
+ * @version 5.x
+ * @author VINADES.,JSC <contact@vinades.vn>
+ * @copyright (C) 2018-2026 VINADES.,JSC. All rights reserved
+ * @license GNU/GPL version 2 or any later version
+ * @see https://github.com/nukeviet/module-wallet Module wallet 4.6.00, chỉnh cho NukeViet 5
+ */
+
+if (!defined('NV_IS_MOD_WALLET')) {
+    exit('Stop!!!');
+}
+
+$request_data = [];
+$request_data['code'] = $nv_Request->get_title('code', 'get', '');
+$request_data['money'] = $nv_Request->get_title('money', 'get', '');
+$request_data['unit'] = $nv_Request->get_title('unit', 'get', '');
+$request_data['info'] = $nv_Request->get_string('info', 'get', '');
+$request_data['checksum'] = $nv_Request->get_title('checksum', 'get', '');
+
+// Loại giao dịch
+$responseData['ordertype'] = (preg_match('/^GD/', $request_data['code']) ? 'recharge' : 'pay');
+
+// ID giao dịch nếu nạp tiền hoặc là ID đơn hàng nếu thanh toán cho các module khác
+$responseData['orderid'] = intval(str_replace('GD', '', str_replace('WP', '', $request_data['code'])));
+
+// Thời điểm giao dịch
+$responseData['transaction_time'] = NV_CURRENTTIME;
+
+if ($responseData['orderid'] < 0 or $responseData['orderid'] > 9999999999) {
+    $error = $nv_Lang->getModule('transition_no_exists');
+} else {
+    /*
+     * Xác định giao dịch đã lưu trước trong CSDL
+     */
+    $stmt = $db->prepare("SELECT * FROM " . $db_config['prefix'] . "_" . $module_data . "_transaction WHERE id = :id");
+    $stmt->bindParam(':id', $responseData['orderid'], PDO::PARAM_STR);
+    $stmt->execute();
+    $__order_info = $stmt->fetch();
+
+    if (empty($__order_info)) {
+        $error = $nv_Lang->getModule('transition_no_exists');
+    } else {
+        // Lấy lại transaction_data từ CSDL
+        $responseData['transaction_data'] = $__order_info['transaction_data'];
+
+        // Tính lại checksum để đối chiếu
+        $checksum_str = $request_data['code'] . $request_data['money'] . $request_data['unit'] . $request_data['info'] . $__order_info['tokenkey'];
+        $checksum = hash('sha256', $checksum_str);
+
+        if ($checksum === $request_data['checksum']) {
+            $responseData['transaction_status'] = $__order_info['transaction_status'];
+        } else {
+            $responseData['transaction_status'] = 5;
+        }
+    }
+}

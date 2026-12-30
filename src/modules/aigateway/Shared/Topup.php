@@ -34,7 +34,7 @@ class Topup
 
     public function enabled(): bool
     {
-        return !empty($this->config['topup_enabled']) and $this->billing->mode() === 'balance'
+        return !empty($this->config['topup_enabled']) and $this->billing->mode() === 'wallet' and $this->billing->walletReady()
             and $this->config['bank_code'] !== '' and $this->config['bank_account'] !== '';
     }
 
@@ -97,7 +97,7 @@ class Topup
         if (empty($topup) or (int) $topup['status'] === 1 or (int) $topup['status'] === 3) {
             return false;
         }
-        if (!$this->billing->credit((int) $topup['userid'], $paid, 'topup', $ref, $note)) {
+        if (!$this->billing->creditVnd((int) $topup['userid'], $paid, 'topup', $ref, $note)) {
             return false;
         }
         $sth = $this->db->prepare('UPDATE ' . $this->table . '_topups SET status=1, paid_amount=:p, gateway_ref=:r, paid_time=:t WHERE id=:id');
