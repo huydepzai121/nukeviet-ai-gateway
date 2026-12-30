@@ -1,3 +1,18 @@
+<?php
+
+/**
+ * NukeViet AI Gateway
+ * @version 5.x
+ * @license GNU/AGPL version 3, chuyển từ New API (https://github.com/QuantumNous/new-api) qua blood-api-gateway và đã sửa cho NukeViet
+ */
+
+declare(strict_types=1);
+
+namespace NukeViet\Module\aigateway\Relay;
+
+if (!defined('NV_MAINFILE')) {
+    exit('Stop!!!');
+}
 
 /**
  * Các cài đặt quyết định cách viết một yêu cầu gửi nhà cung cấp
