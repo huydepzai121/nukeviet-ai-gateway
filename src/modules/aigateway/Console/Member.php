@@ -112,7 +112,7 @@ final class Member
             'DeletedAt' => null,
             'linux_do_id' => '',
             'setting' => $this->setting ? Reply::encode($this->setting) : '',
-            'stripe_customer' => '',
+            'stripe_customer' => (string) ($this->row['stripe_customer'] ?? ''),
             'created_at' => (int) $this->row['regdate'],
             'last_login_at' => (int) $this->row['last_login']
         ];
@@ -152,7 +152,7 @@ final class Member
             'oidc_id' => '',
             'telegram_id' => '',
             'wechat_id' => '',
-            'stripe_customer' => '',
+            'stripe_customer' => (string) ($this->row['stripe_customer'] ?? ''),
             'permissions' => $this->isAdmin() ? [
                 'admin_permissions' => [
                     'audit' => ['read' => true],

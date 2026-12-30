@@ -117,6 +117,7 @@ final class Register
      */
     public function sendCode(): Reply
     {
+        Guard::captcha($this->app, 'r');
         $why = $this->closed();
         if ($why !== '') {
             return Reply::refuse($why);
@@ -129,7 +130,6 @@ final class Register
         if ($why !== '') {
             return Reply::refuse($why);
         }
-        Guard::captcha($this->app, 'r');
         $this->slowDown($address);
         // Địa chỉ đã có tài khoản vẫn nhận cùng câu trả lời
         $kept = $address;
@@ -337,6 +337,7 @@ final class Register
      */
     public function sendReset(): Reply
     {
+        Guard::captcha($this->app, 'p');
         if (!$this->app->options->on('PasswordLoginEnabled')) {
             return Reply::refuse('Password login has been disabled by administrator');
         }
@@ -347,7 +348,6 @@ final class Register
         if (Auth::mustUseSite()) {
             return Reply::redirect((new Auth($this->app))->siteUrl('lostpass'), 'Redirecting');
         }
-        Guard::captcha($this->app, 'p');
         $this->slowDown($address);
         if ($this->app->members->first('u.email=? AND u.active=1', [$address]) !== null) {
             $code = Text::random(32);

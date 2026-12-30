@@ -14,7 +14,6 @@ if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
 }
 
-
 use NukeViet\Module\aigateway\Console\Groups;
 use NukeViet\Module\aigateway\Console\Members;
 use NukeViet\Module\aigateway\Console\Options;
@@ -35,6 +34,7 @@ final class Core
     public Funds $funds;
     public Books $books;
     public Members $members;
+    public Subs $subs;
 
     /**
      * @param string $table Tiền tố bảng của module, ví dụ nv5_aigateway
@@ -54,6 +54,7 @@ final class Core
         $this->funds = new Funds($this);
         $this->books = new Books($this);
         $this->members = new Members($this, $moduleAdmins);
+        $this->subs = new Subs($this);
     }
 
     /**

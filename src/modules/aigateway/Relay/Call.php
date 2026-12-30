@@ -14,7 +14,6 @@ if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
 }
 
-
 /**
  * Một cuộc gọi tới nhà cung cấp
  */
@@ -22,6 +21,8 @@ final class Call
 {
     /** @var array<string, string> */
     public array $headers = ['Content-Type' => 'application/json'];
+    /** @var array<string, string> Header của câu trả lời, tên viết thường, có sau khi gọi send() */
+    public array $heard = [];
 
     public function __construct(public string $url, public string $body = '', public string $method = 'POST')
     {
@@ -80,6 +81,13 @@ final class Call
     {
         $ch = $this->handle(10, $seconds);
         $body = '';
+        $this->heard = [];
+        curl_setopt($ch, CURLOPT_HEADERFUNCTION, function ($ch, $line) {
+            [$name, $value] = explode(':', $line, 2) + ['', ''];
+            $this->heard[strtolower(trim($name))] = trim($value);
+
+            return strlen($line);
+        });
         curl_setopt($ch, CURLOPT_WRITEFUNCTION, function ($ch, $chunk) use (&$body, $most) {
             $body .= $chunk;
 

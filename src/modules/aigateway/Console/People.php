@@ -14,7 +14,6 @@ if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
 }
 
-
 use NukeViet\Module\aigateway\Relay\Books;
 use NukeViet\Module\users\Shared\Emails;
 
@@ -401,7 +400,7 @@ final class People
             foreach (['_groups_users', '_openid', '_info', '_oldpass', '_login', '_passkey', '_backupcodes', '_deleted', ''] as $name) {
                 $sql->exec('DELETE FROM ' . $users . $name . ' WHERE userid=?', [$u->id]);
             }
-            foreach (['_tokens', '_members', '_sessions', '_flows'] as $name) {
+            foreach (['_tokens', '_members', '_sessions', '_flows', '_checkins', '_subscriptions', '_bindings'] as $name) {
                 $sql->exec('DELETE FROM ' . $this->app->table . $name . ' WHERE userid=?', [$u->id]);
             }
         });

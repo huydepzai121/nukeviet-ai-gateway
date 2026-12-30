@@ -30,7 +30,7 @@ final class App
     /**
      * Bản của module, giao diện hiện ở góc trang. Đổi cùng version.php
      */
-    public const VERSION = '5.0.10';
+    public const VERSION = '5.0.11';
 
     public Members $members;
     public Options $options;
@@ -83,6 +83,24 @@ final class App
     }
 
     /**
+     * Địa chỉ đầy đủ của một trang console
+     */
+    public function pageUrl(string $path): string
+    {
+        return NV_MY_DOMAIN . $this->base . $path;
+    }
+
+    /**
+     * Địa chỉ mà dịch vụ ngoài gọi về, theo ô "Callback address" khi quản trị có điền
+     */
+    public function callbackUrl(string $path): string
+    {
+        $own = rtrim(trim($this->options->get('CustomCallbackAddress')), '/');
+
+        return $own === '' ? $this->pageUrl($path) : $own . (str_ends_with($own, $this->base) ? '' : $this->base) . $path;
+    }
+
+    /**
      * Quản trị viên bỏ không quá số giây này thì phải xác nhận lại mật khẩu
      */
     public function adminIdleSeconds(): int
@@ -123,6 +141,10 @@ final class App
     {
         $path = rtrim($this->req->path, '/');
         $route = $this->req->method . ' ' . $path;
+        $told = $this->heard($route);
+        if ($told !== null) {
+            return $told;
+        }
         if ($this->req->method !== 'GET' and !$this->sameOrigin()) {
             return Reply::forbidden();
         }
@@ -167,6 +189,7 @@ final class App
         $account = new Account($this, $me);
         $twoStep = new TwoStep($this);
         $funds = new Funds($this);
+        [$plans, $stripe, $gates] = [new Plans($this), new Stripe($this), new Gates($this)];
         $keys = new ApiKeys($this, $me);
         $mine = new Logbook($this, $me);
         $own = match ($route) {
@@ -178,6 +201,24 @@ final class App
             'GET /api/user/topup/self' => fn () => $funds->orders($me),
             'GET /api/user/topup' => fn () => $me->isAdmin() ? $funds->orders(null) : Reply::forbidden(),
             'POST /api/user/topup/complete' => fn () => $me->isAdmin() ? $funds->complete($me) : Reply::forbidden(),
+            'POST /api/user/topup' => fn () => (new Codes($this))->redeem($me),
+            'GET /api/user/checkin' => fn () => (new Checkin($this, $me))->status(),
+            'POST /api/user/checkin' => fn () => (new Checkin($this, $me))->go(),
+            'POST /api/user/stripe/amount' => fn () => $stripe->quote($me),
+            'POST /api/user/stripe/pay' => fn () => $stripe->pay($me),
+            'POST /api/user/creem/pay' => fn () => $gates->payCreem($me),
+            'POST /api/user/waffo/amount' => fn () => $gates->quote($me, false),
+            'POST /api/user/waffo/pay' => fn () => $gates->payWaffo($me),
+            'POST /api/user/waffo-pancake/amount' => fn () => $gates->quote($me, true),
+            'POST /api/user/waffo-pancake/pay' => fn () => $gates->payPancake($me),
+            'GET /api/subscription/plans' => fn () => $plans->list(false),
+            'GET /api/subscription/self' => fn () => $plans->own($me),
+            'PUT /api/subscription/self/preference' => fn () => $plans->prefer($me),
+            'POST /api/subscription/balance/pay' => fn () => $plans->buy($me),
+            'POST /api/subscription/epay/pay' => fn () => $plans->buyOnline($me),
+            'POST /api/subscription/stripe/pay' => fn () => $stripe->payPlan($me),
+            'POST /api/subscription/creem/pay' => fn () => $gates->payPlan($me, true),
+            'POST /api/subscription/waffo-pancake/pay' => fn () => $gates->payPlan($me, false),
             'POST /api/user/amount' => fn () => $funds->quote($me),
             'POST /api/user/pay' => fn () => $funds->pay($me),
             'POST /api/user/aff_transfer' => fn () => $funds->takeRewards($me),
@@ -228,11 +269,36 @@ final class App
         if (str_starts_with($path, '/api/system-task/') or str_starts_with($path, '/api/system-info/')) {
             return $me->isRoot() ? $this->systemRoute($route) : Reply::forbidden();
         }
-        if (preg_match('#^/api/(channel|log|group|user|redemption|data|option|models|vendors|ratio_sync)(/|$)#', $path)) {
+        if (preg_match('#^/api/(channel|log|group|user|redemption|data|option|models|vendors|ratio_sync|subscription/admin)(/|$)#', $path)) {
             return $me->isAdmin() ? $this->adminRoute($route, $me) : Reply::forbidden();
         }
 
         return Reply::missing($route);
+    }
+
+    /**
+     * Lời gọi về của các cổng thanh toán. Cổng nào cũng có chữ ký riêng nên không xét trang gửi
+     */
+    private function heard(string $route): ?Reply
+    {
+        [$get, $post] = [fn () => $this->req->rawQuery(), fn () => $this->req->raw()];
+        $do = match ($route) {
+            'GET /api/user/epay/notify' => fn () => (new Funds($this))->epayNews($get()),
+            'POST /api/user/epay/notify' => fn () => (new Funds($this))->epayNews($post()),
+            'GET /api/subscription/epay/notify' => fn () => (new Plans($this))->epayNews($get()),
+            'POST /api/subscription/epay/notify' => fn () => (new Plans($this))->epayNews($post()),
+            'GET /api/subscription/epay/return' => fn () => (new Plans($this))->epayReturn($get()),
+            'POST /api/subscription/epay/return' => fn () => (new Plans($this))->epayReturn($post()),
+            'POST /api/stripe/webhook' => fn () => (new Stripe($this))->news(),
+            'POST /api/creem/webhook' => fn () => (new Gates($this))->creemNews(),
+            'POST /api/waffo/webhook' => fn () => (new Gates($this))->waffoNews(),
+            default => null
+        };
+        if ($do === null and preg_match('#^POST /api/waffo-pancake/webhook/(\w{1,20})$#', $route, $m)) {
+            $do = fn () => (new Gates($this))->pancakeNews($m[1]);
+        }
+
+        return $do === null ? null : $do();
     }
 
     /**
@@ -269,6 +335,9 @@ final class App
         $models = new Catalogue($this);
         $logs = new Logbook($this, null);
         $people = new People($this, $me);
+        $codes = new Codes($this);
+        $plans = new Plans($this);
+        $gates = new Gates($this);
         $root = fn (callable $do) => fn () => $me->isRoot() ? $do() : Reply::forbidden();
         $do = match ($route) {
             'GET /api/group' => fn () => Reply::data(array_map('strval', array_keys($this->core->groups->all()))),
@@ -314,6 +383,19 @@ final class App
             'GET /api/vendors', 'GET /api/vendors/search' => fn () => $models->listVendors(),
             'POST /api/vendors' => fn () => $models->saveVendor(true),
             'PUT /api/vendors' => fn () => $models->saveVendor(false),
+            'GET /api/redemption', 'GET /api/redemption/search' => fn () => $codes->list(),
+            'POST /api/redemption' => fn () => $codes->add($me),
+            'PUT /api/redemption' => fn () => $codes->update(),
+            'DELETE /api/redemption/invalid', 'POST /api/redemption/invalid/clear' => fn () => $codes->deleteDead(),
+            'POST /api/redemption/batch' => fn () => $codes->deleteMany(),
+            'GET /api/subscription/admin/plans' => fn () => $plans->list(true),
+            'POST /api/subscription/admin/plans' => fn () => $plans->save(0),
+            'POST /api/subscription/admin/bind' => fn () => $plans->grant(0),
+            'GET /api/option/waffo-pancake/catalog', 'POST /api/option/waffo-pancake/catalog' => $root(fn () => $gates->shops()),
+            'POST /api/option/waffo-pancake/pair' => $root(fn () => $gates->pair()),
+            'POST /api/option/waffo-pancake/save' => $root(fn () => $gates->savePancake()),
+            'POST /api/option/waffo-pancake/subscription-product' => $root(fn () => $gates->newPlanItem()),
+            'GET /api/option/waffo-pancake/subscription-product-options' => $root(fn () => $gates->shopItems()),
             'GET /api/ratio_sync/channels' => $root(fn () => (new Quotes($this))->sources()),
             'POST /api/ratio_sync/fetch' => $root(fn () => (new Quotes($this))->fetch()),
             'POST /api/option/model_pricing' => $root(fn () => (new Quotes($this))->save()),
@@ -341,6 +423,16 @@ final class App
             'DELETE /api/user/:id', 'POST /api/user/:id/delete' => fn () => $people->delete($id),
             'DELETE /api/user/:id/2fa', 'POST /api/user/:id/2fa/disable' => fn () => $people->dropTwoStep($id),
             'DELETE /api/user/:id/reset_passkey', 'POST /api/user/:id/reset_passkey' => fn () => $people->dropPasskeys($id),
+            'GET /api/redemption/:id' => fn () => $codes->show($id),
+            'DELETE /api/redemption/:id', 'POST /api/redemption/:id/delete' => fn () => $codes->delete($id),
+            'PUT /api/subscription/admin/plans/:id' => fn () => $plans->save($id),
+            'PATCH /api/subscription/admin/plans/:id', 'POST /api/subscription/admin/plans/:id/status' => fn () => $plans->switch($id),
+            'POST /api/subscription/admin/plans/:id/subscriptions/reset' => fn () => $plans->refill($me, 0, $id),
+            'GET /api/subscription/admin/users/:id/subscriptions' => fn () => $plans->of($id),
+            'POST /api/subscription/admin/users/:id/subscriptions' => fn () => $plans->grant($id),
+            'POST /api/subscription/admin/users/:id/subscriptions/reset' => fn () => $plans->refill($me, $id, 0),
+            'POST /api/subscription/admin/user_subscriptions/:id/invalidate' => fn () => $plans->finish($id, false),
+            'DELETE /api/subscription/admin/user_subscriptions/:id', 'POST /api/subscription/admin/user_subscriptions/:id/delete' => fn () => $plans->finish($id, true),
             'DELETE /api/models/:id', 'POST /api/models/:id/delete' => fn () => $models->delete($me, $id),
             'DELETE /api/vendors/:id', 'POST /api/vendors/:id/delete' => fn () => $models->deleteVendor($id),
             default => null

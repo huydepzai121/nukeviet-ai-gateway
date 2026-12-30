@@ -24,7 +24,7 @@ final class Site
      */
     private const NOT_READY = [
         'side.drawing', 'side./usage-logs/task',
-        'side./redemption-codes', 'side./subscriptions', 'side./task-plugins', 'side./request-processing', 'side./system-settings'
+        'side./task-plugins', 'side./request-processing', 'side./system-settings'
     ];
 
     public function __construct(private App $app)
@@ -72,7 +72,7 @@ final class Site
             'custom_currency_exchange_rate' => $o->float('general_setting.custom_currency_exchange_rate'),
             'price' => $o->float('Price'),
             'usd_exchange_rate' => $o->float('USDExchangeRate'),
-            'stripe_unit_price' => 8,
+            'stripe_unit_price' => $o->float('StripeUnitPrice'),
             'self_use_mode_enabled' => $o->on('SelfUseModeEnabled'),
             'demo_site_enabled' => $o->on('DemoSiteEnabled'),
             'register_enabled' => $canRegister && $o->on('RegisterEnabled'),
@@ -102,7 +102,7 @@ final class Site
             'passkey_login' => false,
             'quota_remind_enabled' => $o->on('QuotaRemindEnabled'),
             'quota_remind_threshold' => $o->int('QuotaRemindThreshold'),
-            'checkin_enabled' => false,
+            'checkin_enabled' => $o->on('checkin_setting.enabled') && (new Funds($this->app))->hasWallet(),
             'default_collapse_sidebar' => $o->on('DefaultCollapseSidebar'),
             'user_agreement_enabled' => trim($o->get('legal.user_agreement')) !== '',
             'privacy_policy_enabled' => trim($o->get('legal.privacy_policy')) !== '',

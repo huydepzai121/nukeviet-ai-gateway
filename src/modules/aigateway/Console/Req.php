@@ -57,12 +57,28 @@ final class Req
     }
 
     /**
+     * Thân yêu cầu nguyên văn, dùng để kiểm tra chữ ký của dịch vụ gọi tới
+     */
+    public function raw(): string
+    {
+        return (string) file_get_contents('php://input');
+    }
+
+    /**
+     * Phần tham số trên địa chỉ, nguyên văn. Lấy từ địa chỉ mà bên gọi dùng vì quy tắc viết lại địa chỉ có thể thêm tham số
+     */
+    public function rawQuery(): string
+    {
+        return explode('?', (string) ($_SERVER['REQUEST_URI'] ?? ''), 2)[1] ?? '';
+    }
+
+    /**
      * Thân yêu cầu dạng JSON
      */
     public function body(): array
     {
         if ($this->json === null) {
-            $raw = (string) file_get_contents('php://input');
+            $raw = $this->raw();
             $value = $raw === '' ? [] : json_decode($raw, true, 64);
             if (!is_array($value)) {
                 Stop::refuse('Invalid parameters');

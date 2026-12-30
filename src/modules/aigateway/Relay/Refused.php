@@ -14,13 +14,15 @@ if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
 }
 
-
 /**
  * Yêu cầu bị từ chối trước khi hỏi kênh nào
  */
 final class Refused extends \RuntimeException
 {
-    public function __construct(public int $status, public string $reason, string $message)
+    /**
+     * @param bool $final Đổi nguồn tiền cũng không cho qua được, ví dụ khóa đã hết hạn mức
+     */
+    public function __construct(public int $status, public string $reason, string $message, public bool $final = false)
     {
         parent::__construct($message);
     }

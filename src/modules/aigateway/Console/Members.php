@@ -22,7 +22,7 @@ use NukeViet\Module\aigateway\Relay\Core;
 final class Members
 {
     private const COLUMNS = 'u.userid, u.username, u.password, u.email, u.first_name, u.last_name, u.gender, u.active, u.active2step, u.secretkey, u.sec_keys, u.in_groups, u.regdate, u.last_login, u.last_agent, u.last_ip, u.last_openid, u.language, u.pass_creation_time, u.delete_at, u.photo, u.group_id, u.idsite,
-        m.display_name, m.grp, m.setting, m.remark, m.aff_code, m.aff_count, m.aff_quota, m.aff_history, m.inviter_id';
+        m.display_name, m.grp, m.setting, m.remark, m.aff_code, m.aff_count, m.aff_quota, m.aff_history, m.inviter_id, m.stripe_customer';
 
     /**
      * @param string $moduleAdmins Mã các quản trị của module, cách nhau bằng dấu phẩy
@@ -41,7 +41,13 @@ final class Members
      */
     public function first(string $where, array $args): ?Member
     {
-        $row = $this->core->sql->row('SELECT ' . self::COLUMNS . ' FROM ' . $this->core->users . ' u LEFT JOIN ' . $this->core->table . '_members m ON m.userid=u.userid WHERE ' . $where . ' LIMIT 1', $args);
+        $sql = 'SELECT ' . self::COLUMNS . ', (SELECT MIN(s.end_time) FROM ' . $this->core->subs->table . " s WHERE s.userid=u.userid AND s.status='active') AS sub_end FROM " . $this->core->users . ' u LEFT JOIN ' . $this->core->table . '_members m ON m.userid=u.userid WHERE ' . $where . ' LIMIT 1';
+        $row = $this->core->sql->row($sql, $args);
+        if ($row !== null and $row['sub_end'] !== null and $row['sub_end'] <= time()) {
+            // Gói vừa hết hạn có thể đưa người này về nhóm cũ
+            $this->core->subs->tend((int) $row['userid']);
+            $row = $this->core->sql->row($sql, $args);
+        }
         if ($row === null) {
             return null;
         }

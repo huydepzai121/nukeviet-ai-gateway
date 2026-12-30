@@ -590,17 +590,16 @@ class Kernel
         $channel = (int) ($up['id'] ?? 0);
         $prompt = (int) ($usage['input'] + $usage['cache_read'] + $usage['cache_write']);
         $special = $core->groups->special($own, $group);
-        $other = [
+        $hold = $this->hold;
+        $other = fn (int $moved) => [
             'admin_info' => ['usage_billing_path' => 'upstream', 'use_channel' => $channel ? [(string) $channel] : []]
-        ] + ($up !== null && $up['api_format'] === 'anthropic' ? ['claude' => true] : []) + $this->hold->about() + [
+        ] + ($up !== null && $up['api_format'] === 'anthropic' ? ['claude' => true] : []) + $hold->about($moved) + [
             'cache_ratio' => $price->cache, 'cache_tokens' => (int) $usage['cache_read'], 'completion_ratio' => $price->completion, 'frt' => $first >= 0 ? $first : -1000,
             'group_ratio' => $special ?? $core->groups->factor($group), 'model_price' => $price->perCall, 'model_ratio' => $price->model, 'request_path' => $this->path, 'user_group_ratio' => $special ?? -1
-        ] + Books::cacheFacts(new \NukeViet\Module\aigateway\Relay\Usage($prompt, 0, 0, (int) $usage['cache_write']), $price, true) + array_filter(['combo' => $isCombo ? $model : '', 'units' => $usage['units'], 'endpoint' => $endpoint]);
-        if (($up['upstream_model'] ?? '') !== '' and $up['upstream_model'] !== $name) {
-            $other += ['is_model_mapped' => true, 'upstream_model_name' => $up['upstream_model']];
-        }
-        $core->sql->atomic(function () use ($core, $key, $quota, $ok, $channel, $name, $usage, $prompt, $took, $stream, $group, $other, $statusCode, $result) {
-            $core->funds->settle($this->hold, (int) $key['userid'], (int) $key['id'], $quota, $this->rid, $ok ? 1 : 0);
+        ] + Books::cacheFacts(new \NukeViet\Module\aigateway\Relay\Usage($prompt, 0, 0, (int) $usage['cache_write']), $price, true) + array_filter(['combo' => $isCombo ? $model : '', 'units' => $usage['units'], 'endpoint' => $endpoint])
+            + (in_array($up['upstream_model'] ?? '', ['', $name], true) ? [] : ['is_model_mapped' => true, 'upstream_model_name' => $up['upstream_model']]);
+        $core->sql->atomic(function () use ($core, $key, $quota, $ok, $channel, $name, $usage, $prompt, $took, $stream, $group, $other, $hold, $statusCode, $result) {
+            $moved = $core->funds->settle($hold, (int) $key['userid'], (int) $key['id'], $quota, $this->rid, $ok ? 1 : 0);
             $this->hold = null;
             if ($ok) {
                 $core->sql->exec('UPDATE ' . $this->table . '_relay_hits SET ok=1 WHERE userid=? AND ok=0 ORDER BY id DESC LIMIT 1', [(int) $key['userid']]);
@@ -611,7 +610,7 @@ class Kernel
                     'userid' => (int) $key['userid'], 'type' => $ok ? Books::CONSUME : Books::ERROR, 'content' => $ok ? '' : mb_substr('status_code=' . $statusCode . ', ' . $result['message'], 0, 1000),
                     'username' => $key['user']->username, 'token_name' => $key['token']->name, 'model_name' => $name, 'quota' => $quota, 'prompt_tokens' => $prompt,
                     'completion_tokens' => (int) $usage['output'], 'use_time' => intdiv($took, 1000), 'is_stream' => $stream, 'channel_id' => $channel, 'token_id' => (int) $key['id'],
-                    'grp' => $group, 'ip' => $core->ip, 'request_id' => $this->rid, 'other' => $other
+                    'grp' => $group, 'ip' => $core->ip, 'request_id' => $this->rid, 'other' => $other($moved)
                 ]);
             }
         });
