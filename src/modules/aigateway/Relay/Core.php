@@ -42,8 +42,9 @@ final class Core
      * @param \NukeViet\Core\Encryption $crypt
      * @param array  $config Cấu hình module, xem Shared\Settings
      * @param string $moduleAdmins Mã các quản trị của module, cách nhau bằng dấu phẩy
+     * @param string $module Tên module trên site
      */
-    public function __construct(public Sql $sql, public Options $options, public Billing $billing, public string $table, public string $users, public $crypt, public array $config, public string $ip = '', string $moduleAdmins = '')
+    public function __construct(public Sql $sql, public Options $options, public Billing $billing, public string $table, public string $users, public $crypt, public array $config, public string $ip = '', string $moduleAdmins = '', public string $module = 'aigateway')
     {
         $this->groups = new Groups($options);
         $this->names = new Names($options);
@@ -67,7 +68,7 @@ final class Core
         $sql = new Sql($db);
         $options = new Options($sql, $table, $crypt, (string) $global_config['site_name'], rtrim(NV_MY_DOMAIN . NV_BASE_SITEURL, '/'), max((float) $config['usd_rate'], 0.000001));
 
-        return new self($sql, $options, new Billing($db, $table, $config, $db_config['prefix']), $table, NV_USERS_GLOBALTABLE, $crypt, $config, NV_CLIENT_IP, (string) $sys_mods[$module]['admins']);
+        return new self($sql, $options, new Billing($db, $table, $config, $db_config['prefix']), $table, NV_USERS_GLOBALTABLE, $crypt, $config, NV_CLIENT_IP, (string) $sys_mods[$module]['admins'], $module);
     }
 
     /**

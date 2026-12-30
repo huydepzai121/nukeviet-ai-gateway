@@ -117,10 +117,13 @@ Với stream, nên tắt buffering ở proxy (`proxy_buffering off`, `fastcgi_bu
 
 Mở `https://domain/console` (hoặc `https://domain/aigw.php/console` khi chưa có rule). Đây là giao diện của [blood-api-gateway](https://github.com/huydepzai121/blood-api-gateway), bản viết lại của [New API](https://github.com/QuantumNous/new-api), chạy trên API viết bằng PHP trong `src/modules/aigateway/Console`.
 
-Đang chuyển dần từng phần, mục nào chưa chuyển thì chưa hiện trong menu. Từ 5.0.09 đã có khóa API, kênh (thử, lấy danh sách model, xem số dư, sửa theo nhãn), model và nhà cung cấp, giá và nguồn đồng bộ giá, nhật ký dùng, nhật ký thao tác, bảng giá công khai.
+Đang chuyển dần từng phần, mục nào chưa chuyển thì chưa hiện trong menu. Từ 5.0.09 đã có khóa API, kênh (thử, lấy danh sách model, xem số dư, sửa theo nhãn), model và nhà cung cấp, giá và nguồn đồng bộ giá, nhật ký dùng, nhật ký thao tác, bảng giá công khai. Từ 5.0.10 có thêm quản lý người dùng, xếp hạng, sân chơi, trò chuyện, thông tin hệ thống.
 
 - Đăng nhập, đăng ký, quên mật khẩu, xác thực 2 bước dùng chung tài khoản và quy định của module Thành viên: độ khó mật khẩu, khóa khi nhập sai nhiều lần, captcha, cho phép đăng ký hay không, nhóm mới. Đã đăng nhập ngoài site thì vào console không cần đăng nhập lại.
 - Quyền: quản trị tối cao và điều hành chung là Siêu quản trị viên, quản trị của module này là Quản trị viên, còn lại là thành viên. Đăng nhập quản trị ngay ở console vẫn qua danh sách IP, tường lửa và xác thực 2 bước của trang quản trị.
+- Trang Users quản lý chính tài khoản của module Thành viên. Lên quyền Quản trị viên là thêm người đó làm quản trị module này trong phần quản trị của NukeViet, hạ quyền thì bỏ ra. Tạo, đổi tên, đổi mật khẩu, khóa và xóa tài khoản theo đúng quyền của từng cấp quản trị trong cấu hình module Thành viên, quản trị chỉ của module này không làm được các việc đó. Đổi số dư ở đây ghi một giao dịch vào ví.
+- Sân chơi gọi model bằng phiên đăng nhập, không cần khóa API, tính tiền như gọi bằng khóa. Trang xếp hạng cập nhật 5 phút một lần, tắt hoặc bắt đăng nhập bằng `nav.rankings` và `nav.rankings.login`.
+- Trang System Info hiện mỗi máy đang chạy site. Tên máy lấy từ biến môi trường `NODE_NAME`, không có thì lấy tên máy.
 - Site dùng đăng nhập qua diễn đàn hoặc SSO, hay có trường đăng ký bắt buộc riêng, thì console chuyển sang trang của module Thành viên.
 - Số tiền quy đổi theo tỷ giá USD trong **Cấu hình**, 1 USD là 500.000 đơn vị.
 
@@ -145,6 +148,7 @@ Một số phiên bản có thay đổi bảng dữ liệu. Module không tự c
 | 5.0.07 | `docs/aigateway/upgrade-5.0.07.sql` | Bảng cài đặt, thành viên, phiên và mã dùng một lần của console |
 | 5.0.08 | `docs/aigateway/upgrade-5.0.08.sql` | Chuyển số dư cũ sang ví của module wallet. Phải chép mã mới và cài module wallet trước rồi mới chạy |
 | 5.0.09 | `docs/aigateway/upgrade-5.0.09.sql` | Bảng kênh, khóa, giá, nhật ký theo New API và chuyển dữ liệu cũ sang. Chép mã mới rồi chạy ngay |
+| 5.0.10 | `docs/aigateway/upgrade-5.0.10.sql` | Bảng máy chủ của trang System Info, bỏ hai cột mã truy cập của phiên console. Chép mã mới rồi chạy ngay |
 
 Khi lên 5.0.09, hệ số giá bán cũ được nhân sẵn vào giá của từng model và số ưu tiên của nhà cung cấp được đảo lại (số lớn chạy trước). Các bảng cũ `_upstreams`, `_keys`, `_models`, `_logs` được giữ nguyên để đối chiếu, xóa tay khi không cần nữa.
 

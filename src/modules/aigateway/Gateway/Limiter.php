@@ -10,8 +10,10 @@ declare(strict_types=1);
 
 namespace NukeViet\Module\aigateway\Gateway;
 
+use NukeViet\Module\aigateway\Console\Member;
 use NukeViet\Module\aigateway\Relay\Core;
 use NukeViet\Module\aigateway\Relay\Refused;
+use NukeViet\Module\aigateway\Relay\Token;
 
 if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
@@ -57,6 +59,14 @@ class Limiter
             throw new ApiError($e->status, $e->status === 401 ? 'authentication_error' : 'permission_error', $e->getMessage());
         }
 
+        return self::keyOf($token, $user);
+    }
+
+    /**
+     * Khóa dạng mảng mà phần Gateway dùng
+     */
+    public static function keyOf(Token $token, Member $user): array
+    {
         return [
             'id' => $token->id, 'userid' => $user->id, 'allowed_models' => $token->limitsModels ? ($token->models ?: "\n") : '',
             'rpm_limit' => $token->rpm, 'concurrency_limit' => $token->concurrency, 'token' => $token, 'user' => $user

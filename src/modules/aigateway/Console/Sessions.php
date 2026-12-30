@@ -36,15 +36,35 @@ final class Sessions
     }
 
     /**
+     * Mã truy cập gồm mã phiên, giờ hết hạn và chữ ký. Mỗi thẻ trình duyệt giữ một mã riêng mà không làm hỏng mã của thẻ
+     * khác, còn kết thúc phiên thì mọi mã của phiên hết dùng được
+     */
+    private function sign(string $sid, int $expires): string
+    {
+        global $global_config;
+
+        return $sid . '.' . $expires . '.' . hash_hmac('sha256', $this->table . '|' . $sid . '|' . $expires, $global_config['sitekey']);
+    }
+
+    /**
+     * Phiên của một mã truy cập còn hạn
+     */
+    private function rowOf(string $token): ?array
+    {
+        $parts = explode('.', $token);
+        if (count($parts) !== 3 or !ctype_digit($parts[1]) or (int) $parts[1] <= time() or !hash_equals($this->sign($parts[0], (int) $parts[1]), $token)) {
+            return null;
+        }
+
+        return $this->app->sql->row('SELECT * FROM ' . $this->table . ' WHERE sid=?', [$parts[0]]);
+    }
+
+    /**
      * Người dùng đứng sau mã truy cập của yêu cầu
      */
     public function member(): ?Member
     {
-        $token = $this->app->req->bearer();
-        if ($token === '') {
-            return null;
-        }
-        $row = $this->app->sql->row('SELECT * FROM ' . $this->table . ' WHERE access_hash=? AND access_expires_at > ' . time(), [Text::digest($token)]);
+        $row = $this->rowOf($this->app->req->bearer());
         if ($row === null or !$this->alive($row)) {
             return null;
         }
@@ -94,8 +114,6 @@ final class Sessions
             'clid' => $this->app->clid,
             'logtime' => $logtime,
             'is_admin' => (int) $isAdmin,
-            'access_hash' => '',
-            'access_expires_at' => 0,
             'expires_at' => $now + self::KEEP_SECONDS,
             'login_method' => $method,
             'ip' => NV_CLIENT_IP,
@@ -119,9 +137,20 @@ final class Sessions
         if ($member === null or $member->status !== 1) {
             return Reply::unauthorized('Unauthorized');
         }
-        $row = $this->app->sql->row('SELECT * FROM ' . $this->table . ' WHERE userid=? AND clid=? AND logtime=? AND expires_at > ' . time(), [$userid, $this->app->clid, $logtime]);
+        $find = fn () => $this->app->sql->row('SELECT * FROM ' . $this->table . ' WHERE userid=? AND clid=? AND logtime=? AND expires_at > ' . time(), [$userid, $this->app->clid, $logtime]);
+        $row = $find();
         if ($row === null) {
-            return $this->open($member, $logtime, $siteAdmin, 'password');
+            // Vài thẻ trình duyệt cùng mở lần đầu thì dùng chung một phiên
+            $lock = 'aigw_open_' . md5($this->table . '|' . $userid . '|' . $this->app->clid);
+            $this->app->sql->val('SELECT GET_LOCK(?, 5)', [$lock]);
+            try {
+                $row = $find();
+                if ($row === null) {
+                    return $this->open($member, $logtime, $siteAdmin, 'password');
+                }
+            } finally {
+                $this->app->sql->val('SELECT RELEASE_LOCK(?)', [$lock]);
+            }
         }
         // Phiên quản trị mở từ trang đăng nhập của console bỏ không quá lâu thì về quyền thành viên, đúng thời gian NukeViet đặt cho quản trị
         if ($logtime and $row['is_admin'] and (int) $row['last_active_at'] < time() - $this->app->adminIdleSeconds()) {
@@ -134,12 +163,11 @@ final class Sessions
     private function grant(Member $member, array $row): Reply
     {
         $now = time();
-        $access = Text::random(64);
-        $this->app->sql->exec('UPDATE ' . $this->table . ' SET access_hash=?, access_expires_at=?, last_active_at=?, is_admin=? WHERE sid=?', [Text::digest($access), $now + self::ACCESS_SECONDS, $now, (int) $row['is_admin'], $row['sid']]);
+        $this->app->sql->exec('UPDATE ' . $this->table . ' SET last_active_at=?, is_admin=? WHERE sid=?', [$now, (int) $row['is_admin'], $row['sid']]);
         $member->role = $row['is_admin'] ? $this->app->members->adminRole($member->id) : Member::ROLE_USER;
 
         return Reply::data([
-            'access_token' => $access,
+            'access_token' => $this->sign($row['sid'], $now + self::ACCESS_SECONDS),
             'access_expires_at' => $now + self::ACCESS_SECONDS,
             'token_type' => 'Bearer',
             'session' => self::shown($row, true, $now),
@@ -246,8 +274,7 @@ final class Sessions
      */
     public function endToken(): void
     {
-        $token = $this->app->req->bearer();
-        $row = $token === '' ? null : $this->app->sql->row('SELECT userid, sid FROM ' . $this->table . ' WHERE access_hash=?', [Text::digest($token)]);
+        $row = $this->rowOf($this->app->req->bearer());
         if ($row !== null and ($member = $this->app->members->find((int) $row['userid'])) !== null) {
             $this->end($member, $row['sid']);
         }

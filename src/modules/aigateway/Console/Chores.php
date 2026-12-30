@@ -68,7 +68,7 @@ final class Chores
 
     private function begin(array $c, int $total): void
     {
-        $this->app->sql->exec('UPDATE ' . $this->table . " SET status='running', locked_by=? WHERE id=?", [mb_substr((string) gethostname(), 0, 100), $c['id']]);
+        $this->app->sql->exec('UPDATE ' . $this->table . " SET status='running', locked_by=? WHERE id=?", [Nodes::name(), $c['id']]);
         $this->progress($c, 0, $total);
     }
 

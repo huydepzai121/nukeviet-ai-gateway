@@ -81,6 +81,46 @@ final class Member
     }
 
     /**
+     * Tài khoản như trang quản lý người dùng đọc
+     */
+    public function adminJson(): array
+    {
+        $out = [
+            'id' => $this->id,
+            'username' => $this->username,
+            'password' => '',
+            'original_password' => '',
+            'display_name' => $this->displayName,
+            'role' => $this->role,
+            'status' => $this->status,
+            'email' => $this->email,
+            'github_id' => '',
+            'discord_id' => '',
+            'oidc_id' => '',
+            'wechat_id' => '',
+            'telegram_id' => '',
+            'verification_code' => '',
+            'quota' => $this->quota,
+            'used_quota' => $this->usedQuota,
+            'request_count' => $this->requestCount,
+            'group' => $this->group,
+            'aff_code' => $this->affCode,
+            'aff_count' => $this->affCount,
+            'aff_quota' => $this->affQuota,
+            'aff_history_quota' => $this->affHistory,
+            'inviter_id' => $this->inviterId,
+            'DeletedAt' => null,
+            'linux_do_id' => '',
+            'setting' => $this->setting ? Reply::encode($this->setting) : '',
+            'stripe_customer' => '',
+            'created_at' => (int) $this->row['regdate'],
+            'last_login_at' => (int) $this->row['last_login']
+        ];
+
+        return $this->remark === '' ? $out : $out + ['remark' => $this->remark];
+    }
+
+    /**
      * Hồ sơ mà giao diện đọc, không bao giờ có mật khẩu
      */
     public function profile(): array

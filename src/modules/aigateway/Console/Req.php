@@ -41,7 +41,7 @@ final class Req
     {
         $value = $this->header('Authorization');
 
-        return preg_match('/^Bearer\s+([A-Za-z0-9]{32,128})$/', $value, $m) ? $m[1] : '';
+        return preg_match('/^Bearer\s+([A-Za-z0-9.]{32,160})$/', $value, $m) ? $m[1] : '';
     }
 
     public function query(string $name, string $default = ''): string

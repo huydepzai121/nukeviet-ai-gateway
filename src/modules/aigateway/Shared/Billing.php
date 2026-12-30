@@ -360,6 +360,57 @@ class Billing
         }
     }
 
+    /**
+     * Quản trị đổi số dư tính theo quota. Phần lẻ dưới một đồng nằm ở cột owed vì ví chỉ giữ số tròn
+     *
+     * @param string $mode add, subtract hoặc override (đặt đúng bằng $value)
+     * @param int    $most Số dư không được vượt quá mức này về cả hai phía
+     * @return int[]|null Số dư trước và sau, null khi vượt mức hoặc ví chưa sẵn sàng
+     */
+    public function adjustQuota(int $userid, string $mode, int $value, int $most, string $note, int $adminId): ?array
+    {
+        if ($this->mode() !== 'wallet' or !$this->walletReady()) {
+            return null;
+        }
+        $this->ensureRow($userid);
+
+        return $this->ledger()->atomic(function () use ($userid, $mode, $value, $most, $note, $adminId) {
+            $from = $this->account($userid, true)['quota'];
+            $to = match ($mode) {
+                'subtract' => $from - $value,
+                'override' => $value,
+                default => $from + $value
+            };
+            if ($mode !== 'override' and abs($to) > $most) {
+                return null;
+            }
+            $vnd = $this->quotaVnd($to - $from);
+            $whole = round($vnd);
+            if ($whole != 0.0) {
+                $this->ledger()->move($userid, 'VND', $whole > 0 ? 1 : -1, abs($whole), 'AI Gateway: ' . $note, ['adminid' => $adminId], true);
+            }
+            $this->db->exec('UPDATE ' . $this->table . '_balance SET owed=owed-(' . number_format($vnd - $whole, 6, '.', '') . ') WHERE userid=' . $userid);
+            if ($to !== $from) {
+                $this->log($userid, $vnd / $this->unit(), 'admin', null, $note, $adminId);
+            }
+
+            return [$from, $to];
+        });
+    }
+
+    /**
+     * Biểu thức SQL cho số dư của cột $userid, dùng để sắp xếp danh sách
+     */
+    public function balanceSql(string $userid): string
+    {
+        $wallet = '0';
+        if ($this->mode() === 'wallet' and $this->walletReady()) {
+            $wallet = '(SELECT COALESCE(SUM(w.money_total * IF(w.money_unit=\'USD\', ' . number_format($this->usdRate(), 6, '.', '') . ', 1)), 0) FROM ' . $this->walletTable() . '_money w WHERE w.userid=' . $userid . " AND w.money_unit IN ('VND', 'USD'))";
+        }
+
+        return '(' . $wallet . ' - COALESCE((SELECT b.owed FROM ' . $this->table . '_balance b WHERE b.userid=' . $userid . '), 0))';
+    }
+
     private function log(int $userid, float $amount, string $type, ?string $ref, string $note, int $adminId): void
     {
         $after = $this->available($userid);
