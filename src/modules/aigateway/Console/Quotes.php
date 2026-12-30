@@ -16,7 +16,6 @@ if (!defined('NV_MAINFILE')) {
 
 
 use NukeViet\Module\aigateway\Relay\Call;
-use NukeViet\Module\aigateway\Relay\Channel;
 use NukeViet\Module\aigateway\Relay\Price;
 
 /**

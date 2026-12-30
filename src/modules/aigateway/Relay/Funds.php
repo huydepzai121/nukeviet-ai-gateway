@@ -93,6 +93,20 @@ final class Funds
     }
 
     /**
+     * Giữ tiền từ số dư, không dùng gói, dành cho Midjourney như bản gốc
+     *
+     * @throws Refused
+     */
+    public function setAsideBalance(Member $user, Token $token, int $cost, string $rid): Hold
+    {
+        $hold = new Hold();
+        $this->checkSpans($token);
+        $cost > 0 && $this->fromBalance($hold, $user, $token, $cost, $rid);
+
+        return $hold;
+    }
+
+    /**
      * @throws Refused
      */
     private function fromBalance(Hold $hold, Member $user, Token $token, int $cost, string $rid): void
@@ -195,6 +209,20 @@ final class Funds
         }
 
         return $moved;
+    }
+
+    /**
+     * Thêm hoặc bớt tiền của một việc đã tính xong, ví dụ tác vụ hỏng được trả lại tiền. Chạy trong giao dịch của bên gọi
+     */
+    public function amend(int $userid, int $tokenId, int $subId, int $more): void
+    {
+        $sql = $this->core->sql;
+        $sql->val('SELECT userid FROM ' . $this->core->table . '_balance WHERE userid=? FOR UPDATE', [$userid]);
+        $subId > 0 && $this->core->subs->change($subId, $more);
+        $this->core->billing->spend($userid, $more, 0, $subId === 0);
+        if ($tokenId > 0) {
+            $sql->exec('UPDATE ' . $this->core->table . '_tokens SET used_quota=GREATEST(CAST(used_quota AS SIGNED)+(?), 0), remain_quota=remain_quota-IF(unlimited_quota, 0, ?) WHERE id=?', [$more, $more, $tokenId]);
+        }
     }
 
     /**

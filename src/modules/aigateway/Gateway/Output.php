@@ -11,6 +11,7 @@ declare(strict_types=1);
 namespace NukeViet\Module\aigateway\Gateway;
 
 use NukeViet\Module\aigateway\Gateway\Convert\Dialect;
+use NukeViet\Module\aigateway\Sieves\Sieves;
 
 if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
@@ -27,6 +28,11 @@ class Output
 
     /** Định dạng riêng của client Gemini, Ollama. null thì gửi nguyên câu trả lời */
     public ?Dialect $dialect = null;
+
+    /** Các plugin đọc câu trả lời trước khi nó tới client, kèm định dạng và mã yêu cầu để báo khi chúng dừng nó */
+    public ?Sieves $sieves = null;
+    public string $way = '';
+    public string $rid = '';
 
     /**
      * Thời gian tối đa giữ luồng để chờ nội dung, quá hạn thì gửi luôn (giống 9Router)
@@ -70,6 +76,13 @@ class Output
         }
         $this->discard();
         $this->started = true;
+        $ear = $status === 200 ? $this->sieves?->ear : null;
+        if ($ear !== null) {
+            $data = $ear->all(is_string($data) ? $data : Json::encode($data));
+            if ($data === null) {
+                [$status, $data] = [$ear->stop->status(), $ear->stop->answer($this->way, true, $this->rid)];
+            }
+        }
         if ($this->dialect !== null) {
             $arr = json_decode(is_string($data) ? $data : Json::encode($data), true);
             $data = is_array($arr) ? (string) json_encode($this->dialect->json($status, $arr), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : $data;
@@ -217,8 +230,15 @@ class Output
             return;
         }
         $this->startSse();
-        echo $this->dialect === null ? $text : $this->dialect->stream($text);
-        $this->flush();
+        $this->say($this->sieves?->ear === null ? $text : $this->sieves->ear->flow($text, false, $this->way, $this->rid));
+    }
+
+    private function say(string $text): void
+    {
+        if ($text !== '') {
+            echo $this->dialect === null ? $text : $this->dialect->stream($text);
+            $this->flush();
+        }
     }
 
     /**
@@ -226,6 +246,9 @@ class Output
      */
     public function finish(): void
     {
+        if ($this->sieves?->ear !== null and $this->started and !$this->aborted) {
+            $this->say($this->sieves->ear->flow('', true, $this->way, $this->rid));
+        }
         if ($this->dialect !== null and $this->started and !$this->aborted) {
             echo $this->dialect->finish();
             $this->flush();

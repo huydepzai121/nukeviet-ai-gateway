@@ -220,6 +220,23 @@ class Billing
     }
 
     /**
+     * Đưa tiền được trả lại về ví: phần nợ đang âm là tiền của thành viên, phần tròn đồng quay về ví ngay
+     */
+    public function returnDue(int $userid): void
+    {
+        if ($this->mode() !== 'wallet' or !$this->walletReady()) {
+            return;
+        }
+        $this->ledger()->atomic(function () use ($userid) {
+            $back = floor(-(float) $this->db->query('SELECT owed FROM ' . $this->table . '_balance WHERE userid=' . $userid . ' FOR UPDATE')->fetchColumn());
+            if ($back >= 1 and $this->ledger()->move($userid, 'VND', 1, $back, 'AI Gateway: trả lại phí')) {
+                $this->db->exec('UPDATE ' . $this->table . '_balance SET owed=owed+' . number_format($back, 6, '.', '') . ' WHERE userid=' . $userid);
+                $this->log($userid, $back / $this->unit(), 'refund', null, 'Trả lại phí', 0);
+            }
+        });
+    }
+
+    /**
      * Thông tin số dư, theo tiền của site
      *
      * @return array balance, total_topup, total_spent, pending

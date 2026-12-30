@@ -115,6 +115,7 @@ trait Endpoints
         [$req] = $this->body();
         $model = self::required($req, 'model');
         self::required($req, 'prompt');
+        [$req] = $this->screen($key, $model, 'openai', $req, Json::encode($req));
         $binary = $this->query('response_format') === 'binary';
         $this->media($key, 'image', 'images', $model, $req, $started, function (Call $c, string $voice, array $price) use ($req, $binary): array {
             [$out, $count, $usage] = Images::run($c, $req);
@@ -148,6 +149,8 @@ trait Endpoints
         $key = $this->enter();
         [$req] = $this->body();
         $model = self::required($req, 'model');
+        self::required($req, 'input');
+        [$req] = $this->screen($key, $model, 'openai', $req, Json::encode($req));
         $text = self::required($req, 'input');
         $format = $this->query('response_format') ?: ($req['response_format'] ?? 'mp3');
         $format = is_string($format) && $format !== '' ? strtolower($format) : 'mp3';
@@ -175,6 +178,7 @@ trait Endpoints
     {
         $started = microtime(true);
         $key = $this->enter();
+        [$req, $raw] = $this->screen($key, $model, 'gemini', $req, $raw);
         $text = '';
         $contents = (array) ($req['contents'] ?? []);
         array_walk_recursive($contents, function ($v, $k) use (&$text) {
@@ -286,6 +290,7 @@ trait Endpoints
         if (isset(Combos::all($this->db, $this->table)[$model])) {
             throw Call::invalid('Combos are not supported for video generation');
         }
+        [$req, $raw] = $this->screen($key, $model, 'openai', $req, $raw);
         $idempotency = mb_substr($this->headers['idempotency-key'] ?? '', 0, 200);
         $this->media($key, 'video', 'videos', $model, $req, $started, function (Call $c, string $voice, array $price, array $up) use ($req, $raw, $action, $idempotency, $key): array {
             $res = Videos::create($c, $action, $raw, $idempotency);

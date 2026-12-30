@@ -23,8 +23,7 @@ final class Site
      * Mục menu chưa có máy chủ, ẩn đi cho tới khi làm xong
      */
     private const NOT_READY = [
-        'side.drawing', 'side./usage-logs/task',
-        'side./task-plugins', 'side./request-processing', 'side./system-settings'
+        'side./system-settings'
     ];
 
     public function __construct(private App $app)

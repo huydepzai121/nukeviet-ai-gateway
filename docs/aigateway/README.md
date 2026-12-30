@@ -80,6 +80,7 @@ Apache: vào **Quản trị → AI Gateway → Cấu hình**, bấm **Ghi rule v
   RewriteEngine On
   RewriteBase /
   RewriteRule ^((?:v1(?:beta)?|console)(?:/.*)?)$ aigw.php?_p=$1 [L,QSA]
+  RewriteRule ^((?:mj(?:-fast|-relax|-turbo)?|suno|sunoapi|ali|alibaba|doubao|google|hailuo|jimeng|kling|vertex-ai|vidu|xai|ent|text-to-video|image-to-video|omni-video|api/(?:v1|v3|common))/.+)$ aigw.php?_p=$1 [L,QSA]
 </IfModule>
 #AIGATEWAY_END
 ```
@@ -96,6 +97,9 @@ location ^~ /v1beta/ {
 location ~ ^/console(/|$) {
     rewrite ^/(console.*)$ /aigw.php?_p=$1 last;
 }
+location ~ ^/(?:mj(?:-fast|-relax|-turbo)?|suno|sunoapi|ali|alibaba|doubao|google|hailuo|jimeng|kling|vertex-ai|vidu|xai|ent|text-to-video|image-to-video|omni-video|api/(?:v1|v3|common))/ {
+    rewrite ^/(.*)$ /aigw.php?_p=$1 last;
+}
 location = /aigw.php {
     include fastcgi_params;
     fastcgi_param SCRIPT_FILENAME $document_root/aigw.php;
@@ -105,7 +109,7 @@ location = /aigw.php {
 }
 ```
 
-Site đã cài từ trước cần cập nhật rule để có `/v1beta` và `/console`: Apache thì bấm lại **Ghi rule vào .htaccess**, Nginx thì thêm hai khối tương ứng ở trên. Chưa cập nhật thì client Gemini dùng tạm địa chỉ gốc `https://domain/v1`.
+Site đã cài từ trước cần cập nhật rule để có `/v1beta`, `/console` và đường dẫn tác vụ (dòng dài bắt đầu bằng `mj`): Apache thì bấm lại **Ghi rule vào .htaccess**, Nginx thì thêm các khối tương ứng ở trên. Đường dẫn tác vụ chỉ cần khi khách gọi Midjourney, Suno, Kling, Vidu... theo cách của chính nhà cung cấp; tên nào trùng với một module của site thì bỏ tên đó khỏi rule. Chưa cập nhật thì client Gemini dùng tạm địa chỉ gốc `https://domain/v1`.
 
 Trang Cấu hình tự gọi thử base URL và báo **Đang hoạt động** khi rule đã chạy. Chưa có rule thì đường dẫn dự phòng `https://domain/aigw.php/v1` vẫn dùng được.
 
@@ -117,13 +121,18 @@ Với stream, nên tắt buffering ở proxy (`proxy_buffering off`, `fastcgi_bu
 
 Mở `https://domain/console` (hoặc `https://domain/aigw.php/console` khi chưa có rule). Đây là giao diện của [blood-api-gateway](https://github.com/huydepzai121/blood-api-gateway), bản viết lại của [New API](https://github.com/QuantumNous/new-api), chạy trên API viết bằng PHP trong `src/modules/aigateway/Console`.
 
-Đang chuyển dần từng phần, mục nào chưa chuyển thì chưa hiện trong menu. Từ 5.0.09 đã có khóa API, kênh (thử, lấy danh sách model, xem số dư, sửa theo nhãn), model và nhà cung cấp, giá và nguồn đồng bộ giá, nhật ký dùng, nhật ký thao tác, bảng giá công khai. Từ 5.0.10 có thêm quản lý người dùng, xếp hạng, sân chơi, trò chuyện, thông tin hệ thống. Từ 5.0.11 có thêm gói đăng ký, mã đổi thưởng, thưởng giới thiệu, điểm danh, cổng Epay, Stripe, Creem, Waffo và các cách đăng nhập khác.
+Đang chuyển dần từng phần, mục nào chưa chuyển thì chưa hiện trong menu. Từ 5.0.09 đã có khóa API, kênh (thử, lấy danh sách model, xem số dư, sửa theo nhãn), model và nhà cung cấp, giá và nguồn đồng bộ giá, nhật ký dùng, nhật ký thao tác, bảng giá công khai. Từ 5.0.10 có thêm quản lý người dùng, xếp hạng, sân chơi, trò chuyện, thông tin hệ thống. Từ 5.0.11 có thêm gói đăng ký, mã đổi thưởng, thưởng giới thiệu, điểm danh, cổng Epay, Stripe, Creem, Waffo và các cách đăng nhập khác. Từ 5.0.12 có thêm plugin, tác vụ video và nhạc, Midjourney, xử lý yêu cầu, triển khai io.net và thông báo.
 
 Gói đăng ký, mã đổi thưởng, thưởng giới thiệu và cổng thanh toán chỉ chạy sau khi quản trị xác nhận điều khoản thanh toán (`payment_setting.compliance_confirmed`), giống bản gốc. Vài điểm cần biết:
 
 - **Tiền**: mọi khoản cộng trừ đều ghi vào module wallet. Site chưa điền Epay thì nút thanh toán trong console là các cổng của module wallet (SePay, VietQR, VNPAY...). Site đã điền Epay thì console dùng Epay và `Price` là tiền của Epay, các cổng của wallet vẫn dùng được ở trang ví của NukeViet.
 - **Đăng nhập bằng dịch vụ khác**: GitHub, Discord, LinuxDO, Telegram, WeChat, OIDC và nhà cung cấp tự thêm. Địa chỉ gọi về đăng ký với dịch vụ là `https://domain/console/oauth/<tên>` (`github`, `discord`, `linuxdo`, `telegram`, `oidc` hoặc slug tự đặt). Tài khoản mới tạo ở module users và theo quy định đăng ký ở đó, site để chế độ quản trị duyệt thì dịch vụ khác không tự mở tài khoản.
 - **Passkey**: dùng chung bảng khóa với module users nên đăng ký ở console thì trang thành viên cũng thấy. Nút gỡ passkey của console gỡ mọi passkey đăng nhập, giữ lại khóa bảo mật của xác thực hai bước. Tắt passkey trong console thì bước hai không đòi passkey nữa.
+- **Plugin**: tệp JavaScript trong `plugins/`, hoặc tải lên ở trang Plugins, chạy bằng bộ thông dịch viết bằng PHP nên máy chủ không cần Node. Plugin cần `utils.fetch` hoặc xử lý ảnh (kiểm duyệt nội dung, nén ảnh) cài đặt được nhưng chưa bật được.
+- **Tác vụ video, nhạc, Midjourney**: tiền được giữ khi gửi và tính lại khi có kết quả, tác vụ hỏng thì hoàn. Cổng hỏi tiến độ sau mỗi yêu cầu bất kỳ tới `aigw.php`, site lâu không ai gọi thì tiến độ chờ tới yêu cầu kế tiếp.
+- **Xử lý yêu cầu** (System Settings, Request Processing): lọc từ, che thông tin cá nhân, sửa tham số, tự chọn mức suy nghĩ. Áp dụng cho chat, embeddings, combo, ảnh và giọng nói, chưa áp dụng cho tác vụ video và Midjourney.
+- **io.net**: điền khóa rồi bật trong Model Deployments.
+- **Thông báo**: từng người chọn nhận qua email, webhook, Bark hoặc Gotify trong hồ sơ. Email gửi bằng cấu hình thư của site.
 - **Đổi email**: theo tùy chọn cho phép đổi email của module users. Ô đăng nhập của console nhận cả tên đăng nhập và email.
 
 - Đăng nhập, đăng ký, quên mật khẩu, xác thực 2 bước dùng chung tài khoản và quy định của module Thành viên: độ khó mật khẩu, khóa khi nhập sai nhiều lần, captcha, cho phép đăng ký hay không, nhóm mới. Đã đăng nhập ngoài site thì vào console không cần đăng nhập lại.
@@ -157,6 +166,7 @@ Một số phiên bản có thay đổi bảng dữ liệu. Module không tự c
 | 5.0.09 | `docs/aigateway/upgrade-5.0.09.sql` | Bảng kênh, khóa, giá, nhật ký theo New API và chuyển dữ liệu cũ sang. Chép mã mới rồi chạy ngay |
 | 5.0.10 | `docs/aigateway/upgrade-5.0.10.sql` | Bảng máy chủ của trang System Info, bỏ hai cột mã truy cập của phiên console. Chép mã mới rồi chạy ngay |
 | 5.0.11 | `docs/aigateway/upgrade-5.0.11.sql` | Gói đăng ký, mã đổi thưởng, điểm danh, đơn hàng, liên kết tài khoản, passkey. Chép mã mới rồi chạy ngay |
+| 5.0.12 | `docs/aigateway/upgrade-5.0.12.sql` | Tác vụ, Midjourney, plugin, số lần gửi thông báo. Chép mã mới, chạy ngay, rồi cập nhật rule rewrite |
 
 Khi lên 5.0.09, hệ số giá bán cũ được nhân sẵn vào giá của từng model và số ưu tiên của nhà cung cấp được đảo lại (số lớn chạy trước). Các bảng cũ `_upstreams`, `_keys`, `_models`, `_logs` được giữ nguyên để đối chiếu, xóa tay khi không cần nữa.
 

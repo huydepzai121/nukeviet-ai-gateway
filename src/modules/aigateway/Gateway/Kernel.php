@@ -25,6 +25,7 @@ use NukeViet\Module\aigateway\Gateway\Convert\ResponsesRequests;
 use NukeViet\Module\aigateway\Gateway\Convert\ResponsesToChatStream;
 use NukeViet\Module\aigateway\Gateway\Convert\Usage;
 use NukeViet\Module\aigateway\Gateway\Media\Endpoints;
+use NukeViet\Module\aigateway\Relay\Ask;
 use NukeViet\Module\aigateway\Relay\Bodies;
 use NukeViet\Module\aigateway\Relay\Books;
 use NukeViet\Module\aigateway\Relay\Channel;
@@ -40,6 +41,12 @@ use NukeViet\Module\aigateway\Shared\Keys;
 use NukeViet\Module\aigateway\Shared\Pricing;
 use NukeViet\Module\aigateway\Shared\ProviderCatalog;
 use NukeViet\Module\aigateway\Shared\Topup;
+use NukeViet\Module\aigateway\Sieves\Sieve;
+use NukeViet\Module\aigateway\Sieves\Sieves;
+use NukeViet\Module\aigateway\Sieves\Sift;
+use NukeViet\Module\aigateway\Sieves\Stopped;
+use NukeViet\Module\aigateway\Sieves\Weigh;
+use NukeViet\Module\aigateway\Tasks\Door;
 
 if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
@@ -98,6 +105,10 @@ class Kernel
     private int $guess = 0;
     private string $rid;
     private string $path = '';
+    /** Các plugin xét yêu cầu và câu trả lời, null khi chưa cần */
+    private ?Sieves $sieves = null;
+    /** Yêu cầu mà các plugin đang xét: key, model, format, stream */
+    private array $sifting = [];
 
     /**
      * Người đang đăng nhập gọi từ sân chơi, null khi gọi bằng khóa
@@ -179,10 +190,13 @@ class Kernel
             if (empty($this->config['gateway_enabled'])) {
                 throw new ApiError(503, 'overloaded_error', 'The gateway is temporarily disabled');
             }
-            if (preg_match('#^(models|messages|chat|completions|responses|embeddings|moderations|systemone|images|audio|videos|search|web|api)(/|$)#', $path)) {
+            if (preg_match('#^(models|messages|chat|completions|responses|embeddings|moderations|systemone|images|audio|videos|video|tasks|search|web|api)(/|$)#', $path)) {
                 $path = 'v1/' . $path;
             }
             $this->path = '/' . $path;
+            if ($this->person === null and (new Door($this->core, $this->limiter, $this->headers, (string) ($_SERVER['QUERY_STRING'] ?? ''), $method))->open($this->path)) {
+                return;
+            }
             if ($method === 'POST' and (in_array($path, self::RELAYED, true) or preg_match('#^v1(beta)?/models/.+:(generateContent|streamGenerateContent)$#', $path)) and $this->relay()) {
                 return;
             }
@@ -219,6 +233,10 @@ class Kernel
             } else {
                 throw new ApiError(404, 'not_found_error', 'Unknown endpoint: /' . $path);
             }
+        } catch (Stopped $e) {
+            $key = $this->sifting['key'];
+            $this->out->json($e->status(), $e->answer($format === 'anthropic' ? Ask::CLAUDE : Ask::OPENAI, false, $this->rid));
+            Relay::noteStop($this->core, $e, $this->sieves, $key['token'], $key['user']->username, $this->sifting['model'], $this->router->groupOf($this->sifting['model']), $this->path, $this->sifting['stream'], $this->rid);
         } catch (ApiError $e) {
             $this->out->error($format, $e->status, $e->type, $e->getMessage());
         } catch (\Throwable $e) {
@@ -459,6 +477,7 @@ class Kernel
         if (!$isCombo) {
             $this->price($model);
         }
+        [$req, $raw] = $this->sift($key, $model, ['anthropic' => Ask::CLAUDE, 'responses' => 'openai_responses'][$clientFormat] ?? 'openai', $req, $raw);
         $pools = CapacityAdapter::pools((string) $this->config['capacity_adapter']);
         $needs = CapacityAdapter::models($pools) === [] ? [] : ComboRunner::requiredCaps($req);
         $this->guess = Bodies::guess(json_decode($raw) ?? new \stdClass());
@@ -517,6 +536,103 @@ class Kernel
         $endpoint = $clientFormat === 'anthropic' ? 'messages' : ($clientFormat === 'responses' ? 'responses' : 'chat');
         $this->settle($key, $endpoint, $model, $isCombo, $stream, $started, $result, $statusCode);
         $this->limiter->release($inflight);
+    }
+
+    private function siftOf(string $stage, string $format, string $body): Sift
+    {
+        ['key' => $key, 'model' => $model] = $this->sifting;
+        $ask = new Sift($format, $this->path, $model, $body);
+        [$ask->stage, $ask->base, $ask->group, $ask->userid, $ask->username] = [$stage, $this->core->names->base($model), $this->router->groupOf($model), (int) $key['userid'], $key['user']->username];
+        [$ask->tokenId, $ask->tokenName] = [$key['token']->id, $key['token']->id > 0 ? $key['token']->name : ''];
+
+        return $ask;
+    }
+
+    /**
+     * Cho các plugin xử lý yêu cầu xét yêu cầu vừa nhận, như Relay làm
+     *
+     * @return array{0: array, 1: string} Yêu cầu sau khi sửa
+     * @throws Stopped
+     */
+    private function screen(array $key, string $model, string $format, array $req, string $raw): array
+    {
+        $this->sieves = Sieves::live($this->core);
+        $this->sifting = ['key' => $key, 'model' => $model, 'format' => $format, 'stream' => !empty($req['stream'])];
+        if (!$this->sieves->all) {
+            return [$req, $raw];
+        }
+        $ask = $this->siftOf('ingress', $format, $raw);
+        $this->sieves->run($ask);
+
+        return [json_decode($ask->body, true), $ask->body];
+    }
+
+    /**
+     * Như screen(), rồi cho plugin chọn mức suy nghĩ và đọc câu trả lời trước khi nó tới client
+     *
+     * @return array{0: array, 1: string} Yêu cầu sau khi sửa
+     * @throws Stopped
+     */
+    private function sift(array $key, string $model, string $format, array $req, string $raw): array
+    {
+        [$req, $raw] = $this->screen($key, $model, $format, $req, $raw);
+        if (!$this->sieves->all) {
+            return [$req, $raw];
+        }
+        $ask = $this->siftOf('request', $format, $raw);
+        $ask->effort = Weigh::effort($format, $raw);
+        $ask->summary = Weigh::summary($raw, $ask->effort);
+        $effort = $this->sieves->run($ask);
+        if ($effort !== '') {
+            $this->thinking = Thinking::suffix('m(' . $effort . ')')[1] ?? $this->thinking;
+        }
+        $this->out->sieves = $this->sieves;
+        $this->out->way = $format === Ask::CLAUDE ? Ask::CLAUDE : Ask::OPENAI;
+        $this->out->rid = $this->rid;
+
+        return [$req, $raw];
+    }
+
+    /**
+     * Cho các plugin xét phần sắp gửi tới một upstream, rồi nghe câu trả lời của nó
+     *
+     * @return array{0: string, 1: array} Thân yêu cầu, và các header cần đặt hoặc bỏ
+     * @throws Stopped
+     */
+    private function siftOut(string $body, string $upFormat, array $up, bool $stream): array
+    {
+        if (!$this->sieves?->all) {
+            return [$body, []];
+        }
+        $channel = $this->core->channels->find((int) $up['id']);
+        $ask = $this->siftOf('ingress', ['anthropic' => Ask::CLAUDE, 'responses' => 'openai_responses', 'embedding' => 'embedding'][$upFormat] ?? 'openai', $body);
+        [$ask->upstream, $ask->attempt] = [(string) $up['upstream_model'], max($this->attempts - 1, 0)];
+        if ($channel !== null) {
+            [$ask->channelId, $ask->channelType, $ask->bound] = [$channel->id, $channel->type, Sieve::bound($channel->setting)];
+        }
+        foreach (['ingress', 'outbound', 'egress'] as $stage) {
+            [$ask->stage, $ask->late] = [$stage, $stage === 'ingress'];
+            $this->sieves->run($ask);
+        }
+        [$body, $heads] = [$ask->body, $ask->heads];
+        $ear = clone $ask;
+        [$ear->stage, $ear->format, $ear->heads] = ['reply', $this->sifting['format'], []];
+        $this->sifting['format'] === 'embedding' || $this->sieves->listen($ear, $stream);
+
+        return [$body, $heads];
+    }
+
+    /**
+     * @param array<int, array{0: string, 1: string|null}> $heads Tên và giá trị, null là bỏ header
+     */
+    private static function patched(array $headers, array $heads): array
+    {
+        foreach ($heads as [$name, $value]) {
+            $headers = array_filter($headers, fn ($k) => strcasecmp((string) $k, $name) !== 0, ARRAY_FILTER_USE_KEY);
+            $value === null || $headers[$name] = $value;
+        }
+
+        return $headers;
     }
 
     /**
@@ -591,14 +707,16 @@ class Kernel
         $prompt = (int) ($usage['input'] + $usage['cache_read'] + $usage['cache_write']);
         $special = $core->groups->special($own, $group);
         $hold = $this->hold;
+        [$forAdmin, $forOwner] = $this->sieves?->logFields() ?? [[], []];
         $other = fn (int $moved) => [
-            'admin_info' => ['usage_billing_path' => 'upstream', 'use_channel' => $channel ? [(string) $channel] : []]
-        ] + ($up !== null && $up['api_format'] === 'anthropic' ? ['claude' => true] : []) + $hold->about($moved) + [
+            'admin_info' => ['usage_billing_path' => 'upstream', 'use_channel' => $channel ? [(string) $channel] : []] + $forAdmin
+        ] + $forOwner + ($up !== null && $up['api_format'] === 'anthropic' ? ['claude' => true] : []) + $hold->about($moved) + [
             'cache_ratio' => $price->cache, 'cache_tokens' => (int) $usage['cache_read'], 'completion_ratio' => $price->completion, 'frt' => $first >= 0 ? $first : -1000,
             'group_ratio' => $special ?? $core->groups->factor($group), 'model_price' => $price->perCall, 'model_ratio' => $price->model, 'request_path' => $this->path, 'user_group_ratio' => $special ?? -1
         ] + Books::cacheFacts(new \NukeViet\Module\aigateway\Relay\Usage($prompt, 0, 0, (int) $usage['cache_write']), $price, true) + array_filter(['combo' => $isCombo ? $model : '', 'units' => $usage['units'], 'endpoint' => $endpoint])
             + (in_array($up['upstream_model'] ?? '', ['', $name], true) ? [] : ['is_model_mapped' => true, 'upstream_model_name' => $up['upstream_model']]);
-        $core->sql->atomic(function () use ($core, $key, $quota, $ok, $channel, $name, $usage, $prompt, $took, $stream, $group, $other, $hold, $statusCode, $result) {
+        $moved = 0;
+        $core->sql->atomic(function () use ($core, $key, $quota, $ok, $channel, $name, $usage, $prompt, $took, $stream, $group, $other, $hold, $statusCode, $result, &$moved) {
             $moved = $core->funds->settle($hold, (int) $key['userid'], (int) $key['id'], $quota, $this->rid, $ok ? 1 : 0);
             $this->hold = null;
             if ($ok) {
@@ -615,6 +733,7 @@ class Kernel
             }
         });
         $this->billing->settleIfDue((int) $key['userid']);
+        $core->notices->low((int) $key['userid'], $hold, $moved, $quota);
         $core->books->health($name, $group, $statusCode, $took, $stream ? $first : -1, (int) $usage['output']);
     }
 
@@ -707,6 +826,7 @@ class Kernel
             throw new ApiError(403, 'permission_error', 'This API key is not allowed to use model ' . $model);
         }
         $price = $this->price($model);
+        [, $raw] = $this->screen($key, $model, 'openai', $req, $raw);
         $this->direct($key, 'systemone', $model, $price, $this->openaiSeats($model), $started, function (array $up) use ($raw): array {
             $result = $this->sendSystemOne($up, $raw, 60);
             $usage = new Usage();
@@ -739,10 +859,13 @@ class Kernel
         if (!Keys::modelAllowed((string) $key['allowed_models'], $model)) {
             throw new ApiError(403, 'permission_error', 'This API key is not allowed to use model ' . $model);
         }
+        [$req] = $this->screen($key, $model, 'embedding', $req, Json::encode($req));
         $price = $this->price($model);
         $this->direct($key, 'embeddings', $model, $price, $this->router->candidates($model, 'embedding', null), $started, function (array $up) use ($req): array {
             [$base, $headers] = $this->openaiTarget($up);
             $prep = Embeddings::request($up, $base, $headers, $req);
+            [$prep['body'], $heads] = $this->siftOut($prep['body'], 'embedding', $up, false);
+            $prep['headers'] = self::patched($prep['headers'], $heads);
             $res = UpstreamClient::send($prep['url'], $prep['headers'], $prep['body'], max(30, (int) $up['timeout']));
             if ($res['errno'] !== 0 or $res['status'] < 200 or $res['status'] >= 300) {
                 return $this->failure($res);
@@ -1152,13 +1275,14 @@ class Kernel
             $body = Json::patchRaw($body, ['stream' => true, 'stream_options' => ['include_usage' => true]]);
         }
 
+        [$body, $heads] = $this->siftOut($body, $upFormat, $up, $stream);
         if ($provider === 'bedrock') {
             return $this->bedrockRequest($up, $body, $stream, $timeout) + ['names' => $names];
         }
         if ($upFormat === 'anthropic') {
             [$url, $headers] = $this->anthropicTarget($up, $stream);
 
-            return ['url' => $url, 'headers' => $headers, 'body' => $body, 'format' => 'anthropic', 'transport' => 'sse', 'timeout' => $timeout, 'names' => $names];
+            return ['url' => $url, 'headers' => self::patched($headers, $heads), 'body' => $body, 'format' => 'anthropic', 'transport' => 'sse', 'timeout' => $timeout, 'names' => $names];
         }
 
         if ($provider === 'gemini' or $google) {
@@ -1180,7 +1304,7 @@ class Kernel
 
         return [
             'url' => $url,
-            'headers' => $headers,
+            'headers' => self::patched($headers, $heads),
             'lift' => !empty($entry['quirks']['reasoningAliasFields']),
             'names' => $names,
             'body' => $body,
