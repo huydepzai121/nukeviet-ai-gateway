@@ -24,10 +24,12 @@ Module cổng API AI cho NukeViet 5 (nhánh `nukeviet5.0`). Thành viên site t�
 - Đổi tên model (ví dụ `claude-3-5-sonnet=anthropic.claude-3-5-sonnet-20241022-v2:0` cho Bedrock), hỗ trợ ký tự đại diện `*` và `gpt-4o*`.
 
 **Khóa người dùng và tính phí**
-- Khóa gắn với tài khoản thành viên NukeViet, chỉ hiện đầy đủ một lần khi tạo, lưu dạng băm.
-- Giới hạn theo khóa: số request mỗi phút, số request đồng thời, chi phí theo ngày, tháng, tổng; danh sách model được phép; ngày hết hạn.
+- Khóa gắn với tài khoản thành viên NukeViet, tra cứu bằng dạng băm và lưu mã hóa để chủ khóa xem lại được. Khóa tạo trước 5.0.09 chỉ còn dạng băm nên không xem lại được, vẫn dùng bình thường.
+- Chủ khóa đặt hạn mức, thời hạn, model và địa chỉ IP được phép, nhóm giá. Quản trị đặt thêm số request mỗi phút, số request đồng thời, chi phí theo ngày và tháng.
+- Nhóm giá: mỗi nhóm có hệ số riêng, kênh riêng, nhóm `auto` thử lần lượt nhiều nhóm.
+- Giữ trước tiền ước tính của phần đầu vào khi gọi, trả lời xong thì tính lại theo mức dùng thật, nên nhiều request cùng lúc không tiêu quá số dư.
 - Ghi nhật ký từng request: token vào, ra, cache ghi, cache đọc, chi phí gốc (USD) và giá bán, độ trễ, upstream đã dùng.
-- Bảng giá theo model (USD trên 1 triệu token), tỷ giá quy đổi và hệ số lợi nhuận.
+- Bảng giá theo model (USD trên 1 triệu token hoặc mỗi lượt gọi), có sẵn giá của New API, đồng bộ được từ nguồn khác; hệ số của nhóm là phần lợi nhuận.
 - Ba chế độ tính tiền:
   - `wallet` (mặc định): tiền nằm trong ví của module wallet, nạp vào và trừ ra đều qua ví. Chưa cài module wallet thì không gọi được API.
   - `none`: không tính tiền, chỉ thống kê.
@@ -39,8 +41,9 @@ Module cổng API AI cho NukeViet 5 (nhánh `nukeviet5.0`). Thành viên site t�
 - Quản trị viên có thể duyệt tay một lệnh nạp hoặc cộng, trừ số dư.
 
 **Giao diện**
-- Trang thành viên: Tổng quan, Lượng dùng, Nạp tiền, Bảng giá, kèm hướng dẫn cấu hình Claude Code, Codex CLI, SDK và cURL.
-- Trang quản trị: Tổng quan (biểu đồ 30 ngày, tình trạng upstream), Nhà cung cấp, Model và giá, Khóa API, Nhật ký, Số dư và nạp tiền, Nạp tiền thủ công (chọn thành viên bằng ô tìm kiếm thả xuống giống trang Tác giả của module News, nạp hoặc trừ tiền, xem lịch sử nạp tay), Cấu hình.
+- Giao diện chính là console tại `/console` (xem phần Giao diện console): khóa API, kênh, model và giá, nhật ký, ví, bảng giá.
+- Trang ngoài site: Nạp tiền và Tài liệu kèm hướng dẫn cấu hình Claude Code, Codex CLI, SDK và cURL. Các địa chỉ cũ (tổng quan, khóa, lượng dùng, bảng giá) chuyển sang console.
+- Trang quản trị của NukeViet giữ những phần console không có: kênh theo danh mục, giá ảnh, giọng nói, video, combo, tiết kiệm token, giới hạn khóa API, số dư, nạp tiền thủ công, cấu hình.
 - Song ngữ Việt, Anh.
 
 ## Cấu trúc thư mục
@@ -114,7 +117,7 @@ Với stream, nên tắt buffering ở proxy (`proxy_buffering off`, `fastcgi_bu
 
 Mở `https://domain/console` (hoặc `https://domain/aigw.php/console` khi chưa có rule). Đây là giao diện của [blood-api-gateway](https://github.com/huydepzai121/blood-api-gateway), bản viết lại của [New API](https://github.com/QuantumNous/new-api), chạy trên API viết bằng PHP trong `src/modules/aigateway/Console`.
 
-Đang chuyển dần từng phần, giao diện cũ của module vẫn dùng được cho tới khi xong. Mục nào chưa chuyển thì chưa hiện trong menu.
+Đang chuyển dần từng phần, mục nào chưa chuyển thì chưa hiện trong menu. Từ 5.0.09 đã có khóa API, kênh (thử, lấy danh sách model, xem số dư, sửa theo nhãn), model và nhà cung cấp, giá và nguồn đồng bộ giá, nhật ký dùng, nhật ký thao tác, bảng giá công khai.
 
 - Đăng nhập, đăng ký, quên mật khẩu, xác thực 2 bước dùng chung tài khoản và quy định của module Thành viên: độ khó mật khẩu, khóa khi nhập sai nhiều lần, captcha, cho phép đăng ký hay không, nhóm mới. Đã đăng nhập ngoài site thì vào console không cần đăng nhập lại.
 - Quyền: quản trị tối cao và điều hành chung là Siêu quản trị viên, quản trị của module này là Quản trị viên, còn lại là thành viên. Đăng nhập quản trị ngay ở console vẫn qua danh sách IP, tường lửa và xác thực 2 bước của trang quản trị.
@@ -129,7 +132,7 @@ Giấy phép: phần này theo AGPL-3.0 và điều khoản bổ sung của New 
 
 Sau mỗi lần kéo code mới (`git pull`, build lại Docker hoặc chép file đè), vào **Quản trị → Công cụ web → Dọn dẹp hệ thống → Làm sạch cache** (hoặc xóa tay các file trong `data/cache`). NukeViet biên dịch template Smarty và không tự kiểm tra file đã đổi, nên nếu bỏ qua bước này trang vẫn dùng template cũ (ví dụ nút hiện `dep_pick` thay vì nhãn, ô chọn thành viên không bấm được). Thao tác này cũng tăng mã phiên bản `?t=` của file JS/CSS, nên trình duyệt (cache tĩnh 30 ngày) tải lại bản mới thay vì dùng `aigateway.js` cũ. Nếu vừa cập nhật mà vẫn thấy giao diện cũ, bấm Ctrl+F5.
 
-Một số phiên bản có thay đổi bảng dữ liệu. Chạy file SQL tương ứng trước khi chép mã mới, module không tự chạy:
+Một số phiên bản có thay đổi bảng dữ liệu. Module không tự chạy file SQL. Hãy sao lưu CSDL và đóng site trước, rồi làm theo thứ tự ghi ở từng dòng, không ghi gì thì chạy SQL trước khi chép mã:
 
 | Lên phiên bản | File SQL | Nội dung |
 |---|---|---|
@@ -141,14 +144,17 @@ Một số phiên bản có thay đổi bảng dữ liệu. Chạy file SQL tư�
 | 5.0.06 | `docs/aigateway/upgrade-5.0.06.sql` | Cột token Google Cloud của upstream, cấu hình thử lại và model dự phòng |
 | 5.0.07 | `docs/aigateway/upgrade-5.0.07.sql` | Bảng cài đặt, thành viên, phiên và mã dùng một lần của console |
 | 5.0.08 | `docs/aigateway/upgrade-5.0.08.sql` | Chuyển số dư cũ sang ví của module wallet. Phải chép mã mới và cài module wallet trước rồi mới chạy |
+| 5.0.09 | `docs/aigateway/upgrade-5.0.09.sql` | Bảng kênh, khóa, giá, nhật ký theo New API và chuyển dữ liệu cũ sang. Chép mã mới rồi chạy ngay |
+
+Khi lên 5.0.09, hệ số giá bán cũ được nhân sẵn vào giá của từng model và số ưu tiên của nhà cung cấp được đảo lại (số lớn chạy trước). Các bảng cũ `_upstreams`, `_keys`, `_models`, `_logs` được giữ nguyên để đối chiếu, xóa tay khi không cần nữa.
 
 Trong file, đổi `nv5_aigateway` nếu site dùng tiền tố bảng hoặc tên module khác.
 
 ## Cấu hình
 
-1. **Cấu hình**: chọn chế độ tính tiền, đơn vị tiền và tỷ giá USD, hệ số lợi nhuận, nhóm thành viên được dùng, giới hạn mặc định cho khóa mới, số lần thử và thời gian tạm nghỉ upstream lỗi.
-2. **Nhà cung cấp**: thêm từng upstream với base URL và khóa API. Ô "Model phục vụ" mỗi dòng một model, dạng `tên-khách=tên-upstream` khi cần đổi tên. Khóa API được mã hóa trước khi lưu.
-3. **Model và giá**: khai báo model cho khách thấy, giá vào, giá ra, giá cache theo USD trên 1 triệu token. Model chưa khai báo sẽ bị từ chối, trừ khi bật "Cho phép model chưa có trong bảng giá" (khi đó tính 0 đồng).
+1. **Cấu hình**: chọn chế độ tính tiền, đơn vị tiền và tỷ giá USD, nhóm thành viên được dùng, thời gian tạm nghỉ kênh lỗi.
+2. **Kênh**: thêm trong trang Channels của console, hoặc trong **Kênh theo danh mục** ở trang quản trị để có sẵn địa chỉ và danh sách model. Khóa API được mã hóa trước khi lưu. Số ưu tiên lớn được dùng trước.
+3. **Giá**: model chat và embeddings đặt giá trong trang Models của console. Ảnh, giọng nói, video và tìm kiếm đặt trong **Giá ảnh, giọng nói, video** ở trang quản trị. Model chưa có giá sẽ bị từ chối, trừ khi bật `SelfUseModeEnabled`.
 4. **Nạp tiền** bằng mã chuyển khoản ở trang nạp tiền của module, không bắt buộc: nhập ngân hàng, số tài khoản, tên chủ tài khoản, số tiền tối thiểu, tối đa. Trên SePay, tạo webhook trỏ tới:
 
    ```
@@ -166,9 +172,10 @@ Trong file, đổi `nv5_aigateway` nếu site dùng tiền tố bảng hoặc t�
 
 ## Danh mục nhà cung cấp
 
-Khi thêm upstream, chọn nhà cung cấp trong **Chọn từ danh mục** (DeepSeek, Groq, OpenRouter, Mistral, GLM, MiniMax, Azure, Ollama...) rồi dán khóa API. Địa chỉ và danh sách model được điền sẵn, nút **Tải danh sách model** lấy danh sách mới nhất từ nhà cung cấp.
+Mở **Kênh theo danh mục** trong trang quản trị, bấm **Thêm nhà cung cấp** rồi chọn trong **Chọn từ danh mục** (DeepSeek, Groq, OpenRouter, Mistral, GLM, MiniMax, Azure, Ollama...) rồi dán khóa API. Địa chỉ và danh sách model được điền sẵn, nút **Tải danh sách model** lấy danh sách mới nhất từ nhà cung cấp.
 
-- Chọn **Thêm model mới vào bảng giá khi lưu** để có giá tham khảo. Hãy kiểm tra lại giá trước khi bán. Model chưa rõ giá được thêm ở trạng thái tắt.
+- Chọn **Thêm giá cho model mới khi lưu** để có giá tham khảo. Hãy kiểm tra lại giá trước khi bán. Model chưa rõ giá thì khách chưa gọi được cho tới khi đặt giá.
+- Kênh thêm ở đây cũng hiện trong trang Channels của console và sửa được ở cả hai nơi.
 - Nhà cung cấp có cả hai chuẩn OpenAI và Anthropic thì gateway tự gọi địa chỉ trùng chuẩn của client, miễn là Base URL giữ nguyên như danh mục.
 - Mức suy nghĩ của client (`reasoning_effort`, `thinking`) được đổi sang cách ghi mà từng model hiểu. Có thể ghi ngay trong tên model: `glm-5.3(high)`, `deepseek-v4-pro(none)`, `qwen3.7-plus(8192)`.
 - Cloudflare và Azure cần thay phần trong dấu `{ }` của Base URL bằng thông tin tài khoản. Tên model của Azure là tên bản triển khai.
@@ -354,9 +361,9 @@ Trước đây upstream **Tương thích OpenAI** nhận nguyên request `/v1/re
 
 Cách khai báo:
 
-1. Thêm nhà cung cấp từ danh mục và chọn **Thêm model mới vào bảng giá khi lưu**. Loại model được điền sẵn.
-2. Mở **Model và giá**, nhập **Giá mỗi đơn vị** rồi bật model. Chỉ tìm kiếm web có giá tham khảo đi kèm, model ảnh, giọng nói, video được thêm ở trạng thái tắt nếu chưa rõ giá.
-3. OpenAI và Gemini khai báo ngoài danh mục cũng dùng được: ghi thêm tên model ảnh hoặc giọng nói vào ô Model phục vụ. Muốn tìm kiếm web qua hai nơi này thì thêm dòng `openai` hoặc `gemini`, đổi model tìm kiếm bằng `gemini=gemini-3-flash`, rồi thêm model cùng tên với loại **Tìm kiếm và đọc trang web**.
+1. Thêm kênh từ danh mục và chọn **Thêm giá cho model mới khi lưu**. Loại model được điền sẵn.
+2. Mở **Giá ảnh, giọng nói, video**, nhập **Giá mỗi đơn vị** cho từng model. Chỉ tìm kiếm web có giá tham khảo đi kèm.
+3. OpenAI và Gemini khai báo ngoài danh mục cũng dùng được: ghi thêm tên model ảnh hoặc giọng nói vào ô Model phục vụ. Muốn tìm kiếm web qua hai nơi này thì thêm dòng `openai` hoặc `gemini`, đổi model tìm kiếm bằng `gemini=gemini-3-flash`, rồi thêm giá cho model cùng tên với loại **Tìm kiếm và đọc trang web**.
 
 Lưu ý:
 
@@ -380,36 +387,40 @@ python3 tests/aigateway/run_tests.py --site http://localhost --user admin --pass
     --sepay-key test-sepay-secret --mock-log /tmp/mock.jsonl
 ```
 
-Trước khi chạy, thêm các upstream sau trong trang Nhà cung cấp (khóa API điền gì cũng được, riêng Bedrock dùng Access key `AKIATESTTESTTEST`):
+Trước khi chạy, thêm các kênh sau trong trang Kênh theo danh mục. Khóa API của Mock OpenAI là `sk-test-openai`, các kênh khác điền gì cũng được. Bedrock dùng Access key `AKIATESTTESTTEST` và để trống khóa API:
 
 | Tiêu đề | Loại | Base URL | Ưu tiên | Model phục vụ |
 |---|---|---|---|---|
-| Mock lỗi 503 | Tương thích OpenAI | `http://127.0.0.1:9100/fail503/v1` | 1 | `mock-gpt`, `gpt-4o-mini=mock-gpt` |
-| Mock OpenAI | Tương thích OpenAI | `http://127.0.0.1:9100/v1` | 10 | `mock-gpt`, `gpt-4o-mini=mock-gpt` |
-| Mock Anthropic | Tương thích Anthropic | `http://127.0.0.1:9100` | 10 | `mock-claude`, `claude-3-5-sonnet=mock-claude` |
-| Mock lỗi đầu luồng | Tương thích Anthropic | `http://127.0.0.1:9100/earlyerr` | 1 | `mock-claude` |
-| Mock Bedrock | AWS Bedrock | `http://127.0.0.1:9100` | 10 | `claude-3-haiku=anthropic.claude-3-haiku-20240307-v1:0` |
-| Mock chậm | Tương thích OpenAI | `http://127.0.0.1:9100/slow/v1` | 10 | `mock-slow=mock-gpt` |
+| Mock lỗi 503 | Tương thích OpenAI | `http://127.0.0.1:9100/fail503/v1` | 999 | `mock-gpt`, `gpt-4o-mini=mock-gpt` |
+| Mock OpenAI | Tương thích OpenAI | `http://127.0.0.1:9100/v1` | 990 | `mock-gpt`, `gpt-4o-mini=mock-gpt` |
+| Mock Anthropic | Tương thích Anthropic | `http://127.0.0.1:9100` | 990 | `mock-claude`, `claude-3-5-sonnet=mock-claude` |
+| Mock lỗi đầu luồng | Tương thích Anthropic | `http://127.0.0.1:9100/earlyerr` | 999 | `mock-claude` |
+| Mock Bedrock | AWS Bedrock | `http://127.0.0.1:9100` | 990 | `claude-3-haiku=anthropic.claude-3-haiku-20240307-v1:0` |
+| Mock chậm | Tương thích OpenAI | `http://127.0.0.1:9100/slow/v1` | 990 | `mock-slow=mock-gpt` |
 
-Rồi khai báo giá cho các model `mock-gpt`, `mock-claude`, `mock-slow`, `gpt-4o-mini`, `claude-3-5-sonnet`, `claude-3-haiku`, cài module wallet, bật chế độ `wallet`, đặt rpm và số yêu cầu đồng thời mặc định bằng 0, nhập SePay API key `test-sepay-secret` và một tài khoản ngân hàng giả. Bộ kiểm thử kiểm tra: xác thực khóa, ma trận 3 chuẩn client × 3 loại upstream có và không stream, tool calling 4 chiều, count_tokens, đổi tên model, ký SigV4, chuyển upstream khi lỗi 503 và lỗi đầu luồng, tính phí chính xác, giới hạn rpm, đồng thời, model được phép, hạn mức ngày, khóa và mở khóa, webhook SePay (sai khóa, đúng khóa, gửi lặp).
+Rồi khai báo giá cho các model `mock-gpt`, `mock-claude`, `mock-slow`, `gpt-4o-mini`, `claude-3-5-sonnet`, `claude-3-haiku` (`mock-claude` là 3,6 USD vào, 18 USD ra, 4,5 USD ghi cache, 0,36 USD đọc cache), cài module wallet, bật chế độ `wallet`, nhập SePay API key `test-sepay-secret` và một tài khoản ngân hàng giả. Bộ kiểm thử kiểm tra: xác thực khóa, ma trận 3 chuẩn client × 3 loại upstream có và không stream, tool calling 4 chiều, count_tokens, đổi tên model, ký SigV4, chuyển upstream khi lỗi 503 và lỗi đầu luồng, tính phí chính xác, giới hạn rpm, đồng thời, model được phép, hạn mức ngày, tắt và bật khóa, webhook SePay (sai khóa, đúng khóa, gửi lặp).
 
 Kết quả trên NukeViet 5 cài thử: **47/47 bài đạt**.
 
-`tests/aigateway/test_combos.py` kiểm tra combo với cùng tham số. Script tự tạo nhà cung cấp, giá và combo có tên chứa `tcombo`, chạy xong tự xóa. Không chạy cùng lúc với `run_tests.py` bằng một tài khoản admin vì phiên sau đăng xuất phiên trước. Kết quả: **59/59 bài đạt**.
+`tests/aigateway/test_combos.py` kiểm tra combo với cùng tham số. Script tự tạo nhà cung cấp, giá và combo có tên chứa `tcombo`, chạy xong tự xóa. Không chạy cùng lúc với `run_tests.py` bằng một tài khoản admin vì phiên sau đăng xuất phiên trước. Kết quả: **58/58 bài đạt**.
 
 `tests/aigateway/test_token_saver.py` kiểm tra phần tiết kiệm token. Kết quả: **17/17 bài đạt**.
 
 `tests/aigateway/test_catalog.py` kiểm tra danh mục nhà cung cấp. Kết quả: **20/20 bài đạt**.
 
-`tests/aigateway/test_responses.py` kiểm tra `/v1/responses` trên mọi loại upstream, upstream chỉ có Responses API và `/v1/embeddings`. Kết quả: **41/41 bài đạt**.
+`tests/aigateway/test_responses.py` kiểm tra `/v1/responses` trên mọi loại upstream, upstream chỉ có Responses API và `/v1/embeddings`. Kết quả: **40/40 bài đạt**.
 
 `tests/aigateway/test_media.py` kiểm tra ảnh, giọng nói, video, tìm kiếm web và tra cứu model. Kết quả: **44/44 bài đạt**.
 
 `tests/aigateway/test_gemini_ollama.py` kiểm tra cổng chuẩn Gemini và Ollama. Kết quả: **38/38 bài đạt**.
 
+`php tests/aigateway/test_relay.php` kiểm tra phần chuyển đổi giữa ba chuẩn OpenAI, Claude, Gemini, không cần site. Kết quả: **47/47 mục đạt**.
+
 `tests/aigateway/test_vertex.py` kiểm tra Vertex AI, Veo, model dự phòng, thay ảnh bằng chữ và thử lại khi lỗi tạm thời, với Google được giả lập. Kết quả: **36/36 bài đạt**.
 
 ## Ảnh chụp màn hình
+
+Ảnh chụp trước bản 5.0.09, khi giao diện chưa chuyển sang console, sẽ được chụp lại khi chuyển xong.
 
 Trong `docs/aigateway/screenshots/` (`front-*.png` là phía người dùng với theme `aigateway`, `admin-*.png` là trang quản trị). Ảnh được chụp bằng trình duyệt nhẹ (QtWebKit) nên không hiện icon Font Awesome, hiệu ứng làm mờ nền và một số biểu đồ; trên trình duyệt thường các phần này hiển thị bình thường. Số liệu trong ảnh là dữ liệu từ lần chạy kiểm thử với upstream giả.
 
@@ -423,7 +434,7 @@ Trong `docs/aigateway/screenshots/` (`front-*.png` là phía người dùng vớ
 
 ## Giấy phép
 
-GNU/GPL phiên bản 2 trở lên, như NukeViet. Phần combo, chuyển đổi Responses API, cổng chuẩn Gemini và Ollama, embeddings, ảnh, giọng nói, video, tìm kiếm web, tiết kiệm token, danh mục nhà cung cấp, giá tham khảo, phân loại lỗi và bảng khả năng model chuyển từ [9Router](https://github.com/decolua/9router), Copyright (c) 2024-2026 decolua and contributors, theo giấy phép MIT:
+GNU/GPL phiên bản 2 trở lên, như NukeViet. Riêng `Console/`, `Relay/` và giao diện console chuyển từ [New API](https://github.com/QuantumNous/new-api) nên theo AGPL-3.0, xem phần Giao diện console. Phần combo, chuyển đổi Responses API, cổng chuẩn Gemini và Ollama, embeddings, ảnh, giọng nói, video, tìm kiếm web, tiết kiệm token, danh mục nhà cung cấp, giá tham khảo, phân loại lỗi và bảng khả năng model chuyển từ [9Router](https://github.com/decolua/9router), Copyright (c) 2024-2026 decolua and contributors, theo giấy phép MIT:
 
 > Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 >

@@ -23,7 +23,7 @@ final class Site
      * Mục menu chưa có máy chủ, ẩn đi cho tới khi làm xong
      */
     private const NOT_READY = [
-        'nav.rankings', 'side.chat', 'side.drawing', 'side./playground', 'side./chat', 'side./usage-logs/audit', 'side./usage-logs/task', 'side./users',
+        'nav.rankings', 'side.chat', 'side.drawing', 'side./playground', 'side./chat', 'side./usage-logs/task', 'side./users',
         'side./redemption-codes', 'side./subscriptions', 'side./system-info', 'side./task-plugins', 'side./request-processing', 'side./system-settings'
     ];
 
