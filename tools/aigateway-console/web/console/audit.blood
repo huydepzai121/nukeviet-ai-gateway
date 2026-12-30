@@ -1,0 +1,827 @@
+/// Audit logs: who signed in and who changed what, with the details of each entry.
+namespace console
+
+/// Titles and widths of the columns; the last one can't be hidden.
+pub const AUDIT_COLUMNS: [(str, i64); 10] = [
+    ("Time", 180), ("Username", 100), ("Event", 360), ("IP", 120), ("Client", 180), ("Method", 76), ("Route", 220), ("HTTP", 60), ("Result", 82), ("Details", 70),
+]
+
+pub const DETAILS_ROW: str = "grid min-w-0 grid-cols-[5.25rem_minmax(0,1fr)] gap-2 text-sm sm:grid-cols-[7rem_minmax(0,1fr)] sm:gap-3"
+priv const DETAILS_VALUE: str = "min-w-0 flex-1 leading-5 wrap-anywhere break-normal whitespace-pre-wrap"
+
+priv fn dash(text: str) -> str { if text.is_empty() { "—" } else { text.clone() } }
+
+/// The chosen time as text, "" when there is none.
+priv fn audit_range(s: State) -> str {
+    let a = s.audit
+    if a.from == 0 && a.until == 0 { return "Date Range" }
+    let from = if a.from > 0 { clock_text(s, a.from, "%Y-%m-%d %H:%M:%S") } else { "-" }
+    let until = if a.until > 0 { clock_text(s, a.until, "%Y-%m-%d %H:%M:%S") } else { "-" }
+    "$from ~ $until"
+}
+
+priv fn audit_range_short(s: State) -> str {
+    let a = s.audit
+    if a.from > 0 && a.until > 0 && clock_text(s, a.from, "%Y%m%d") == clock_text(s, a.until, "%Y%m%d") {
+        "${clock_text(s, a.from, "%m/%d %H:%M:%S")}–${clock_text(s, a.until, "%H:%M:%S")}"
+    } else { audit_range(s) }
+}
+
+pub fn draw_audit(s: State, mut v: web.View<Msg>) {
+    box(mut v, "shrink-0 px-3 pt-3 pb-2.5 sm:px-4 sm:pt-5 sm:pb-3") { v =>
+        box(mut v, TITLE_ROW) { v =>
+            box(mut v, "min-w-0 flex-1") { v =>
+                leaf(mut v, "h2", "truncate text-base font-bold tracking-tight sm:text-lg", "Audit Logs")
+            }
+            if s.is_admin() {
+                box(mut v, TITLE_ACTIONS) { v =>
+                    v.div { v =>
+                        v.class("group/tabs flex gap-2 data-horizontal:flex-col")
+                        v.attr("data-slot", "tabs")
+                        v.attr("data-orientation", "horizontal")
+                        v.attr("data-horizontal", "")
+                        v.div { v =>
+                            v.class(TABS_LIST)
+                            v.attr("role", "tablist")
+                            v.attr("data-slot", "tabs-list")
+                            v.attr("data-variant", "default")
+                            v.attr("aria-label", "View scope")
+                            v.button { v =>
+                                v.class(TAB)
+                                v.attr("type", "button")
+                                v.attr("role", "tab")
+                                v.attr("aria-selected", if s.audit.mine { "false" } else { "true" })
+                                if !s.audit.mine { v.attr("data-active", "") }
+                                v.attr("data-slot", "tabs-trigger")
+                                v.on_click(.AuditMine(false))
+                                v.text("All")
+                            }
+                            v.button { v =>
+                                v.class(TAB)
+                                v.attr("type", "button")
+                                v.attr("role", "tab")
+                                v.attr("aria-selected", if s.audit.mine { "true" } else { "false" })
+                                if s.audit.mine { v.attr("data-active", "") }
+                                v.attr("data-slot", "tabs-trigger")
+                                v.on_click(.AuditMine(true))
+                                v.text("Only Mine")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    box(mut v, PAGE_BODY) { v =>
+        box(mut v, "flex h-full min-h-0 flex-col gap-3") { v =>
+            box(mut v, "min-h-0 flex-1") { v =>
+                box(mut v, "flex h-full min-h-0 flex-col") { v =>
+                    box(mut v, "flex flex-col gap-2.5 sm:gap-3 h-auto min-h-0 flex-1") { v =>
+                        box(mut v, "shrink-0 space-y-2") { v =>
+                            if s.mobile {
+                                audit_phone_filters(s, mut v)
+                            } else {
+                                audit_filters(s, mut v)
+                            }
+                        }
+                        if s.mobile {
+                            box(mut v, "min-h-0 flex-1 overflow-y-auto") { v =>
+                                if s.audit.rows.is_empty() {
+                                    list_note(s, "No records", "No data available", mut v)
+                                } else {
+                                    box(mut v, "divide-y overflow-hidden rounded-lg border") { v =>
+                                        for i in 0..s.audit.rows.len() {
+                                            audit_card(s, i, mut v)
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            box(mut v, LOG_TABLE_BOX) { v =>
+                                box(mut v, "flex flex-col h-full min-h-0") { v =>
+                                    box(mut v, TABLE_SCROLL) { v =>
+                                        audit_table(s, mut v)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pager(s, mut v)
+}
+
+priv fn audit_date(s: State, mut v: web.View<Msg>) {
+    box(mut v, DATE_CELL) { v =>
+        v.button { v =>
+            v.class(if s.audit.from == 0 && s.audit.until == 0 { DATE_BUTTON_EMPTY } else { DATE_BUTTON })
+            v.attr("type", "button")
+            v.attr("id", "menu-dates")
+            v.attr("data-slot", "popover-trigger")
+            v.attr("aria-label", audit_range(s))
+            v.attr("aria-expanded", if s.menu == Menu.Dates { "true" } else { "false" })
+            v.on_click(.OpenMenu(.Dates))
+            icon(mut v, "calendar-days", "24", "text-muted-foreground size-4 shrink-0")
+            leaf(mut v, "span", "hidden truncate sm:block", audit_range(s))
+            leaf(mut v, "span", DATE_SHORT, audit_range_short(s))
+        }
+    }
+}
+
+priv fn audit_pick(name: str, label: str, id_name: str, menu: Menu, mut v: web.View<Msg>) {
+    box(mut v, FILTER_CELL) { v =>
+        box(mut v, "min-w-0 w-full") { v =>
+            v.div { v =>
+                v.class(PICK_BOX)
+                v.attr("id", id_name)
+                v.attr("data-slot", "input-group")
+                v.attr("role", "group")
+                v.on_click(.OpenMenu(menu))
+                v.input { v =>
+                    v.class(PICK_INPUT)
+                    v.attr("type", "text")
+                    v.attr("role", "combobox")
+                    v.attr("readonly", "")
+                    v.attr("aria-label", name)
+                    v.attr("data-slot", "input-group-control")
+                    v.prop_str("value", label)
+                }
+                v.div { v =>
+                    v.class(PICK_END)
+                    v.attr("role", "group")
+                    v.attr("data-slot", "input-group-addon")
+                    v.attr("data-align", "inline-end")
+                    v.button { v =>
+                        v.class(PICK_BUTTON)
+                        v.attr("type", "button")
+                        v.attr("data-slot", "input-group-button")
+                        v.attr("aria-label", name)
+                        v.attr("data-size", "icon-xs")
+                        icon(mut v, "svg-1687", "24", "text-muted-foreground pointer-events-none size-4")
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn audit_picks(s: State, mut v: web.View<Msg>) {
+    audit_pick("Result", s.tr(AUDIT_RESULTS[s.audit.result].1), "menu-audit-result", .AuditResult, mut v)
+    audit_pick("Category", s.tr(AUDIT_CATEGORIES[s.audit.category].1), "menu-audit-category", .AuditCategory, mut v)
+}
+
+priv fn audit_input(s: State, field: Field, hint: str, mut v: web.View<Msg>) {
+    box(mut v, FILTER_CELL) { v =>
+        v.input { v =>
+            v.class(FILTER_INPUT)
+            v.attr("type", "text")
+            v.attr("autocomplete", "off")
+            v.attr("placeholder", hint)
+            v.attr("aria-label", hint)
+            v.attr("data-slot", "input")
+            v.prop_str("value", s.field_text(field))
+            v.on_input(.Type(field))
+        }
+    }
+}
+
+priv fn audit_inputs(s: State, mut v: web.View<Msg>) {
+    audit_input(s, .AuditToken, "Token identifier", mut v)
+    audit_input(s, .AuditRequest, "Request ID", mut v)
+    if s.is_admin() && !s.audit.mine {
+        audit_input(s, .AuditUser, "Username", mut v)
+    }
+}
+
+pub fn count_mark(n: i64, mut v: web.View<Msg>) {
+    if n > 0 {
+        v.span { v =>
+            v.class(SQ_COUNT)
+            v.attr("data-slot", "badge")
+            v.attr("data-variant", "default")
+            v.text("$n")
+        }
+    }
+}
+
+priv fn audit_filters(s: State, mut v: web.View<Msg>) {
+    let n = s.audit.hidden()
+    let lit = n > 0 && !s.audit.expanded
+    v.form { v =>
+        v.class("bg-card/50 rounded-lg border p-2.5 sm:p-3")
+        v.on_submit(.AuditSearch)
+        box(mut v, "flex flex-wrap items-start gap-2") { v =>
+            box(mut v, LOG_FILTERS) { v =>
+                audit_date(s, mut v)
+                audit_picks(s, mut v)
+            }
+            box(mut v, "flex shrink-0 items-center justify-end") { v =>
+                v.button { v =>
+                    v.class(if lit { EXPAND_BUTTON.replace("text-muted-foreground hover:text-foreground", "text-primary hover:text-primary") } else { EXPAND_BUTTON.clone() })
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.attr("aria-expanded", if s.audit.expanded { "true" } else { "false" })
+                    v.on_click(.AuditExpand)
+                    v.text({if s.audit.expanded { "Collapse" } else { "Expand" }})
+                    count_mark(n, mut v)
+                    icon(mut v, "chevron-down", "24", if s.audit.expanded { "size-3.5 transition-transform duration-200 rotate-180" } else { "size-3.5 transition-transform duration-200" })
+                }
+            }
+        }
+        if s.audit.expanded {
+            box(mut v, "mt-2 grid grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(10rem,1fr))]") { v =>
+                audit_inputs(s, mut v)
+            }
+        }
+        box(mut v, "mt-2 flex flex-wrap items-center gap-2") { v =>
+            box(mut v, LOG_ACTIONS) { v =>
+                v.button { v =>
+                    v.class(BTN_OUTLINE)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.disabled(s.audit.is_default())
+                    v.on_click(.AuditReset)
+                    v.text("Reset")
+                }
+                v.button { v =>
+                    v.class(BTN_PRIMARY)
+                    v.attr("type", "submit")
+                    v.attr("data-slot", "button")
+                    v.text("Search")
+                }
+                view_button(s, mut v)
+            }
+        }
+    }
+}
+
+pub fn view_button(s: State, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(VIEW_BUTTON)
+        v.attr("id", "menu-columns")
+        v.attr("type", "button")
+        v.attr("data-slot", "dropdown-menu-trigger")
+        v.attr("aria-label", "View")
+        v.attr("aria-expanded", if s.menu == Menu.Columns { "true" } else { "false" })
+        v.on_click(.OpenMenu(.Columns))
+        v.text("View")
+    }
+}
+
+priv fn audit_phone_filters(s: State, mut v: web.View<Msg>) {
+    let n = s.audit.picked()
+    v.form { v =>
+        v.class("bg-card/50 flex min-w-0 flex-col rounded-lg border p-2.5 gap-2")
+        v.attr("data-slot", "collapsible")
+        if s.filters_open { v.attr("data-open", "") }
+        v.on_submit(.AuditSearch)
+        if s.filters_open {
+            v.div { v =>
+                v.attr("data-slot", "collapsible-content")
+                v.attr("data-open", "")
+                box(mut v, "grid gap-2") { v =>
+                    box(mut v, "grid gap-2") { v =>
+                        audit_date(s, mut v)
+                    }
+                }
+            }
+        }
+        box(mut v, "flex items-center justify-end gap-1.5") { v =>
+            v.button { v =>
+                v.class(FOLD_BUTTON)
+                v.attr("type", "button")
+                v.attr("data-slot", "collapsible-trigger")
+                v.attr("aria-label", if s.filters_open { "Collapse" } else { "Expand" })
+                v.on_click(.ToggleFilters)
+                icon(mut v, "chevron-down", "24", if s.filters_open { "transition-transform duration-200 size-3.5 rotate-180" } else { "transition-transform duration-200 size-3.5" })
+            }
+            v.div { v =>
+                v.class("flex items-center justify-end gap-1.5")
+                v.attr("role", "group")
+                v.attr("aria-label", "Actions")
+                v.button { v =>
+                    v.class(if n > 0 { EXPAND_BUTTON.replace("text-muted-foreground hover:text-foreground", "text-primary hover:text-primary") } else { EXPAND_BUTTON.clone() })
+                    v.attr("type", "button")
+                    v.attr("data-slot", "drawer-trigger")
+                    v.attr("aria-label", "Filter")
+                    v.on_click(.AskDelete(.AuditFilters))
+                    v.text("Filter")
+                    count_mark(n, mut v)
+                }
+                v.button { v =>
+                    v.class(BTN_PRIMARY)
+                    v.attr("type", "submit")
+                    v.attr("data-slot", "button")
+                    v.text("Search")
+                }
+                view_button(s, mut v)
+            }
+        }
+    }
+}
+
+priv fn audit_table(s: State, mut v: web.View<Msg>) {
+    v.table { v =>
+        v.class(TABLE)
+        v.attr("data-slot", "table")
+        v.attr("style", "min-width: max(100%, ${audit_width(s)}px); table-layout: auto; width: 100%;")
+        v.thead { v =>
+            v.class(THEAD)
+            v.attr("data-slot", "table-header")
+            v.tr { v =>
+                v.class(HEAD_ROW)
+                v.attr("data-slot", "table-row")
+                for c in AUDIT_COLUMNS {
+                    if !s.hides_column("audit", c.0) {
+                        v.th { v =>
+                            v.class(AUDIT_TH)
+                            v.attr("data-slot", "table-head")
+                            v.attr("style", "width: ${c.1}px;")
+                            leaf(mut v, "div", "", c.0)
+                        }
+                    }
+                }
+            }
+        }
+        v.tbody { v =>
+            v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+            v.attr("data-slot", "table-body")
+            if s.audit.rows.is_empty() {
+                table_note(s, "No records", "No data available", mut v)
+            }
+            for i in 0..s.audit.rows.len() {
+                audit_row(s, i, mut v)
+            }
+        }
+    }
+}
+
+priv fn audit_width(s: State) -> i64 {
+    let n = 0
+    for (name, w) in AUDIT_COLUMNS { if !s.hides_column("audit", name) { n += w } }
+    n
+}
+
+priv fn cut_cell(class: str, text: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(class)
+        v.attr("title", text)
+        leaf(mut v, "div", "truncate", text)
+    }
+}
+
+priv fn audit_event(s: State, e: AuditEntry, mut v: web.View<Msg>) {
+    let a = s.audit_story(e)
+    if a.headline.is_empty() {
+        cut_cell("block min-w-0 truncate max-w-64", a.summary, mut v)
+    } else {
+        box(mut v, "min-w-0 space-y-1") { v =>
+            box(mut v, "flex min-w-0 items-baseline gap-1") { v =>
+                cut_cell("block max-w-full truncate min-w-0 font-medium", a.headline, mut v)
+                if !a.identifier.is_empty() {
+                    leaf(mut v, "span", "shrink-0 whitespace-nowrap", a.identifier)
+                }
+            }
+            if !a.description.is_empty() {
+                v.div { v =>
+                    v.class("block max-w-full min-w-0 truncate text-muted-foreground")
+                    v.attr("title", a.description)
+                    leaf(mut v, "div", "truncate line-clamp-2 whitespace-normal break-words", a.description)
+                }
+            }
+        }
+    }
+}
+
+priv fn audit_result(e: AuditEntry, mut v: web.View<Msg>) {
+    badge(if e.success { CARD_BADGE_OK } else { BADGE_DANGER }, if e.success { "Success" } else { "Failed" }, mut v)
+}
+
+priv fn audit_cell(s: State, i: u64, name: str, mut v: web.View<Msg>) {
+    let e = s.audit.rows[i]
+    match name {
+        "Time" => audit_mono(clock_text(s, e.created_at, "%Y-%m-%d %H:%M:%S"), "font-mono tabular-nums", mut v),
+        "Username" => v.text(e.username),
+        "Event" => audit_event(s, e, mut v),
+        "IP" => audit_mono(dash(e.ip), "font-mono", mut v),
+        "Client" => cut_cell("block min-w-0 truncate max-w-48", dash(e.user_agent), mut v),
+        "Method" => audit_mono(dash(e.method), "text-muted-foreground font-mono", mut v),
+        "Route" => cut_cell("block min-w-0 truncate max-w-60 font-mono", dash(e.route), mut v),
+        "HTTP" => audit_mono(if e.status > 0 { "${e.status}" } else { "—" }, "font-mono tabular-nums", mut v),
+        "Result" => audit_result(e, mut v),
+        _ => audit_open(i, mut v),
+    }
+}
+
+priv fn audit_mono(text: str, class: str, mut v: web.View<Msg>) {
+    leaf(mut v, "span", class, text)
+}
+
+priv fn audit_open(i: u64, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(AUDIT_OPEN)
+        v.attr("type", "button")
+        v.attr("data-slot", "dialog-trigger")
+        v.on_click(.AskDelete(.AuditEntry(i)))
+        v.text("Details")
+    }
+}
+
+priv fn audit_row(s: State, i: u64, mut v: web.View<Msg>) {
+    v.tr { v =>
+        v.class(HEAD_ROW)
+        v.key("audit-${s.audit.rows[i].event_id}")
+        v.attr("data-slot", "table-row")
+        for c in AUDIT_COLUMNS {
+            if !s.hides_column("audit", c.0) {
+                v.td { v =>
+                    v.class(LOG_TD)
+                    v.attr("data-slot", "table-cell")
+                    audit_cell(s, i, c.0, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn audit_card(s: State, i: u64, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("[background-color:var(--data-table-card-bg,var(--table-row))] px-3 py-2.5")
+        v.key("audit-${s.audit.rows[i].event_id}")
+        box(mut v, "flex min-w-0 items-start gap-2") { v =>
+            box(mut v, "min-w-0 flex-1") { v =>
+                box(mut v, "flex items-center justify-between gap-2") { v =>
+                    box(mut v, ROW_CARD_NAME) { v =>
+                        if !s.hides_column("audit", "Time") {
+                            audit_cell(s, i, "Time", mut v)
+                        }
+                    }
+                    box(mut v, "flex-none [&_[data-slot=status-badge]]:max-w-none") { v =>
+                        if !s.hides_column("audit", "Result") {
+                            audit_cell(s, i, "Result", mut v)
+                        }
+                    }
+                }
+                box(mut v, "mt-1.5 grid grid-cols-2 gap-x-3 gap-y-1.5") { v =>
+                    for name in ["Username", "Event", "IP", "Method", "Route", "HTTP", "Details"] {
+                        if !s.hides_column("audit", name) {
+                            box(mut v, "min-w-0 flex-1 overflow-hidden") { v =>
+                                leaf(mut v, "div", "text-muted-foreground mb-0.5 text-[10px] leading-none select-none", name)
+                                box(mut v, ROW_CARD_VALUE) { v =>
+                                    audit_cell(s, i, name, mut v)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn details_block(label: str, mut v: web.View<Msg>, body: (mut web.View<Msg>) -> ()) {
+    box(mut v, "min-w-0 space-y-1.5") { v =>
+        leaf(mut v, "label", DETAILS_LABEL, label)
+        box(mut v, "min-w-0 space-y-1 overflow-hidden rounded-md border p-2.5 max-sm:p-2 bg-muted/30", body)
+    }
+}
+
+pub fn details_plain(label: str, text: str, mono: bool, mut v: web.View<Msg>) {
+    if !text.is_empty() {
+        box(mut v, DETAILS_ROW) { v =>
+            leaf(mut v, "span", "text-muted-foreground min-w-0 text-xs", label)
+            leaf(mut v, "span", if mono { "max-w-full min-w-0 text-xs break-all sm:wrap-break-word font-mono" } else { "max-w-full min-w-0 text-xs break-all sm:wrap-break-word" }, text)
+        }
+    }
+}
+
+priv fn details_value(s: State, label: str, copy_name: str, text: str, mono: bool, copy: bool, n: u64, mut v: web.View<Msg>) {
+    if !text.is_empty() {
+        box(mut v, DETAILS_ROW) { v =>
+            leaf(mut v, "span", "text-muted-foreground min-w-0 text-xs", label)
+            span(mut v, "max-w-full min-w-0 text-xs break-all sm:wrap-break-word") { v =>
+                box(mut v, "flex min-w-0 items-start gap-1 text-xs") { v =>
+                    leaf(mut v, "span", if mono { "$DETAILS_VALUE font-mono" } else { DETAILS_VALUE.clone() }, text)
+                    if copy || text.len() > 48 {
+                        v.button { v =>
+                            v.class(DETAILS_COPY)
+                            v.attr("type", "button")
+                            v.attr("data-slot", "button")
+                            v.attr("aria-label", s.say("Copy {{field}}", [("field", copy_name.clone())]))
+                            v.on_click(.AuditCopy(n))
+                            icon(mut v, if s.copied == 7000 + n.to_i64() { "check" } else { "copy" }, "24", "size-3")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn details_facts(s: State, facts: [AuditFact], first: u64, mut v: web.View<Msg>) {
+    for i in 0..facts.len() {
+        let f = facts[i]
+        if f.parts.is_empty() {
+            details_value(s, f.label, f.label, f.value, false, f.copy, first + i, mut v)
+        } else {
+            box(mut v, "min-w-0 space-y-1") { v =>
+                leaf(mut v, "div", "text-muted-foreground text-xs break-all", f.label)
+                box(mut v, "space-y-1 border-l pl-2") { v =>
+                    for p in f.parts {
+                        details_plain(p.label, p.value, false, mut v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_audit_entry(s: State, i: u64, mut v: web.View<Msg>) {
+    if i < s.audit.rows.len() {
+        let e = s.audit.rows[i]
+        let a = s.audit_story(e)
+        v.div { v =>
+            v.class(OVERLAY_DIALOG)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "presentation")
+            v.attr("data-slot", "dialog-overlay")
+            v.on_click(.CloseDialog)
+        }
+        v.div { v =>
+            v.class(DETAILS_DIALOG)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "dialog")
+            v.attr("aria-modal", "true")
+            v.attr("aria-label", "Log Details")
+            v.attr("tabindex", "-1")
+            v.attr("data-slot", "dialog-content")
+            v.attr("style", "--dialog-content-height: auto;")
+            v.div { v =>
+                v.class("flex flex-col gap-2 flex-shrink-0 text-start")
+                v.attr("data-slot", "dialog-header")
+                v.h2 { v =>
+                    v.class("font-medium text-base")
+                    v.attr("data-slot", "dialog-title")
+                    v.text("Log Details")
+                }
+                v.p { v =>
+                    v.class("sr-only")
+                    v.attr("data-slot", "dialog-description")
+                    v.text("View the complete details for this log entry")
+                }
+            }
+            box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+                box(mut v, ORDERS_BODY) { v =>
+                    box(mut v, "min-w-0 space-y-1.5") { v =>
+                        leaf(mut v, "p", "text-sm leading-relaxed font-medium break-words", a.summary)
+                        if !a.description.is_empty() {
+                            leaf(mut v, "p", "text-muted-foreground text-sm leading-relaxed break-words", a.description)
+                        }
+                        box(mut v, "flex flex-wrap items-center gap-2 text-xs") { v =>
+                            if s.mobile && e.success {
+                                badge(CARD_BADGE_OK_DIALOG, "Success", mut v)
+                            } else {
+                                audit_result(e, mut v)
+                            }
+                            leaf(mut v, "span", "text-muted-foreground tabular-nums", clock_text(s, e.created_at, "%Y-%m-%d %H:%M:%S"))
+                        }
+                    }
+                    if !a.steps.is_empty() {
+                        details_block(if a.about_quota { "Quota adjustment details" } else { "Token operation details" }, mut v) { v =>
+                            details_facts(s, a.steps, 10, mut v)
+                        }
+                    }
+                    details_block("Operation Audit Info", mut v) { v =>
+                        details_plain("Operator", a.actor, false, mut v)
+                        details_plain("Role", a.role, false, mut v)
+                        if a.headline.is_empty() {
+                            details_plain("Target", a.target, false, mut v)
+                        }
+                        details_plain("Authentication Method", a.way, false, mut v)
+                        if a.headline.is_empty() {
+                            details_facts(s, a.facts, 100, mut v)
+                        }
+                    }
+                    details_block("Request", mut v) { v =>
+                        details_plain("Method", e.method, true, mut v)
+                        if e.status > 0 {
+                            details_plain("HTTP", "${e.status}", true, mut v)
+                        }
+                        details_plain("IP", e.ip, true, mut v)
+                        details_value(s, "Client", s.tr("User Agent"), e.user_agent, true, true, 0, mut v)
+                        details_value(s, "Route", s.tr("Route"), e.route, true, true, 1, mut v)
+                        details_value(s, "Request ID", s.tr("Request ID"), e.request_id, true, true, 2, mut v)
+                        details_value(s, "Token identifier", s.tr("Token identifier"), e.token_ref, true, true, 3, mut v)
+                    }
+                }
+            }
+            v.button { v =>
+                v.class(DIALOG_X)
+                v.attr("type", "button")
+                v.attr("data-slot", "dialog-close")
+                v.on_click(.CloseDialog)
+                icon(mut v, "close", "24", "")
+                leaf(mut v, "span", "sr-only", "Close")
+            }
+        }
+    }
+}
+
+pub fn draw_audit_drawer(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(DRAWER_OVERLAY)
+        v.attr("data-state", "open")
+        v.attr("data-slot", "drawer-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.form { v =>
+        v.class(FILTER_DRAWER)
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Filter")
+        v.attr("data-state", "open")
+        v.attr("data-vaul-drawer-direction", "bottom")
+        v.attr("data-slot", "drawer-content")
+        v.on_submit(.AuditSearch)
+        leaf(mut v, "div", DRAWER_BAR, "")
+        box(mut v, "mx-auto flex w-full max-w-md flex-1 flex-col overflow-hidden") { v =>
+            v.div { v =>
+                v.class(FILTER_DRAWER_HEAD)
+                v.attr("data-slot", "drawer-header")
+                v.h2 { v =>
+                    v.class("text-foreground text-base font-medium")
+                    v.attr("data-slot", "drawer-title")
+                    v.text("Filter")
+                }
+                v.p { v =>
+                    v.class("text-muted-foreground text-sm")
+                    v.attr("data-slot", "drawer-description")
+                    v.text("Adjust filters, then search to refresh the logs.")
+                }
+            }
+            box(mut v, "flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 py-3") { v =>
+                audit_picks(s, mut v)
+                audit_inputs(s, mut v)
+            }
+            v.div { v =>
+                v.class("mt-auto flex-col p-4 border-border/70 grid grid-cols-2 gap-2 border-t px-4 py-3")
+                v.attr("data-slot", "drawer-footer")
+                v.button { v =>
+                    v.class(BTN_OUTLINE)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.disabled(s.audit.is_default())
+                    v.on_click(.AuditReset)
+                    v.text("Reset")
+                }
+                v.button { v =>
+                    v.class(BTN_PRIMARY)
+                    v.attr("type", "submit")
+                    v.attr("data-slot", "button")
+                    v.text("Search")
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_audit_menu(s: State, mut v: web.View<Msg>) {
+    let result = s.menu == Menu.AuditResult
+    v.div { v =>
+        v.class("isolate z-50")
+        v.attr("style", s.popup_style(false, false))
+        v.div { v =>
+            v.class(SELECT_POPUP)
+            if true { v.attr("data-open", "") }
+            v.attr("data-side", "bottom")
+            v.attr("role", "presentation")
+            v.attr("data-slot", "select-content")
+            v.div { v =>
+                v.class("scroll-my-1 p-1")
+                v.attr("role", "listbox")
+                v.attr("aria-label", if result { "Result" } else { "Category" })
+                if result {
+                    for i in 0..AUDIT_RESULTS.len() {
+                        select_row(.PickAuditResult(i), AUDIT_RESULTS[i].1, i == s.audit.result, mut v)
+                    }
+                } else {
+                    for i in 0..AUDIT_CATEGORIES.len() {
+                        select_row(.PickAuditCategory(i), AUDIT_CATEGORIES[i].1, i == s.audit.category, mut v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_dates(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("isolate z-50")
+        v.attr("style", s.popup_style(false, false))
+        v.form { v =>
+            v.class(DATES_POPUP)
+            if true { v.attr("data-open", "") }
+            v.attr("data-side", "bottom")
+            v.attr("data-align", "start")
+            v.attr("role", "dialog")
+            v.attr("aria-label", "Date Range")
+            v.attr("data-slot", "popover-content")
+            v.on_submit(.DatesGo)
+            box(mut v, "space-y-3") { v =>
+                box(mut v, "grid gap-2 sm:grid-cols-[1fr_auto_1fr] sm:items-end") { v =>
+                    box(mut v, "space-y-1.5") { v =>
+                        leaf(mut v, "div", "text-muted-foreground text-xs", "Start Time")
+                        v.input { v =>
+                            v.class(DATES_INPUT)
+                            v.attr("type", "datetime-local")
+                            v.attr("step", "1")
+                            v.attr("data-slot", "input")
+                            v.attr("aria-label", "Start Time")
+                            v.prop_str("value", s.dates_from)
+                            v.on_input(.Type(.DatesFrom))
+                        }
+                    }
+                    leaf(mut v, "span", "text-muted-foreground hidden pb-2 text-xs sm:block", "~")
+                    box(mut v, "space-y-1.5") { v =>
+                        leaf(mut v, "div", "text-muted-foreground text-xs", "End Time")
+                        v.input { v =>
+                            v.class(DATES_INPUT)
+                            v.attr("type", "datetime-local")
+                            v.attr("step", "1")
+                            v.attr("data-slot", "input")
+                            v.attr("aria-label", "End Time")
+                            v.prop_str("value", s.dates_until)
+                            v.on_input(.Type(.DatesUntil))
+                        }
+                    }
+                }
+                box(mut v, "flex flex-wrap gap-1.5") { v =>
+                    for i in 0..DATE_PRESETS.len() {
+                        v.button { v =>
+                            v.class(DATES_PRESET)
+                            v.attr("type", "button")
+                            v.attr("data-slot", "button")
+                            v.on_click(.DatesPreset(i))
+                            v.text(DATE_PRESETS[i])
+                        }
+                    }
+                }
+                box(mut v, "flex justify-end") { v =>
+                    v.button { v =>
+                        v.class(DATES_GO)
+                        v.attr("type", "submit")
+                        v.attr("data-slot", "button")
+                        v.text("Confirm")
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_columns(s: State, mut v: web.View<Msg>) {
+    let names = s.column_names()
+    let page = s.column_page()
+    v.div { v =>
+        v.class("isolate z-50")
+        v.attr("style", s.popup_style(true, false))
+        v.div { v =>
+            v.class(COLUMNS_POPUP)
+            if true { v.attr("data-open", "") }
+            v.attr("data-side", "bottom")
+            v.attr("data-align", "end")
+            v.attr("role", "menu")
+            v.attr("data-slot", "dropdown-menu-content")
+            v.div { v =>
+                v.attr("role", "group")
+                v.attr("data-slot", "dropdown-menu-group")
+                v.div { v =>
+                    v.class("text-muted-foreground px-1.5 py-1 text-xs font-medium data-inset:pl-7")
+                    v.attr("role", "presentation")
+                    v.attr("data-slot", "dropdown-menu-label")
+                    v.text("Toggle columns")
+                }
+                for i in 0..names.len() {
+                    let on = !s.hides_column(page, names[i])
+                    v.div { v =>
+                        v.class(COLUMNS_ITEM)
+                        v.attr("role", "menuitemcheckbox")
+                        v.attr("aria-checked", if on { "true" } else { "false" })
+                        v.attr("data-slot", "dropdown-menu-checkbox-item")
+                        v.on_click(.FlipColumn(i))
+                        v.span { v =>
+                            v.class("pointer-events-none absolute right-2 flex items-center justify-center")
+                            v.attr("data-slot", "dropdown-menu-checkbox-item-indicator")
+                            if on {
+                                icon(mut v, "tick", "24", "")
+                            }
+                        }
+                        v.text(s.column_label(names[i]))
+                    }
+                }
+            }
+        }
+    }
+}

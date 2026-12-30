@@ -1,0 +1,953 @@
+/// The page "Plugins": what it keeps, how it reads the gateway's answers and plugin lists elsewhere, and what it asks.
+namespace console
+
+/// The kinds of plugins, in the order of the switch.
+pub const GEAR_KINDS: [(str, str); 3] = [("task", "Task"), ("provider", "Channel"), ("transform", "Request processing")]
+pub const GEAR_COLUMNS: [(str, i64); 7] = [("Plugin", 150), ("Active version", 150), ("Source", 150), ("Channel type", 150), ("Models", 150), ("Enabled", 150), ("Runtime status", 150)]
+pub const GEAR_HOOKS: [str; 12] = [
+    "resolveRequest", "buildSubmitRequest", "parseSubmitResponse", "extractUsage", "extractUsageOnSubmit", "extractUsageOnComplete",
+    "buildQueryRequest", "parseTaskResult", "buildBatchQueryRequest", "parseBatchResult", "buildContentRequest", "renderers.openai_video",
+]
+pub const GEAR_TABS: [str; 6] = ["Overview", "Billing parameters", "Plugin source", "Version history", "Source diff", "Plugin sandbox"]
+priv const GEAR_STAGES: [(str, str); 6] = [
+    ("ingress", "Before the request is read"), ("request", "Before format conversion"), ("outbound", "Before sending"),
+    ("egress", "Final check"), ("reply", "Reply check"), ("report", "After the request"),
+]
+pub const MOST_GEAR_SOURCE: u64 = 8_388_608
+/// Longer code is shown without colours while it is being edited, and in portions while it is read.
+pub const GEAR_COLOURED: u64 = 60_000
+pub const GEAR_PORTION: u64 = 200
+priv const GEAR_SITE: str = "https://www.newapi.ai"
+priv const GEAR_BACKUP: str = "https://www.newapi.pro"
+
+/// An object of the answer, its fields still as JSON.
+pub struct Bag { pub fields: Vec<(str, str)> = [] }
+
+pub fn bag(json: str) -> Bag {
+    let out: Vec<(str, str)> = []
+    let c = std.json.Cursor.new(std.bytes.of_str(json))
+    loop {
+        let .Some(f) = c.next_field() ?? .None else { break }
+        let raw = std.text.from_utf8_lossy(f.value.raw() ?? break)
+        if raw != "null" { out.push((f.key_str() ?? "", raw.clone())) }
+    }
+    Bag { fields: out }
+}
+
+pub fn Bag.raw(b: Bag, name: str) -> str {
+    for (k, v) in b.fields { if k.clone() == name { return v.clone() } }
+    ""
+}
+
+pub fn Bag.text(b: Bag, name: str) -> str { json_string(b.raw(name)) }
+pub fn Bag.num(b: Bag, name: str) -> i64 { std.num.parse_i64(b.raw(name)) ?? 0 }
+pub fn Bag.on(b: Bag, name: str) -> bool { b.raw(name) == "true" }
+pub fn Bag.texts(b: Bag, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in json_items(b.raw(name)) { out.push(json_string(one)) }
+    out
+}
+
+/// The text a JSON text stands for, or "" for anything else.
+pub fn json_string(raw: str) -> str { if raw.starts_with("\"") { std.json.decode<str>(raw) ?? "" } else { "" } }
+
+pub fn json_items(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !raw.starts_with("[") { return out }
+    let c = std.json.Cursor.new(std.bytes.of_str(raw))
+    loop {
+        let .Some(v) = c.next_elem() ?? .None else { break }
+        out.push(std.text.from_utf8_lossy(v.raw() ?? break))
+    }
+    out
+}
+
+/// A text of a plugin in the language of the page: the language itself, then its main one, then English, then any.
+pub fn State.worded(s: State, raw: str) -> str {
+    if raw.starts_with("\"") { return json_string(raw) }
+    if !raw.starts_with("{") { return "" }
+    let all: Vec<(str, str)> = []
+    for (k, v) in bag(raw).fields {
+        let text = json_string(v)
+        if !text.trim().is_empty() { all.push((k.trim().replace("_", "-").lower(), text)) }
+    }
+    let low = s.lang.lower()
+    let main = low.split("-")[0].clone()
+    for want in [low, main, "en"] { for (k, v) in all { if k.clone() == want { return v.clone() } } }
+    all.sort_by { a, b => a.0.cmp(b.0) }
+    if all.is_empty() { "" } else { all[0].1.clone() }
+}
+
+pub struct GearRow {
+    pub key: str = "", pub name: str = "", pub names: str = "", pub version: str = "", pub about: str = "", pub icon: str = "", pub website: str = "",
+    pub models: Vec<str> = [], pub kinds: Vec<i64> = [], pub has_icon: bool = false,
+    /// "factory", "override" or "override_over_factory".
+    pub source: str = "", pub builtin: str = "",
+    pub enabled: bool = false, pub status: str = "", pub problem: str = "",
+    pub parts: [bool; 3] = [false, false, false], pub login: bool = false, pub stages: Vec<str> = [],
+    pub channels: i64 = 0, pub open: i64 = 0, pub hash: str = "",
+}
+
+priv fn whole_numbers(raw: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for one in json_items(raw) { out.push(std.num.parse_i64(one) ?? 0) }
+    out
+}
+
+pub fn read_gear(json: str) -> GearRow {
+    let b = bag(json)
+    let meta = b.raw("meta")
+    let m = bag(if meta.is_empty() { json } else { meta })
+    GearRow {
+        key: m.text("key"), name: m.text("name"), names: m.raw("name_i18n"), version: m.text("version"), about: m.raw("description"), icon: m.text("icon"), website: m.text("website"),
+        models: m.texts("models"), kinds: whole_numbers(m.raw("channelTypes")), has_icon: b.on("has_icon"), source: b.text("source"), builtin: bag(b.raw("factory_meta")).text("version"),
+        enabled: b.on("enabled"), status: b.text("runtime_status"), problem: b.text("runtime_error"),
+        parts: [b.raw("task") != "false", if b.raw("provider").is_empty() { !json_items(m.raw("relay")).is_empty() } else { b.on("provider") }, b.on("transform")],
+        login: b.on("login"), stages: b.texts("transform_hooks"), channels: b.num("channel_count"), open: b.num("in_flight_count"), hash: b.text("source_hash"),
+    }
+}
+
+pub fn State.gear_name(s: State, g: GearRow) -> str {
+    let own = s.worded(g.names)
+    if own.is_empty() { g.name.clone() } else { own }
+}
+
+pub fn stage_name(stage: str) -> str {
+    for (k, name) in GEAR_STAGES { if k.clone() == stage { return name.clone() } }
+    stage.clone()
+}
+
+priv fn first_letters(text: str, most: i64) -> str {
+    let out = ""
+    let n: i64 = 0
+    for c in text.chars() { if n < most { out.push_char(c) }; n += 1 }
+    out
+}
+
+/// The letters and the colours of a plugin without a picture; the same key always gets the same colours.
+pub fn GearRow.initials(g: GearRow) -> str {
+    if g.icon.starts_with("text:") && g.icon.len() > 5 { return first_letters(g.icon[5..g.icon.len()].trim(), 4) }
+    let from = if g.name.trim().is_empty() { g.key.clone() } else { g.name.trim().clone() }
+    first_letters(from, 2).upper()
+}
+
+priv const AVATARS: [str; 8] = ["blue", "emerald", "amber", "violet", "rose", "cyan", "orange", "indigo"]
+pub fn avatar_class(key: str) -> str {
+    let hash: i32 = 0
+    for b in std.bytes.of_str(key) { hash = hash.wrapping_mul(31).wrapping_add(b.to_i32()) }
+    let c = AVATARS[(hash.to_i64().abs() % 8).to_u64()]
+    "flex items-center justify-center rounded-md font-semibold select-none bg-$c-100 text-$c-800 dark:bg-$c-900 dark:text-$c-100"
+}
+
+/// The drawing for a name such as `Bailian.Color`, or "" when the console has none.
+pub fn gear_drawing(icon: str) -> str {
+    if icon.is_empty() || icon == "text" || icon.starts_with("text:") || icon.starts_with("data:") || icon.contains("://") { return "" }
+    match icon.split(".")[0] {
+        "XAI" | "Grok" => "brand-grok",
+        "VertexAI" => "brand-vertexai",
+        "Bailian" => "brand-bailian",
+        "Doubao" => "brand-doubao",
+        "Gemini" => "brand-gemini",
+        "Hailuo" => "brand-hailuo",
+        "Jimeng" => "brand-jimeng",
+        "Kling" => "brand-kling",
+        "Sora" => "brand-sora",
+        "Vidu" => "brand-vidu",
+        "OpenAI" => "brand-openai",
+        "Qwen" => "brand-qwen",
+        "Minimax" => "brand-minimax",
+        "Volcengine" => "brand-volcengine",
+        "Zhipu" => "brand-zhipu",
+        "Claude" => "brand-claude",
+        "DeepSeek" => "brand-deepseek",
+        _ => "",
+    }
+}
+
+pub fn web_address(url: str) -> bool { url.starts_with("https://") || url.starts_with("http://") }
+
+/// Everything about one plugin: its description still as JSON, and its code.
+pub struct GearDetail { pub row: GearRow = GearRow {}, pub meta: Bag = Bag {}, pub source: str = "", pub skipped: Vec<str> = [], pub active: bool = true }
+
+pub fn read_gear_detail(json: str) -> GearDetail {
+    let b = bag(json)
+    let plugin = b.raw("plugin")
+    GearDetail { row: read_gear(json), meta: bag(b.raw("meta")), source: b.text("source"), skipped: b.texts("skipped_routes"), active: plugin.is_empty() || bag(plugin).on("active") }
+}
+
+pub struct GearVersion { pub version: str, pub remark: str, pub active: bool }
+
+/// One address a plugin answers: how, where, what for, and the models it is limited to.
+pub struct GearDoor { pub method: str, pub path: str, pub what: str, pub models: Vec<str>, pub make: bool = false }
+
+/// A common interface a plugin offers.
+pub struct GearClaim { pub name: str, pub modes: Vec<str>, pub models: Vec<str>, pub doors: Vec<GearDoor> }
+
+pub fn gear_claims(raw: str) -> Vec<GearClaim> {
+    let out: Vec<GearClaim> = []
+    for one in json_items(raw) {
+        let b = bag(if one.starts_with("{") { one } else { "{}" })
+        let name = if one.starts_with("{") { b.text("name") } else { json_string(one) }
+        let doors: Vec<GearDoor> = []
+        let known: [(str, str, bool)] = match name {
+            "openai_responses" => [("POST", "/v1/responses", true), ("GET", "/v1/responses/{response_id}", false)],
+            "openai_video" => [("POST", "/v1/videos", true), ("GET", "/v1/videos/{task_id}", false), ("GET", "/v1/videos/{task_id}/content", false)],
+            "openai_image" => [("POST", "/v1/images/generations", false), ("POST", "/v1/images/edits", false)],
+            _ => [],
+        }
+        for (method, path, make) in known { doors.push(GearDoor { method: method.clone(), path: path.clone(), what: if method == "POST" { "Submit request" } else { "Retrieve result" }, models: [], make }) }
+        out.push(GearClaim { name, modes: b.texts("supports"), models: b.texts("models"), doors })
+    }
+    out
+}
+
+pub fn gear_routes(raw: str) -> Vec<GearDoor> {
+    let out: Vec<GearDoor> = []
+    for one in json_items(raw) {
+        let b = bag(one)
+        let what = match b.text("type") {
+            "submit" => "Submit request",
+            "query" => "Retrieve result",
+            "dynamic" => "Dynamic operation",
+            "read" => if b.text("source") == "models" { "List available models" } else if b.text("source") == "upstream" { "Read upstream resource" } else { "" },
+            _ => "",
+        }
+        out.push(GearDoor { method: b.text("method"), path: b.text("path"), what, models: b.texts("models") })
+    }
+    out
+}
+
+/// The address of a route under the plugin's own name, or "" where the route already stands under it.
+pub fn own_address(key: str, path: str) -> str {
+    let parts = path.split("/")
+    let first = if parts.len() > 1 { parts[1].clone() } else { "" }
+    if key.is_empty() || (!first.is_empty() && key.starts_with(first)) { "" } else { "/$key$path" }
+}
+
+/// A plugin offered by a list elsewhere.
+pub struct GearOffer { pub row: GearRow, pub latest: str, pub versions: Vec<str>, pub path: str, pub sha: str, pub picture: str, pub picture_sha: str, pub code: str, pub login: str, pub home: str, pub repo: str, pub installs: i64 }
+
+/// The plugins of a list. What is no plugin is left out; None when it is no list.
+pub fn read_offers(json: str) -> Option<Vec<GearOffer>> {
+    let b = bag(json)
+    if b.num("indexVersion") != 1 || !b.raw("plugins").starts_with("[") { return .None }
+    let out: Vec<GearOffer> = []
+    for one in json_items(b.raw("plugins")) {
+        let p = bag(one)
+        let latest = p.text("latest")
+        let path = ""
+        let sha = ""
+        let all: Vec<str> = []
+        for v in json_items(p.raw("versions")) {
+            let v = bag(v)
+            all.push(v.text("version"))
+            if v.text("version") == latest { path = v.text("path"); sha = v.text("sha256").lower() }
+        }
+        let row = read_gear(one)
+        if row.key.is_empty() || path.is_empty() { continue }
+        if row.name.is_empty() { row.name = row.key.clone() }
+        let who = bag(p.raw("author"))
+        out.push(GearOffer { row, latest, versions: all, path, sha, picture: bag(p.raw("iconFile")).text("path"), picture_sha: bag(p.raw("iconFile")).text("sha256").lower(), code: p.text("code"), login: who.text("login"), home: who.text("url"), repo: p.text("repo"), installs: if p.raw("installs30d").is_empty() { -1 } else { p.num("installs30d") } })
+    }
+    .Some(out)
+}
+
+/// Where a file of a list lies. It must stay with the site the list came from.
+pub fn beside(index: str, path: str) -> str {
+    let p = path.trim()
+    if p.is_empty() || p.contains("\\") || p.starts_with("//") { return "" }
+    let scheme = index.find("://") ?? return ""
+    let rest = index[scheme + 3..index.len()]
+    let host = index[0..scheme + 3 + (rest.find("/") ?? rest.len())]
+    if p.contains("://") { return if p.starts_with("$host/") { p.clone() } else { "" } }
+    if p.starts_with("/") { return "$host$p" }
+    let cut = index.rfind("/") ?? return ""
+    "${index[0..cut]}/$p"
+}
+
+/// The address of the code itself for a page of GitHub or Gist; "" when it is no web address.
+pub fn code_address(typed: str) -> str {
+    let url = typed.trim().clone()
+    if !web_address(url) { return "" }
+    url = url[0..url.find("#") ?? url.len()].clone()
+    let bare = url[0..url.find("?") ?? url.len()].clone()
+    let parts = bare.split("/")
+    if parts.len() < 3 || parts[2].is_empty() { return "" }
+    let host = parts[2].lower()
+    if (host == "github.com" || host == "www.github.com") && parts.len() > 7 && (parts[5] == "blob" || parts[5] == "raw") {
+        let rest = ""
+        for i in 6..parts.len() { rest.push("/${parts[i]}") }
+        return "https://raw.githubusercontent.com/${parts[3]}/${parts[4]}$rest"
+    }
+    if host == "gist.github.com" && parts.len() > 3 && !parts[3].is_empty() {
+        let rest = ""
+        let raw = false
+        for i in 3..parts.len() { rest.push("/${parts[i]}"); if parts[i] == "raw" { raw = true } }
+        return "https://gist.githubusercontent.com$rest${if raw { "" } else { "/raw" }}"
+    }
+    url
+}
+
+pub struct GearMarket { pub name: str, pub url: str }
+
+/// Where a list is taken from, as the menu shows it: the main site, its backup, or another place.
+pub struct GearPlace { pub label: str, pub url: str, pub backup: bool }
+
+/// What to install or to look at in the list of offers.
+@derive(Copy, Eq, Show)
+pub enum GearPane { Installed, Market }
+
+pub struct GearDesk {
+    pub pane: GearPane = .Installed
+    pub ready: bool = false
+    pub all_on: bool = false
+    pub rows: Vec<GearRow> = []
+    /// Place in `GEAR_KINDS`, or -1 before one was chosen.
+    pub kind: i64 = -1
+    pub table: bool = false
+    pub word: str = ""
+    /// Sorted by name (0) or version (1), or not (-1).
+    pub sort: i64 = -1
+    pub sort_up: bool = true
+    /// The plugin in the open dialog or drawer, by its place in `rows`.
+    pub at: u64 = 0
+    pub wanted: bool = false
+    /// Why the change was refused: channels and tasks that still use the plugin.
+    pub users: Vec<str> = []
+    pub open: i64 = 0
+    pub dropping: bool = false
+    // The drawer.
+    pub tab: u64 = 0
+    pub detail: Option<GearDetail> = .None
+    pub detail_problem: str = ""
+    pub versions: Vec<GearVersion> = []
+    pub versions_ready: bool = false
+    pub versions_problem: str = ""
+    pub lines: Vec<Vec<(u8, str)>> = []
+    pub shown_lines: u64 = 0
+    pub own_paths: bool = false
+    pub old_open: bool = false
+    pub models_open: Vec<u64> = []
+    pub against: str = ""
+    pub changes: Option<Vec<DiffLine>> = .None
+    pub too_long: bool = false
+    pub hook: u64 = 1
+    pub args: str = "[{}]"
+    pub result: str = ""
+    // The upload.
+    pub for_key: str = ""
+    pub source: str = ""
+    pub file: str = ""
+    pub remark: str = ""
+    pub icon: str = ""
+    pub icon_file: str = ""
+    pub icon_problem: str = ""
+    pub url: str = ""
+    pub url_problem: str = ""
+    pub fetching: bool = false
+    pub sha: str = ""
+    pub refusal: str = ""
+    pub saved: Option<GearDetail> = .None
+    pub started: bool = false
+    /// What the code says about itself; None when it can't be read.
+    pub glance: Option<Bag> = .None
+    // The lists elsewhere.
+    pub markets: Vec<GearMarket> = []
+    pub community: bool = false
+    pub market: u64 = 0
+    pub backup: bool = false
+    pub offers: Vec<GearOffer> = []
+    pub offers_ready: bool = false
+    pub list_name: str = ""
+    pub offers_problem: str = ""
+    pub drafts: Vec<GearMarket> = []
+    pub code: str = ""
+    pub code_problem: str = ""
+    pub found: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum GearField { Word, Source, Remark, Url, Args, Code, PlaceName(u32), PlaceUrl(u32) }
+
+@derive(Copy, Eq, Show)
+pub enum GearAct {
+    Pane(GearPane)
+    Turn
+    Kind(u64)
+    Table(bool)
+    ClearWord
+    Sort(u64, bool)
+    Switch(u64)
+    Details(u64)
+    /// A new version of the plugin at this place, or a new plugin.
+    Upload(u64)
+    UploadNew
+    Drop(u64)
+    Force
+    Cascade
+    Tab(u64)
+    Retry
+    MoreLines
+    OwnPaths(bool)
+    OldPaths
+    Models(u64)
+    Activate(u64)
+    Against(u64)
+    Hook(u64)
+    Run
+    Fetch
+    DropIcon
+    Send
+    Start
+    Community(bool)
+    Place(u64)
+    Reload
+    Find
+    Install(u64)
+    /// The dialog about the lists: open it, one line away, one more, keep all.
+    Sources
+    DropSource(u64)
+    NewSource
+    KeepSources
+}
+
+@derive(Copy, Eq, Show)
+pub enum GearAsk { Option, List, Turn, Switch, Drop, Detail, Versions, Other, Activate, Run, Code, Upload, Start, Markets, KeepMarkets, Offers, Offer }
+
+// ── What the page shows ──────────────────────────────────────────────────────
+
+pub fn GearDesk.count(d: GearDesk, kind: u64) -> i64 {
+    let n: i64 = 0
+    for r in d.rows { if r.parts[kind] { n += 1 } }
+    n
+}
+
+pub fn GearDesk.kind_now(d: GearDesk) -> u64 {
+    if d.kind >= 0 { return d.kind.to_u64() }
+    for k in 0..3 { if d.count(k) > 0 { return k } }
+    0
+}
+
+/// The plugins to show, by their place in `rows`: of the chosen kind, with the typed word in the name or key.
+pub fn State.gears_shown(s: State) -> Vec<u64> {
+    let d = s.gears
+    let kind = d.kind_now()
+    let word = d.word.trim().lower()
+    let out: Vec<(str, u64)> = []
+    for i in 0..d.rows.len() {
+        let r = d.rows[i]
+        let name = "${s.gear_name(r)} ${r.name} ${r.key}"
+        if !r.parts[kind] || !(word.is_empty() || name.lower().contains(word) || r.version.contains(word)) { continue }
+        out.push((if d.sort == 1 { r.version.clone() } else { name.lower() }, i))
+    }
+    if d.sort >= 0 { let up = d.sort_up; out.sort_by { a, b => if up { a.0.cmp(b.0) } else { b.0.cmp(a.0) } } }
+    let places: Vec<u64> = []
+    for (_, i) in out { places.push(i) }
+    places
+}
+
+/// The part of `places` on the open page.
+pub fn State.gears_here(s: State) -> Vec<u64> {
+    let all = s.gears_shown()
+    let from = ((s.paging.page - 1) * s.paging.size).to_u64()
+    let out: Vec<u64> = []
+    for i in from..std.num.min(from + s.paging.size.to_u64(), all.len()) { out.push(all[i]) }
+    out
+}
+
+pub fn GearDesk.row(d: GearDesk) -> GearRow { if d.at < d.rows.len() { d.rows[d.at].clone() } else { GearRow {} } }
+
+/// Whose list this is: official (0), the community's (1) or another (2).
+pub fn place_kind(url: str) -> i64 {
+    if url == "$GEAR_SITE/api/v1/plugins/index.json" || url == "https://raw.githubusercontent.com/QuantumNous/new-api-plugins/main/index.json" { 0 } else if url == "$GEAR_SITE/api/v1/community/index.json" { 1 } else { 2 }
+}
+
+pub fn GearDesk.market_name(d: GearDesk, places: Vec<GearPlace>) -> str {
+    for m in d.markets { if d.market < places.len() && m.url == places[d.market].url { return m.name.clone() } }
+    ""
+}
+
+/// Lists of the chosen kind: official ones, or those of the community and others.
+priv fn GearDesk.lists(d: GearDesk) -> Vec<GearMarket> {
+    let out: Vec<GearMarket> = []
+    for m in d.markets {
+        if (place_kind(m.url) == 0) != d.community { out.push(m.clone()) }
+    }
+    out
+}
+
+pub fn State.gear_places(s: State) -> Vec<GearPlace> {
+    let out: Vec<GearPlace> = []
+    for m in s.gears.lists() {
+        if m.url.starts_with("$GEAR_SITE/") {
+            out.push(GearPlace { label: s.say("Main site ({{site}})", [("site", "www.newapi.ai")]), url: m.url.clone(), backup: false })
+            out.push(GearPlace { label: s.say("Backup site ({{site}})", [("site", "www.newapi.pro")]), url: m.url.clone(), backup: true })
+        } else { out.push(GearPlace { label: m.name.clone(), url: m.url.clone(), backup: false }) }
+    }
+    out
+}
+
+/// The address the open list is read from, or "".
+pub fn State.gear_index(s: State) -> str {
+    let all = s.gear_places()
+    if s.gears.market >= all.len() { return "" }
+    let p = all[s.gears.market]
+    if p.backup { p.url.replace(GEAR_SITE, GEAR_BACKUP) } else { p.url.clone() }
+}
+
+/// How an offer compares with what is installed: "", "same", "newer" or "other".
+pub fn GearDesk.beside_own(d: GearDesk, o: GearOffer) -> (str, str) {
+    for r in d.rows {
+        if r.key == o.row.key { return (if r.version == o.latest { "same" } else if o.versions.contains(r.version) { "newer" } else { "other" }, r.version.clone()) }
+    }
+    ("", "")
+}
+
+/// The version of an offer that came with the gateway, or "".
+pub fn GearDesk.builtin_of(d: GearDesk, key: str) -> str {
+    for r in d.rows { if r.key == key { return if r.source == "factory" { r.version.clone() } else { r.builtin.clone() } } }
+    ""
+}
+
+// ── Asking ───────────────────────────────────────────────────────────────────
+
+priv fn load_gears(mut s: State, mut cmds: web.Cmds<Msg>) {
+    s.loading = !s.gears.ready
+    send(mut s, .Gear(.Option), "GET", "/api/option/?keys=TaskPluginEnabled", "", mut cmds)
+    send(mut s, .Gear(.List), "GET", "/api/plugin/task", "", mut cmds)
+}
+
+/// After the kind, the word or the list changed: how many there are, and a page that exists.
+priv fn recount_gears(mut s: State) {
+    s.paging.total = s.gears_shown().len().to_i64()
+    if s.paging.page > s.paging.pages() { s.paging.page = std.num.max(s.paging.pages(), 1) }
+}
+
+/// Asks for the pictures of the plugins that brought one; `stream.js` puts them where they belong.
+priv fn show_gear_pictures(s: State, mut cmds: web.Cmds<Msg>) {
+    let urls: Vec<str> = []
+    for r in s.gears.rows { if r.has_icon { urls.push(json_text(gear_picture(r.key))) } }
+    if !urls.is_empty() { cmds.port(GEAR_PICTURES, "{\"token\":${json_text(s.token)},\"user\":\"${s.user.id}\",\"urls\":[${joined(urls, ",")}]}") }
+}
+
+pub const GEAR_PICTURES: str = "gear-pictures"
+pub fn gear_picture(key: str) -> str { "/api/plugin/task/${web.percent_encode(key)}/icon" }
+
+priv fn read_gear_versions(mut s: State, mut cmds: web.Cmds<Msg>) {
+    let door = "/api/plugin/task/${web.percent_encode(s.gears.row().key)}"
+    send(mut s, .Gear(.Detail), "GET", door, "", mut cmds)
+    send(mut s, .Gear(.Versions), "GET", "$door/versions", "", mut cmds)
+}
+
+priv fn open_gear(mut s: State, i: u64, mut cmds: web.Cmds<Msg>) {
+    if i >= s.gears.rows.len() { return }
+    let d = s.gears.clone()
+    s.gears = GearDesk { at: i, detail: .None, versions: [], versions_ready: false, versions_problem: "", detail_problem: "", tab: 0, lines: [], shown_lines: 0, own_paths: false, old_open: false, models_open: [], against: "", changes: .None, too_long: false, hook: 1, args: "[{}]", result: "", ..d }
+    s.sheet = .Gear
+    s.busy = false
+    cmds.focus_sel("[role=dialog]")
+    read_gear_versions(mut s, mut cmds)
+}
+
+priv fn open_gear_upload(mut s: State, key: str, mut cmds: web.Cmds<Msg>) {
+    let d = s.gears.clone()
+    s.gears = GearDesk { for_key: key.clone(), source: "", file: "", remark: "", icon: "", icon_file: "", icon_problem: "", url: "", url_problem: "", fetching: false, sha: "", refusal: "", saved: .None, started: false, glance: .None, ..d }
+    s.dialog = .GearUpload
+    s.busy = false
+    cmds.focus_sel("[role=dialog]")
+}
+
+/// Puts code into the upload form and reads what it says about itself. The code runs in the interpreter, cut off from the page.
+priv fn set_gear_source(mut s: State, move text: str) {
+    s.gears.glance = .None
+    s.gears.refusal = ""
+    if !text.trim().is_empty() && text.len() <= MOST_GEAR_SOURCE {
+        if (try js.Plugin.load(text, s.now)) is .Ok(p) {
+            if (try p.export_json("meta")).ok() is .Some(m) { if m.starts_with("{") { s.gears.glance = .Some(bag(m)) } }
+        }
+    }
+    s.gears.source = text
+}
+
+priv fn turn_gears(mut s: State, on: bool, mut cmds: web.Cmds<Msg>) {
+    s.busy = true
+    s.gears.wanted = on
+    send(mut s, .Gear(.Turn), "PUT", "/api/option/", json_object([("key", json_text("TaskPluginEnabled")), ("value", json_text(if on { "true" } else { "false" }))]), mut cmds)
+}
+
+priv fn switch_gear(mut s: State, more: str, mut cmds: web.Cmds<Msg>) {
+    s.busy = true
+    s.gears.dropping = false
+    send(mut s, .Gear(.Switch), "POST", "/api/plugin/task/${web.percent_encode(s.gears.row().key)}/status$more", "{\"enabled\":${s.gears.wanted}}", mut cmds)
+}
+
+priv fn drop_gear(mut s: State, more: str, mut cmds: web.Cmds<Msg>) {
+    s.busy = true
+    s.gears.dropping = true
+    let r = s.gears.row()
+    send(mut s, .Gear(.Drop), "DELETE", "/api/plugin/task/${web.percent_encode(r.key)}/versions/${web.percent_encode(r.version)}$more", "", mut cmds)
+}
+
+priv fn load_offers(mut s: State, mut cmds: web.Cmds<Msg>) {
+    s.gears.offers = []
+    s.gears.offers_problem = ""
+    s.gears.offers_ready = false
+    s.gears.found = ""
+    let url = s.gear_index()
+    if url.is_empty() { s.gears.offers_ready = true; return }
+    send(mut s, .Gear(.Offers), "GET", url, "", mut cmds)
+}
+
+priv fn gear_act(mut s: State, act: GearAct, mut cmds: web.Cmds<Msg>) {
+    s.menu = .None
+    match act {
+        .Pane(p) => {
+            s.gears.pane = p
+            if p == GearPane.Market && s.gears.markets.is_empty() {
+                s.gears.offers_ready = false
+                send(mut s, .Gear(.Markets), "GET", "/api/plugin/task/marketplace/sources", "", mut cmds)
+            }
+        }
+        .Turn => if !s.busy { if s.gears.all_on { s.dialog = .GearsOff } else { turn_gears(mut s, true, mut cmds) } },
+        .Kind(k) => {
+            s.gears.kind = k.to_i64()
+            s.paging.page = 1
+            recount_gears(mut s)
+            cmds.replace_state(s.path())
+            show_gear_pictures(s, mut cmds)
+        }
+        .Table(on) => {
+            s.gears.table = on
+            cmds.storage_set("task-plugins-view-mode", if on { "table" } else { "card" })
+        }
+        .ClearWord => {
+            s.gears.word = ""
+            recount_gears(mut s)
+        }
+        .Sort(n, up) => {
+            s.gears.sort = n.to_i64()
+            s.gears.sort_up = up
+        }
+        .Switch(i) => if i < s.gears.rows.len() && !s.busy {
+            s.gears.at = i
+            s.gears.wanted = !s.gears.rows[i].enabled
+            s.dialog = .GearSwitch
+        },
+        .Details(i) => open_gear(mut s, i, mut cmds),
+        .Upload(i) => if i < s.gears.rows.len() { let key = s.gears.rows[i].key.clone(); open_gear_upload(mut s, key, mut cmds) },
+        .UploadNew => open_gear_upload(mut s, "", mut cmds),
+        .Drop(i) => if i < s.gears.rows.len() {
+            s.gears.at = i
+            s.dialog = .GearDrop
+        },
+        .Force => if s.gears.dropping { drop_gear(mut s, "?force=true", mut cmds) } else { switch_gear(mut s, "?cascade=true&force=true", mut cmds) },
+        .Cascade => switch_gear(mut s, "?cascade=true", mut cmds),
+        .Tab(n) => {
+            s.gears.tab = n
+            if n == 2 && s.gears.lines.is_empty() && s.gears.detail is .Some(x) {
+                s.gears.lines = js_lines(x.source)
+                s.gears.shown_lines = GEAR_PORTION
+            }
+        }
+        .Retry => {
+            s.gears.detail_problem = ""
+            s.gears.versions_problem = ""
+            read_gear_versions(mut s, mut cmds)
+        }
+        .MoreLines => s.gears.shown_lines += GEAR_PORTION * 2,
+        .OwnPaths(on) => s.gears.own_paths = on,
+        .OldPaths => s.gears.old_open = !s.gears.old_open,
+        .Models(n) => {
+            let kept: Vec<u64> = []
+            for m in s.gears.models_open { if m != n { kept.push(m) } }
+            if kept.len() == s.gears.models_open.len() { kept.push(n) }
+            s.gears.models_open = kept
+        }
+        .Activate(i) => if i < s.gears.versions.len() && !s.busy {
+            s.busy = true
+            let version = s.gears.versions[i].version.clone()
+            send(mut s, .Gear(.Activate), "POST", "/api/plugin/task/${web.percent_encode(s.gears.row().key)}/activate", json_object([("version", json_text(version))]), mut cmds)
+        },
+        .Against(i) => if i < s.gears.versions.len() {
+            s.gears.against = s.gears.versions[i].version.clone()
+            s.gears.changes = .None
+            s.gears.too_long = false
+            send(mut s, .Gear(.Other), "GET", "/api/plugin/task/${web.percent_encode(s.gears.row().key)}?version=${web.percent_encode(s.gears.against)}", "", mut cmds)
+        },
+        .Hook(n) => s.gears.hook = n,
+        .Run => if !s.busy {
+            if !is_json(s.gears.args) || !s.gears.args.trim().starts_with("[") {
+                s.gears.result = pretty_json(json_object([("error", json_text(s.tr("Arguments must be a JSON array")))]))
+                return
+            }
+            let hook = GEAR_HOOKS[s.gears.hook].split(".")
+            let fields: Vec<(str, str)> = [("hook", json_text(hook[0].clone())), ("args", s.gears.args.trim().clone())]
+            if hook.len() > 1 { fields.push(("member", json_text(hook[1].clone()))) }
+            s.busy = true
+            send(mut s, .Gear(.Run), "POST", "/api/plugin/task/${web.percent_encode(s.gears.row().key)}/dryrun", json_object(fields), mut cmds)
+        },
+        .Fetch => if !s.gears.fetching && !s.gears.url.trim().is_empty() {
+            let url = code_address(s.gears.url)
+            if url.is_empty() { s.gears.url_problem = "Enter an absolute http(s) URL."; return }
+            s.gears.url_problem = ""
+            s.gears.fetching = true
+            send(mut s, .Gear(.Code), "GET", url, "", mut cmds)
+        },
+        .DropIcon => {
+            s.gears.icon = ""
+            s.gears.icon_file = ""
+            s.gears.icon_problem = ""
+        }
+        .Send => if !s.busy && !s.gears.source.trim().is_empty() {
+            s.busy = true
+            s.gears.refusal = ""
+            let fields: Vec<(str, str)> = [("source", json_text(s.gears.source)), ("enabled", "true"), ("remark", json_text(s.gears.remark))]
+            if !s.gears.icon.is_empty() { fields.push(("icon", json_text(s.gears.icon))) }
+            if !s.gears.sha.is_empty() { fields.push(("sourceSha256", json_text(s.gears.sha))) }
+            send(mut s, .Gear(.Upload), "POST", "/api/plugin/task", json_object(fields), mut cmds)
+        },
+        .Start => if s.gears.saved is .Some(x) && !s.busy {
+            s.busy = true
+            s.gears.refusal = ""
+            send(mut s, .Gear(.Start), "POST", "/api/plugin/task/${web.percent_encode(x.row.key)}/activate", json_object([("version", json_text(x.row.version))]), mut cmds)
+        },
+        .Community(on) => if on != s.gears.community {
+            s.gears.community = on
+            s.gears.market = 0
+            load_offers(mut s, mut cmds)
+        },
+        .Place(n) => {
+            s.gears.market = n
+            load_offers(mut s, mut cmds)
+        }
+        .Reload => load_offers(mut s, mut cmds),
+        .Find => {
+            s.gears.found = ""
+            s.gears.code_problem = "No plugin has this code."
+            for o in s.gears.offers { if o.code == s.gears.code.trim() { s.gears.found = o.row.key.clone(); s.gears.code_problem = "" } }
+        }
+        .Install(i) => if i < s.gears.offers.len() && !s.gears.fetching {
+            let o = s.gears.offers[i].clone()
+            let url = beside(s.gear_index(), o.path)
+            if url.is_empty() { toast(mut s, false, "The source gives an invalid address for this plugin.", mut cmds); return }
+            let name = ""
+            let places = s.gear_places()
+            for m in s.gears.markets { if m.url == places[s.gears.market].url { name = m.name.clone() } }
+            open_gear_upload(mut s, "", mut cmds)
+            s.gears.fetching = true
+            s.gears.sha = o.sha.clone()
+            s.gears.remark = "$name v${o.latest}"
+            send(mut s, .Gear(.Offer), "GET", url, "", mut cmds)
+        },
+        .Sources => {
+            s.gears.drafts = s.gears.markets.clone()
+            s.dialog = .GearSources
+            cmds.focus_sel("[role=dialog]")
+        }
+        .DropSource(i) => if i < s.gears.drafts.len() { let _ = try s.gears.drafts.remove(i) },
+        .NewSource => s.gears.drafts.push(GearMarket { name: "", url: "" }),
+        .KeepSources => if !s.busy {
+            let all: Vec<str> = []
+            for m in s.gears.drafts { all.push(json_object([("name", json_text(m.name.trim().clone())), ("index_url", json_text(m.url.trim().clone()))])) }
+            s.busy = true
+            send(mut s, .Gear(.KeepMarkets), "PUT", "/api/plugin/task/marketplace/sources", "[${joined(all, ",")}]", mut cmds)
+        },
+    }
+}
+
+/// What the browser hands over from a file: the name, a line break, then the text; "" for the code when it is too big.
+priv fn gear_file(mut s: State, data: str) {
+    let cut = data.find("\n") ?? return
+    let name = data[0..cut].clone()
+    let text = data[cut + 1..data.len()].clone()
+    s.gears.url_problem = ""
+    if text.is_empty() { s.gears.url_problem = "Plugin source exceeds the 8 MiB limit."; return }
+    s.gears.file = name
+    s.gears.sha = ""
+    set_gear_source(mut s, text)
+}
+
+priv fn gear_icon_file(mut s: State, data: str) {
+    let cut = data.find("\n") ?? return
+    let text = data[cut + 1..data.len()].clone()
+    s.gears.icon = ""
+    s.gears.icon_file = ""
+    s.gears.icon_problem = ""
+    if text == "big" { s.gears.icon_problem = "Plugin icon exceeds the 512 KiB limit." } else if !text.starts_with("data:image/") { s.gears.icon_problem = "Plugin icon must be an .svg or .png file." } else {
+        s.gears.icon = text
+        s.gears.icon_file = data[0..cut].clone()
+    }
+}
+
+priv fn gear_typed(mut s: State, field: GearField, move text: str) {
+    match field {
+        .Word => {
+            s.gears.word = text
+            s.paging.page = 1
+            recount_gears(mut s)
+        }
+        .Source => {
+            s.gears.sha = ""
+            set_gear_source(mut s, text)
+        }
+        .Remark => s.gears.remark = text,
+        .Url => {
+            s.gears.url = text
+            s.gears.url_problem = ""
+        }
+        .Args => s.gears.args = text,
+        .Code => {
+            s.gears.code = text
+            s.gears.code_problem = ""
+        }
+        .PlaceName(n) => if n.to_u64() < s.gears.drafts.len() { s.gears.drafts[n.to_u64()].name = text },
+        .PlaceUrl(n) => if n.to_u64() < s.gears.drafts.len() { s.gears.drafts[n.to_u64()].url = text },
+    }
+}
+
+pub fn GearDesk.typed(d: GearDesk, field: GearField) -> str {
+    match field { .Word => d.word.clone(), .Source => d.source.clone(), .Remark => d.remark.clone(), .Url => d.url.clone(), .Args => d.args.clone(), .Code => d.code.clone(), .PlaceName(n) => if n.to_u64() < d.drafts.len() { d.drafts[n.to_u64()].name.clone() } else { "" }, .PlaceUrl(n) => if n.to_u64() < d.drafts.len() { d.drafts[n.to_u64()].url.clone() } else { "" } }
+}
+
+/// Whether a change was refused because the plugin is in use; then the question about it opens.
+priv fn still_used(mut s: State, body: str) -> bool {
+    let data = bag(raw_part(body, "data"))
+    if data.raw("in_flight_count").is_empty() { return false }
+    s.gears.open = data.num("in_flight_count")
+    s.gears.users = []
+    for c in json_items(data.raw("channels")) { let c = bag(c); s.gears.users.push("#${c.raw("id")} ${c.text("name")}") }
+    s.dialog = .GearUsed
+    true
+}
+
+priv fn gear_answer(mut s: State, ask: GearAsk, status: i64, r: Reply, body: str, mut cmds: web.Cmds<Msg>) {
+    match ask {
+        .Option => for one in json_items(raw_part(body, "data")) { let o = bag(one); if o.text("key") == "TaskPluginEnabled" { s.gears.all_on = o.text("value") == "true" } },
+        .List => {
+            s.loading = false
+            s.gears.ready = true
+            if !r.success { toast(mut s, false, r.message, mut cmds); return }
+            let key = s.gears.row().key
+            s.gears.rows = []
+            for one in json_items(raw_part(body, "data")) { s.gears.rows.push(read_gear(one)) }
+            // The open plugin may stand elsewhere now.
+            for i in 0..s.gears.rows.len() { if s.gears.rows[i].key == key { s.gears.at = i } }
+            recount_gears(mut s)
+            show_gear_pictures(s, mut cmds)
+        }
+        .Turn => {
+            if worked(mut s, r, "Plugin setting updated", mut cmds) { s.gears.all_on = s.gears.wanted }
+            s.dialog = .None
+        }
+        .Switch | .Drop => {
+            s.busy = false
+            if !r.success {
+                if still_used(mut s, body) { return }
+                s.dialog = .None
+                toast(mut s, false, r.message, mut cmds)
+                return
+            }
+            s.dialog = .None
+            if ask == GearAsk.Drop { toast(mut s, true, "Plugin version deleted", mut cmds) }
+            load_gears(mut s, mut cmds)
+        }
+        .Detail => {
+            if r.success { s.gears.detail = .Some(read_gear_detail(raw_part(body, "data"))) } else { s.gears.detail_problem = r.message.clone() }
+            s.gears.lines = []
+            if s.gears.tab == 2 { gear_act(mut s, .Tab(2), mut cmds) }
+        }
+        .Versions => {
+            s.gears.versions_ready = true
+            s.gears.versions_problem = if r.success { "" } else { r.message.clone() }
+            s.gears.versions = []
+            for one in json_items(raw_part(body, "data")) { let v = bag(one); s.gears.versions.push(GearVersion { version: v.text("version"), remark: v.text("remark"), active: v.on("active") }) }
+        }
+        .Other => {
+            if !r.success { toast(mut s, false, r.message, mut cmds); return }
+            let old = read_gear_detail(raw_part(body, "data"))
+            if s.gears.detail is .Some(x) {
+                s.gears.changes = diff_lines(old.source, x.source)
+                s.gears.too_long = s.gears.changes is .None
+            }
+        }
+        .Activate => if worked(mut s, r, "Plugin version activated", mut cmds) {
+            s.gears.against = ""
+            s.gears.changes = .None
+            read_gear_versions(mut s, mut cmds)
+            load_gears(mut s, mut cmds)
+        },
+        .Run => {
+            s.busy = false
+            let raw = raw_part(body, "data")
+            s.gears.result = pretty_json(if r.success { if raw.is_empty() { "null" } else { raw } } else { json_object([("error", json_text(r.message))]) })
+        }
+        .Code | .Offer => {
+            s.gears.fetching = false
+            if s.dialog != Dialog.GearUpload { return }
+            if status != 200 {
+                let sha = s.gears.sha.clone()
+                s.gears.url_problem = if ask == GearAsk.Offer { "Could not download the plugin code. Try again later." } else if status > 0 { s.say("The URL returned HTTP {{status}}. Check the address, or download the file and paste its source below.", [("status", "$status")]) } else { "Could not download from this address. Download the file yourself and paste its code below." }
+                s.gears.sha = sha
+                return
+            }
+            if body.len() > MOST_GEAR_SOURCE { s.gears.url_problem = "Plugin source exceeds the 8 MiB limit."; return }
+            s.gears.file = ""
+            if ask == GearAsk.Code { s.gears.sha = "" }
+            set_gear_source(mut s, body.clone())
+        }
+        .Upload => {
+            s.busy = false
+            if !r.success { s.gears.refusal = if r.message.is_empty() { "Request failed" } else { r.message.clone() }; cmds.scroll_to_sel("#gear-refusal", false); return }
+            let got = read_gear_detail(raw_part(body, "data"))
+            s.gears.started = got.active
+            toast(mut s, true, if got.active { "Plugin uploaded successfully" } else { "Plugin saved, activation required" }, mut cmds)
+            s.gears.saved = .Some(got)
+            cmds.focus_sel("#gear-next")
+            load_gears(mut s, mut cmds)
+        }
+        .Start => {
+            s.busy = false
+            if !r.success { s.gears.refusal = r.message.clone(); return }
+            s.gears.started = true
+            toast(mut s, true, "Plugin version activated", mut cmds)
+            load_gears(mut s, mut cmds)
+        }
+        .Markets | .KeepMarkets => {
+            if ask == GearAsk.KeepMarkets {
+                if !worked(mut s, r, "Marketplace sources updated", mut cmds) { return }
+                s.dialog = .None
+                s.gears.market = 0
+            } else if !r.success { toast(mut s, false, r.message, mut cmds) }
+            s.gears.markets = []
+            for one in json_items(raw_part(body, "data")) { let m = bag(one); s.gears.markets.push(GearMarket { name: m.text("name"), url: m.text("index_url") }) }
+            load_offers(mut s, mut cmds)
+        }
+        .Offers => {
+            s.gears.offers_ready = true
+            if status != 200 {
+                s.gears.offers_problem = if status > 0 { s.say("The source returned HTTP {{status}}", [("status", "$status")]) } else { "Failed to fetch" }
+            } else if read_offers(body) is .Some(list) { s.gears.offers = list.clone(); s.gears.list_name = bag(body).text("name") } else { s.gears.offers_problem = "The source has an unsupported format" }
+        }
+    }
+}
+
+test "texts in the language of the page" {
+    let s = State { lang: "zh-TW" }
+    assert s.worded("{\"en\":\"A\",\"zh\":\"B\"}") == "B"
+    assert (State { lang: "vi" }).worded("{\"zh\":\"B\",\"en\":\"A\"}") == "A"
+    assert s.worded("\"plain\"") == "plain"
+}
+
+test "addresses of code" {
+    assert code_address("https://github.com/a/b/blob/main/x/p.js?plain=1#L3") == "https://raw.githubusercontent.com/a/b/main/x/p.js"
+    assert code_address("https://gist.github.com/u/123") == "https://gist.githubusercontent.com/u/123/raw"
+    assert code_address("ftp://x") == ""
+    assert beside("https://h.co/a/index.json", "p/1.js") == "https://h.co/a/p/1.js"
+    assert beside("https://h.co/a/index.json", "https://evil.co/1.js") == ""
+    assert beside("https://h.co/a/index.json", "//evil.co/1.js") == ""
+}
+
+test "own addresses of a plugin" {
+    assert own_address("alibaba", "/ali/api/v1/x") == ""
+    assert own_address("alibaba", "/api/v1/x") == "/alibaba/api/v1/x"
+}

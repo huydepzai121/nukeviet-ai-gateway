@@ -1,0 +1,376 @@
+/// The model square's data: what is on offer, the filters over it, and the prices as shown.
+namespace console
+
+@derive(std.Json)
+pub struct Offer {
+    pub model_name: str = ""
+    pub description: str = ""
+    pub icon: str = ""
+    pub tags: str = ""
+    pub vendor_id: i64 = 0
+    /// 0 is billed by token, 1 by request.
+    pub quota_type: i64 = 0
+    pub model_ratio: f64 = 0.0
+    pub model_price: f64 = 0.0
+    pub completion_ratio: f64 = 1.0
+    pub cache_ratio: Option<f64> = .None
+    pub create_cache_ratio: Option<f64> = .None
+    pub enable_groups: Vec<str> = []
+    pub supported_endpoint_types: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct Maker { pub id: i64 = 0, pub name: str = "", pub icon: str = "" }
+
+@derive(std.Json)
+pub struct ModelOrder { pub recommended: Vec<str> = [], pub requests: Vec<str> = [], pub tokens: Vec<str> = [] }
+
+@derive(std.Json)
+pub struct EndPath { pub path: str = "" }
+
+@derive(std.Json)
+pub struct Catalog {
+    pub success: bool = false
+    pub data: Vec<Offer> = []
+    pub vendors: Vec<Maker> = []
+    pub group_ratio: Map<str, f64> = Map.new()
+    pub usable_group: Map<str, str> = Map.new()
+    pub supported_endpoint: Map<str, EndPath> = Map.new()
+    pub auto_groups: Vec<str> = []
+    pub model_order: ModelOrder = ModelOrder {}
+}
+
+@derive(std.Json)
+pub struct HealthPoint {
+    pub ts: i64 = 0
+    pub avg_ttft_ms: f64 = 0.0
+    pub success_rate: f64 = 0.0
+}
+
+@derive(std.Json)
+pub struct Health {
+    /// Name of the model in the summary, and of the group in the details of one model.
+    pub model_name: str = ""
+    pub group: str = ""
+    pub avg_ttft_ms: f64 = 0.0
+    pub avg_latency_ms: f64 = 0.0
+    pub success_rate: f64 = 0.0
+    pub avg_tps: f64 = 0.0
+    pub recent_success_series: Vec<HealthPoint> = []
+    pub series: Vec<HealthPoint> = []
+}
+
+@derive(std.Json)
+pub struct HealthData { pub model_name: str = "", pub summary: Health = Health {}, pub models: Vec<Health> = [], pub groups: Vec<Health> = [], pub series: Vec<HealthPoint> = [] }
+
+@derive(std.Json)
+pub struct HealthReply { pub data: HealthData = HealthData {} }
+
+/// The parts of the filter panel, in order; the numbers index `Square.pick`.
+pub const BY_GROUP: u64 = 0
+pub const BY_MAKER: u64 = 1
+pub const BY_TAG: u64 = 2
+pub const BY_PRICING: u64 = 3
+pub const BY_FORMAT: u64 = 4
+pub const FILTER_TITLES: [str; 5] = ["Groups", "All Vendors", "Model Tags", "Pricing Type", "Endpoint Type"]
+priv const FILTER_ALL: [str; 5] = ["All Groups", "All Vendors", "All Tags", "All Models", "All Types"]
+
+/// API name of each format, and its name in the filter.
+priv const FORMATS: [(str, str); 8] = [
+    ("openai", "Chat"), ("openai-response", "Response"), ("anthropic", "Anthropic"), ("gemini", "Gemini"),
+    ("jina-rerank", "Rerank"), ("image-generation", "Image"), ("embeddings", "Embeddings"), ("openai-video", "Video"),
+]
+
+/// The first three follow the order sent by the server.
+pub const SQUARE_SORTS: [str; 10] = [
+    "Recommended", "Most requests", "Most tokens", "Name", "Input Price: Low to High", "Input Price: High to Low",
+    "Output Price: Low to High", "Output Price: High to Low", "Per-request Price: Low to High", "Per-request Price: High to Low",
+]
+pub const SORT_BY_NAME: u32 = 3
+/// Names from Z to A, which only the table's heading offers.
+pub const SORT_BY_NAME_DOWN: u32 = 10
+pub const CARDS_A_PAGE: i64 = 20
+
+pub struct Square {
+    pub ready: bool = false
+    pub all: Catalog = Catalog {}
+    pub health: Vec<Health> = []
+    pub word: str = ""
+    /// The value picked in each part of the filter panel, or "" for all.
+    pub pick: Vec<str> = ["", "", "", "", ""]
+    /// Parts of the panel that are folded.
+    pub folded: Vec<u32> = []
+    pub sort: u32 = 0
+    pub recharge: bool = false
+    pub per_k: bool = false
+    pub table: bool = false
+    pub card_page: i64 = 1
+    /// The model whose details are open.
+    pub open: str = ""
+    pub tab: u32 = 0
+    pub detail: HealthData = HealthData {}
+    pub detail_ready: bool = false
+    pub end: u64 = 0
+    pub lang: u32 = 0
+}
+
+/// One button of the filter panel.
+pub struct Chip { pub value: str, pub label: str, pub note: str, pub icon: str }
+
+pub fn Square.maker(q: Square, o: Offer) -> Maker {
+    for m in q.all.vendors { if m.id == o.vendor_id { return m.clone() } }
+    Maker {}
+}
+
+/// Drawing for a model: its own icon, or its maker's; "" for none.
+pub fn Square.icon(q: Square, o: Offer) -> str { icon_of(if o.icon.is_empty() { q.maker(o).icon } else { o.icon }) }
+
+pub fn Offer.by_token(o: Offer) -> bool { o.quota_type == 0 }
+
+pub fn tags_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.replace(";", ",").replace("|", ",").replace(" ", ",").replace("\n", ",").split(",") {
+        if !part.trim().is_empty() { out.push(part.trim().clone()) }
+    }
+    out
+}
+
+pub fn Square.has_filters(q: Square) -> bool { q.filter_count() > 0 }
+
+pub fn Square.filter_count(q: Square) -> u64 {
+    let n = 0
+    for p in q.pick { if !p.is_empty() { n += 1 } }
+    n
+}
+
+priv fn pricing_of(o: Offer) -> str { if o.by_token() { "token" } else { "request" } }
+
+/// Whether the model has `value` in this part of the filter panel.
+priv fn Square.fits(q: Square, o: Offer, part: u64, value: str) -> bool {
+    if value.is_empty() { return true }
+    match part {
+        0 => o.enable_groups.contains(value),
+        1 => q.maker(o).name == value,
+        2 => {
+            for t in tags_of(o.tags) { if t.lower() == value { return true } }
+            false
+        }
+        3 => pricing_of(o) == value,
+        _ => o.supported_endpoint_types.contains(value),
+    }
+}
+
+priv fn Square.count(q: Square, part: u64, value: str) -> u64 {
+    let n = 0
+    for o in q.all.data {
+        // Pricing types are counted within the picked group.
+        if q.fits(o, part, value) && (part != BY_PRICING || q.fits(o, BY_GROUP, q.pick[BY_GROUP])) { n += 1 }
+    }
+    n
+}
+
+pub fn Square.chips(q: Square, part: u64) -> Vec<Chip> {
+    let all = FILTER_ALL[part].clone()
+    let out: Vec<Chip> = [Chip { value: "", label: all, note: if part == BY_GROUP { "" } else { "${q.count(part, "")}" }, icon: "" }]
+    match part {
+        0 => for g in q.groups() { out.push(Chip { value: g.clone(), label: g.clone(), note: "x${trim_decimal(q.ratio(g), 3)}", icon: "" }) },
+        1 => for m in q.all.vendors {
+            let n = q.count(part, m.name)
+            if n > 0 { out.push(Chip { value: m.name.clone(), label: m.name.clone(), note: "$n", icon: icon_of(m.icon) }) }
+        },
+        2 => {
+            let tags: Vec<str> = []
+            for o in q.all.data { for t in tags_of(o.tags) { if !tags.contains(t.lower()) { tags.push(t.lower()) } } }
+            tags.sort()
+            for t in tags { out.push(Chip { value: t.clone(), label: t.clone(), note: "${q.count(part, t)}", icon: "" }) }
+        }
+        3 => for (value, label) in [("token", "Token-based"), ("request", "Per Request"), ("task", "Task billing")] {
+            out.push(Chip { value: value.clone(), label: label.clone(), note: "${q.count(part, value)}", icon: "" })
+        },
+        _ => for f in FORMATS { out.push(Chip { value: f.0.clone(), label: f.1.clone(), note: "${q.count(part, f.0)}", icon: "" }) },
+    }
+    out
+}
+
+pub fn Square.groups(q: Square) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in q.all.usable_group.keys() { if !g.is_empty() && g != "auto" { out.push(g.clone()) } }
+    out.sort()
+    out
+}
+
+pub fn Square.ratio(q: Square, group: str) -> f64 { q.all.group_ratio.get_cloned_str(group) ?? 1.0 }
+
+/// The ratio a summary price uses: the picked group's, or the cheapest one of the model.
+priv fn Square.shown_ratio(q: Square, o: Offer) -> f64 {
+    let picked = q.pick[BY_GROUP].clone()
+    if !picked.is_empty() && o.enable_groups.contains(picked) { return q.ratio(picked) }
+    let best: f64 = -1.0
+    for g in o.enable_groups { if best < 0.0 || q.ratio(g) < best { best = q.ratio(g) } }
+    if best < 0.0 { 1.0 } else { best }
+}
+
+/// Kinds of price: 0 input, 1 output, 2 cached input, 3 one request, 4 input written to the cache.
+priv fn base_price(o: Offer, kind: u32) -> f64 {
+    let input = o.model_ratio * 2.0
+    match kind {
+        0 => input,
+        1 => input * o.completion_ratio,
+        2 => input * (o.cache_ratio ?? 1.0),
+        4 => input * (o.create_cache_ratio ?? 1.0),
+        _ => o.model_price,
+    }
+}
+
+/// A price at `ratio` in the chosen unit.
+pub fn State.price_at(s: State, o: Offer, kind: u32, ratio: f64) -> str {
+    let x = base_price(o, kind) * ratio
+    if s.square.recharge { x = x * s.site.price / std.f64.max(s.site.usd_exchange_rate, 0.001) }
+    if kind == 3 { return s.billed(x, 4, 4) }
+    if s.square.per_k { x = x / 1000.0 }
+    s.billed(x, 4, 6)
+}
+
+pub fn State.price_shown(s: State, o: Offer, kind: u32) -> str { s.price_at(o, kind, s.square.shown_ratio(o)) }
+
+pub fn State.unit(s: State) -> str { if s.square.per_k { "1K" } else { "1M" } }
+
+priv fn place_in(list: [str], name: str) -> u64 {
+    for i in 0..list.len() { if list[i] == name { return i } }
+    list.len()
+}
+
+/// The models that pass the filters, in the chosen order, as places in the catalogue.
+pub fn Square.listed(q: Square) -> Vec<u64> {
+    let word = q.word.trim().lower()
+    let out: Vec<u64> = []
+    for i in 0..q.all.data.len() {
+        let o = q.all.data[i]
+        let text = "${o.model_name}\n${o.description}\n${o.tags}\n${q.maker(o).name}".lower()
+        let good = word.is_empty() || text.contains(word)
+        for part in 0..5 { good = good && q.fits(o, part, q.pick[part]) }
+        if good { out.push(i) }
+    }
+    out.sort_by({ a, b => std.text.cmp(q.all.data[a].model_name.lower(), q.all.data[b].model_name.lower()) })
+    let order = match q.sort { 0 => q.all.model_order.recommended.clone(), 1 => q.all.model_order.requests.clone(), 2 => q.all.model_order.tokens.clone(), _ => [] }
+    if q.sort < SORT_BY_NAME {
+        out.sort_by_key({ i => place_in(order, q.all.data[i].model_name) })
+    } else if q.sort == SORT_BY_NAME_DOWN {
+        out.reverse()
+    } else if q.sort > SORT_BY_NAME {
+        let kind = match (q.sort - 4) / 2 { 0 => 0u32, 1 => 1u32, _ => 3u32 }
+        let down = q.sort % 2 == 1
+        // Models without this kind of price come last either way.
+        out.sort_by_key({ i =>
+            let o = q.all.data[i]
+            let has = o.by_token() == (kind != 3)
+            let x = (base_price(o, kind) * q.shown_ratio(o) * 1_000_000.0).to_i64()
+            if !has { std.i64.MAX } else if down { 0 - x } else { x }
+        })
+    }
+    out
+}
+
+pub fn Square.find(q: Square, name: str) -> Option<Offer> {
+    for o in q.all.data { if o.model_name == name { return .Some(o.clone()) } }
+    .None
+}
+
+pub fn Square.health_of(q: Square, name: str) -> Option<Health> {
+    for h in q.health { if h.model_name == name { return .Some(h.clone()) } }
+    .None
+}
+
+pub fn Square.path_of(q: Square, end: str) -> str { (q.all.supported_endpoint.get_cloned_str(end) ?? EndPath {}).path }
+
+/// The example call that is on show.
+pub fn State.sample_now(s: State, o: Offer) -> str {
+    let ends = o.supported_endpoint_types
+    if ends.is_empty() { return "" }
+    let end = ends[if s.square.end < ends.len() { s.square.end } else { 0 }].clone()
+    let base = if s.site.server_address.is_empty() { s.origin.clone() } else { s.site.server_address.clone() }
+    if base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    sample(end, s.square.lang, base, s.square.path_of(end), o.model_name)
+}
+
+// ── How it is said ───────────────────────────────────────────────────────────
+
+pub fn speed_text(tps: f64) -> str {
+    if tps <= 0.0 { return "—" }
+    if tps >= 1000.0 { return "${std.text.fmt_f64_fixed(tps / 1000.0, 1)}K t/s" }
+    "${std.text.fmt_f64_fixed(tps, if tps < 10.0 { 2 } else { 1 })} t/s"
+}
+
+pub fn delay_text(ms: f64) -> str {
+    if ms <= 0.0 { return "—" }
+    if ms >= 1000.0 { return "${std.text.fmt_f64_fixed(ms / 1000.0, 2)}s" }
+    "${(ms + 0.5).to_i64()}ms"
+}
+
+pub fn rate_text(x: f64) -> str { "${std.text.fmt_f64_fixed(x, 2)}%" }
+
+pub fn rate_ink(x: f64) -> str {
+    if x >= 100.0 { "text-emerald-600 dark:text-emerald-400" }
+    else if x >= 90.0 { "text-emerald-500 dark:text-emerald-300" }
+    else if x >= 70.0 { "text-amber-600 dark:text-amber-400" }
+    else { "text-red-600 dark:text-red-400" }
+}
+
+pub fn rate_fill(x: f64) -> str {
+    if x >= 100.0 { "bg-emerald-500" } else if x >= 90.0 { "bg-emerald-400" } else if x >= 70.0 { "bg-amber-500" } else { "bg-red-500" }
+}
+
+pub fn rate_height(x: f64) -> str {
+    if x >= 99.9 { "h-full" } else if x >= 99.0 { "h-[88%]" } else if x >= 95.0 { "h-[72%]" } else if x >= 90.0 { "h-[55%]" } else { "h-[40%]" }
+}
+
+/// Text colours names get by the sum of their characters, as in the original.
+priv const NAME_INKS: [str; 15] = [
+    "text-warning", "text-chart-1", "text-chart-2", "text-success", "text-muted-foreground", "text-chart-1", "text-info", "text-chart-3",
+    "text-warning", "text-chart-5", "text-chart-4", "text-destructive", "text-chart-2", "text-chart-4", "text-warning",
+]
+
+pub fn name_ink(name: str) -> str {
+    let sum: u64 = 0
+    for c in name.chars() { sum += c.to_u64() }
+    NAME_INKS[sum % 15].clone()
+}
+
+test "the square filters, sorts and prices models" {
+    let q = Square {}
+    q.all.vendors = [Maker { id: 1, name: "OpenAI", icon: "OpenAI" }]
+    q.all.group_ratio.insert("default", 1.0)
+    q.all.group_ratio.insert("vip", 0.5)
+    q.all.data = [
+        Offer { model_name: "b", model_ratio: 1.25, completion_ratio: 4.0, enable_groups: ["default", "vip"], tags: "Chat, vision", vendor_id: 1 },
+        Offer { model_name: "a", model_ratio: 5.0, enable_groups: ["default"] },
+        Offer { model_name: "c", quota_type: 1, model_price: 0.04, enable_groups: ["default"] },
+    ]
+    assert q.listed() == [1, 0, 2]
+    q.all.model_order.recommended = ["c"]
+    assert q.listed() == [2, 1, 0]
+    q.sort = 5
+    assert q.listed() == [1, 0, 2]
+    q.sort = 8
+    assert q.listed()[0] == 2
+    q.sort = SORT_BY_NAME_DOWN
+    assert q.listed() == [2, 0, 1]
+    q.pick[BY_TAG] = "chat"
+    assert q.listed() == [0]
+    q.pick[BY_TAG] = ""
+    q.word = "openai"
+    assert q.listed() == [0]
+    let s = State { square: q }
+    assert s.price_shown(s.square.all.data[0], 1) == "$$5"
+    s.square.pick[BY_GROUP] = "default"
+    assert s.price_shown(s.square.all.data[0], 0) == "$$2.5"
+    s.square.per_k = true
+    assert s.price_shown(s.square.all.data[0], 0) == "$$0.0025"
+}
+
+test "examples carry the model and leave no blanks" {
+    let text = sample("gemini", 0, "https://x.y", "/v1beta/models/{model}:generateContent", "gemini-2.5-pro")
+    assert text.contains("https://x.y/v1beta/models/gemini-2.5-pro:generateContent?key=$$NEW_API_KEY")
+    assert !sample("openai", 0, "b", "/p", "o3-mini").contains("temperature")
+    assert sample("openai", 0, "b", "/p", "gpt-4o").contains("temperature")
+}

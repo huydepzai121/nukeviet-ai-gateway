@@ -1,0 +1,565 @@
+/// Channels: the preview of new and lost models of a provider, and the settings for it in the channel's form.
+namespace console
+
+priv fn model_changes(title: str, models: Vec<str>, mut v: web.View<Msg>) {
+    v.section { v =>
+        v.class("min-w-0 space-y-2")
+        v.attr("aria-label", title)
+        v.h3 { v =>
+            v.class("text-sm font-medium")
+            v.text(title)
+            v.text(" (${models.len()})")
+        }
+        if models.is_empty() {
+            leaf(mut v, "p", "text-muted-foreground text-sm", "None")
+        } else {
+            v.ul { v =>
+                v.class("max-h-40 space-y-1 overflow-y-auto rounded-md border p-3 font-mono text-xs break-all")
+                v.attr("translate", "no")
+                for one in models {
+                    leaf(mut v, "li", "", one)
+                }
+            }
+        }
+    }
+}
+
+priv fn watch_tab(s: State, gone: bool, label: str, mut v: web.View<Msg>) {
+    let on = s.watch.gone == gone
+    v.button { v =>
+        v.class(TAB_TALL)
+        v.attr("type", "button")
+        v.attr("role", "tab")
+        v.attr("aria-selected", if on { "true" } else { "false" })
+        if on { v.attr("data-active", "") }
+        v.attr("data-orientation", "horizontal")
+        v.attr("data-slot", "tabs-trigger")
+        v.on_click(.Watch(.Side(gone)))
+        v.text("${s.tr(label)} (${s.watch_list(gone).len()})")
+    }
+}
+
+priv fn watch_ready(s: State, mut v: web.View<Msg>) {
+    let new = s.watch_list(false)
+    let old = s.watch_list(true)
+    let counts = s.say("Add {{added}} models and remove {{removed}} models", [("added", "${s.watch_picked(false).len()}"), ("removed", "${s.watch_picked(true).len()}")])
+    v.div { v =>
+        v.class(ALERT_PLAIN)
+        v.attr("data-slot", "alert")
+        v.attr("role", "alert")
+        v.div { v =>
+            v.class(ALERT_TEXT)
+            v.attr("data-slot", "alert-description")
+            v.text("Review the model changes before applying. Unselected models stay unchanged and will not be ignored.")
+        }
+    }
+    if !s.watch.refused.is_empty() {
+        v.div { v =>
+            v.class(ALERT_BAD)
+            v.attr("data-slot", "alert")
+            v.attr("role", "alert")
+            v.div { v =>
+                v.class(ALERT_HEADING)
+                v.attr("data-slot", "alert-title")
+                v.text("Unable to confirm the update result")
+            }
+            v.div { v =>
+                v.class(ALERT_TEXT)
+                v.attr("data-slot", "alert-description")
+                leaf(mut v, "p", "", s.watch.refused)
+                leaf(mut v, "p", "", "Refresh the preview before trying again; some changes may already have been saved.")
+            }
+        }
+    }
+    if new.is_empty() && old.is_empty() {
+        v.div { v =>
+            v.class(EMPTY_TALL)
+            v.attr("data-slot", "empty")
+            v.div { v =>
+                v.class("flex max-w-sm flex-col items-center gap-2")
+                v.attr("data-slot", "empty-header")
+                v.div { v =>
+                    v.class(EMPTY_ICON)
+                    v.attr("data-slot", "empty-icon")
+                    v.attr("data-variant", "icon")
+                    icon(mut v, "database", "24", "size-6")
+                }
+                v.div { v =>
+                    v.class("text-sm font-medium tracking-tight")
+                    v.attr("data-slot", "empty-title")
+                    v.text("No processable upstream model updates for this channel")
+                }
+            }
+        }
+    } else {
+        v.p { v =>
+            v.class("text-sm font-medium")
+            v.attr("aria-live", "polite")
+            v.text(counts)
+        }
+        v.div { v =>
+            v.class("group/tabs flex gap-2 data-horizontal:flex-col")
+            v.attr("data-orientation", "horizontal")
+            v.attr("data-horizontal", "")
+            v.attr("data-slot", "tabs")
+            v.div { v =>
+                v.class(TABS_HALF)
+                v.attr("role", "tablist")
+                v.attr("data-orientation", "horizontal")
+                v.attr("data-slot", "tabs-list")
+                v.attr("data-variant", "default")
+                watch_tab(s, false, "Add Models", mut v)
+                watch_tab(s, true, "Remove Models", mut v)
+            }
+            v.div { v =>
+                v.class(if s.watch.gone { "flex-1 text-sm outline-none space-y-3" } else { "flex-1 text-sm outline-none" })
+                v.attr("role", "tabpanel")
+                v.attr("data-orientation", "horizontal")
+                v.attr("data-slot", "tabs-content")
+                v.key(if s.watch.gone { "gone" } else { "new" })
+                if s.watch.gone {
+                    v.div { v =>
+                        v.class(ALERT_BAD)
+                        v.attr("data-slot", "alert")
+                        v.attr("role", "alert")
+                        v.div { v =>
+                            v.class(ALERT_TEXT)
+                            v.attr("data-slot", "alert-description")
+                            v.text("Removed models will no longer be available through this channel. Select removals explicitly.")
+                        }
+                    }
+                }
+                box(mut v, "space-y-3") { v =>
+                    pick_list(s, s.desk.pick.picked, mut v)
+                    leaf(mut v, "p", "text-muted-foreground text-sm", s.say("{{count}} model(s) selected", [("count", "${s.desk.pick.picked.len()}")]))
+                }
+            }
+        }
+    }
+}
+
+priv fn watch_confirm(s: State, mut v: web.View<Msg>) {
+    let add = s.watch_picked(false)
+    let gone = s.watch_picked(true)
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "alert-dialog-overlay")
+    }
+    v.div { v =>
+        v.class(CONFIRM_LONG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "alertdialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Confirm model changes")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "alert-dialog-content")
+        v.attr("data-size", "default")
+        v.div { v =>
+            v.class(DIALOG_HEAD)
+            v.attr("data-slot", "alert-dialog-header")
+            v.h2 { v =>
+                v.class(DIALOG_TITLE)
+                v.attr("data-slot", "alert-dialog-title")
+                v.text("Confirm model changes")
+            }
+            v.div { v =>
+                v.class(DIALOG_TEXT)
+                v.attr("data-slot", "alert-dialog-description")
+                v.span { v =>
+                    v.class("break-all")
+                    v.attr("translate", "no")
+                    v.text("#${s.watch.id} ${s.watch.name}")
+                }
+                leaf(mut v, "p", "", s.say("Add {{added}} models and remove {{removed}} models", [("added", "${add.len()}"), ("removed", "${gone.len()}")]))
+            }
+        }
+        model_changes("Add Models", add, mut v)
+        model_changes("Remove Models", gone, mut v)
+        v.div { v =>
+            v.class(DIALOG_FOOT)
+            v.attr("data-slot", "alert-dialog-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "alert-dialog-cancel")
+                v.disabled(s.busy)
+                v.on_click(.Watch(.Back))
+                v.text("Cancel")
+            }
+            v.button { v =>
+                v.class(if gone.is_empty() { BTN_PRIMARY.clone() } else { BTN_DANGER.clone() })
+                v.attr("id", "watch-apply")
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.disabled(s.busy)
+                v.on_click(.Watch(.Apply))
+                v.text(if s.busy { "Applying..." } else { "Apply selected changes" })
+            }
+        }
+    }
+}
+
+pub fn draw_watch(s: State, mut v: web.View<Msg>) {
+    let w = s.watch
+    let ready = !w.looking && w.problem.is_empty() && !w.done
+    let title = if w.done { "Update results" } else { "Preview upstream model changes" }
+    let some = !s.watch_list(false).is_empty() || !s.watch_list(true).is_empty()
+    let none = s.watch_picked(false).is_empty() && s.watch_picked(true).is_empty()
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(DIALOG_QUOTA)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", title)
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--dialog-content-height: auto;")
+        v.div { v =>
+            v.class("flex flex-col gap-2 flex-shrink-0 text-start")
+            v.attr("data-slot", "dialog-header")
+            v.h2 { v =>
+                v.class("text-base font-medium pr-6 leading-snug")
+                v.attr("data-slot", "dialog-title")
+                v.text(title)
+            }
+            v.p { v =>
+                v.class("text-muted-foreground *:[a]:hover:text-foreground text-sm *:[a]:underline *:[a]:underline-offset-3")
+                v.attr("data-slot", "dialog-description")
+                v.span { v =>
+                    v.class("break-all")
+                    v.attr("translate", "no")
+                    v.text("#${w.id} ${w.name}")
+                }
+            }
+        }
+        box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+            box(mut v, DIALOG_BODY_WIDE) { v =>
+                if w.looking {
+                    v.div { v =>
+                        v.class("flex min-h-[200px] flex-col items-center justify-center gap-3")
+                        v.attr("role", "status")
+                        box(mut v, "animate-spin") { v =>
+                            icon(mut v, "loader-circle", "24", "size-6")
+                        }
+                        leaf(mut v, "p", "text-muted-foreground text-sm", "Checking upstream models. Channel models will only change after confirmation.")
+                    }
+                } else if !w.problem.is_empty() {
+                    v.div { v =>
+                        v.class(EMPTY_TALL)
+                        v.attr("role", "alert")
+                        v.attr("data-slot", "empty")
+                        v.div { v =>
+                            v.class("flex max-w-sm flex-col items-center gap-2")
+                            v.attr("data-slot", "empty-header")
+                            v.div { v =>
+                                v.class(EMPTY_ICON)
+                                v.attr("data-slot", "empty-icon")
+                                v.attr("data-variant", "icon")
+                                icon(mut v, "triangle-alert", "24", "text-destructive size-6")
+                            }
+                            v.div { v =>
+                                v.class("text-sm font-medium tracking-tight")
+                                v.attr("data-slot", "empty-title")
+                                v.text("Detection failed")
+                            }
+                            v.div { v =>
+                                v.class("text-muted-foreground text-sm")
+                                v.attr("data-slot", "empty-description")
+                                v.text(w.problem)
+                            }
+                        }
+                        v.button { v =>
+                            v.class(BTN_SMALL)
+                            v.attr("type", "button")
+                            v.attr("data-slot", "button")
+                            v.on_click(.Watch(.Again))
+                            v.text("Retry")
+                        }
+                    }
+                } else if w.done {
+                    v.div { v =>
+                        v.class(ALERT_PLAIN)
+                        v.attr("data-slot", "alert")
+                        v.attr("role", "alert")
+                        v.div { v =>
+                            v.class(ALERT_HEADING)
+                            v.attr("data-slot", "alert-title")
+                            v.text("Update completed")
+                        }
+                        v.div { v =>
+                            v.class(ALERT_TEXT)
+                            v.attr("data-slot", "alert-description")
+                            v.text("The server returned the following result. Unselected models remain pending.")
+                        }
+                    }
+                    model_changes("Added models", w.results[0], mut v)
+                    model_changes("Removed models", w.results[1], mut v)
+                    model_changes("Still pending addition", w.results[2], mut v)
+                    model_changes("Still pending removal", w.results[3], mut v)
+                } else {
+                    watch_ready(s, mut v)
+                }
+            }
+        }
+        v.div { v =>
+            v.class(DIALOG_BAR_WRAP)
+            v.attr("data-slot", "dialog-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.disabled(s.busy)
+                v.on_click(.CloseDialog)
+                v.text(if ready && some { "Cancel" } else { "Close" })
+            }
+            if ready {
+                v.button { v =>
+                    v.class(BTN_OUTLINE_TALL)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.disabled(s.busy)
+                    v.on_click(.Watch(.Again))
+                    v.text("Refresh preview")
+                }
+                let no = s.busy || !w.refused.is_empty() || none
+                v.button { v =>
+                    v.class(BTN_PRIMARY_TALL)
+                    v.attr("id", "watch-review")
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.disabled(no)
+                    v.on_click(.Watch(.Review))
+                    v.text("Review selected changes")
+                }
+            }
+        }
+        dialog_cross(.CloseDialog, mut v)
+    }
+    if w.asking {
+        watch_confirm(s, mut v)
+    }
+}
+
+// ── Marks beside a channel's name ────────────────────────────────────────────
+
+pub fn watch_badges(c: ChannelRow, mut v: web.View<Msg>) {
+    let (new, gone) = watch_marks(c)
+    if new + gone > 0 {
+        box(mut v, "flex items-center gap-0.5") { v =>
+            if new > 0 {
+                v.button { v =>
+                    v.class(MODELS_MARK.replace("text-destructive", "text-success"))
+                    v.attr("type", "button")
+                    v.attr("data-slot", "status-badge")
+                    v.attr("title", "+$new")
+                    v.on_click(.Watch(.Open(c.id, false)))
+                    leaf(mut v, "span", "min-w-0 truncate leading-normal", "+$new")
+                }
+            }
+            if gone > 0 {
+                v.button { v =>
+                    v.class(MODELS_MARK)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "status-badge")
+                    v.attr("title", "-$gone")
+                    v.on_click(.Watch(.Open(c.id, true)))
+                    leaf(mut v, "span", "min-w-0 truncate leading-normal", "-$gone")
+                }
+            }
+        }
+    }
+}
+
+// ── The form's tab "Other Settings" ──────────────────────────────────────────
+
+/// A block of settings is framed in blue once something in it is set.
+priv fn block_class(set: bool) -> str {
+    if set { "rounded-lg border p-4 transition-colors border-primary/35 ring-primary/20 ring-1 flex flex-col gap-4" } else { "border-border/60 rounded-lg border p-4 transition-colors flex flex-col gap-4" }
+}
+
+pub fn ChannelForm.watches(f: ChannelForm) -> bool { lists_models(f.kind) && (f.watched || f.synced || !f.ignored.trim().is_empty()) }
+pub fn ChannelForm.noted(f: ChannelForm) -> bool { !f.tag.trim().is_empty() || !f.remark.trim().is_empty() }
+/// What a block shows in a tab: 0 nothing, 1 routing, 2 a mapping.
+pub fn ChannelForm.routed(f: ChannelForm) -> bool {
+    (std.num.parse_i64(f.priority.trim()) ?? 0) != 0 || (std.num.parse_i64(f.weight.trim()) ?? 0) != 0 || !f.test_model.trim().is_empty() || !f.auto_ban
+}
+
+priv fn set_mark(on: bool, mut v: web.View<Msg>) {
+    if on {
+        v.span { v =>
+            v.class("inline-flex shrink-0 items-center text-success")
+            v.attr("role", "img")
+            v.attr("aria-label", "Configured")
+            v.attr("title", "Configured")
+            icon(mut v, "check", "24", "size-3.5")
+        }
+    }
+}
+
+priv fn form_switch(row: str, on: bool, off: bool, label: str, text: str, msg: Msg, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(row)
+        v.attr("data-slot", "form-item")
+        box(mut v, "space-y-0.5") { v =>
+            v.label { v =>
+                v.class(LABEL)
+                v.attr("data-slot", "form-label")
+                v.text(label)
+            }
+            v.p { v =>
+                v.class("text-muted-foreground text-sm")
+                v.attr("data-slot", "form-description")
+                v.text(text)
+            }
+        }
+        v.button { v =>
+            v.class(SWITCH)
+            v.attr("type", "button")
+            v.attr("role", "switch")
+            v.attr("aria-checked", if on { "true" } else { "false" })
+            v.attr("aria-label", label)
+            v.attr("data-slot", "form-control")
+            v.attr("data-size", "default")
+            v.disabled(off)
+            if off { v.attr("data-disabled", "") }
+            if on { v.attr("data-checked", "") }
+            if !on { v.attr("data-unchecked", "") }
+            v.on_click(msg)
+            v.span { v =>
+                v.class(SWITCH_THUMB)
+                v.attr("data-slot", "switch-thumb")
+                if on { v.attr("data-checked", "") }
+                if !on { v.attr("data-unchecked", "") }
+            }
+        }
+    }
+}
+
+pub fn routing_block(s: State, mut v: web.View<Msg>) {
+    let f = s.channel_form
+    v.div { v =>
+        v.class(block_class(f.routed()))
+        v.attr("role", "group")
+        v.attr("aria-label", "Routing Strategy")
+        box(mut v, "flex items-center gap-2") { v =>
+            v.span { v =>
+                v.class(HEALTH_ICON_INFO)
+                v.attr("aria-hidden", "true")
+                icon(mut v, "route", "24", "h-3.5 w-3.5")
+            }
+            leaf(mut v, "h4", AUTH_TITLE, "Routing Strategy")
+            set_mark(f.routed(), mut v)
+        }
+        box(mut v, "grid gap-4 sm:grid-cols-2") { v =>
+            input_field(s, .ChannelPriority, "channel-priority", "Priority", "0", "", "Higher priority channels are selected first", mut v)
+            input_field(s, .ChannelWeight, "channel-weight", "Weight", "0", "", "Used for load balancing. Higher weight = more requests", mut v)
+        }
+        input_field(s, .ChannelTestModel, "channel-test-model", "Test Model", "Model to use for testing", "", "Model to use when testing channel connectivity", mut v)
+        form_switch("gap-2 flex items-center justify-between", f.auto_ban, false, "Auto Ban", "Automatically disable channel on repeated failures", .ChannelAutoBan, mut v)
+    }
+}
+
+pub fn other_tab(s: State, mut v: web.View<Msg>) {
+    let f = s.channel_form
+    box(mut v, "flex min-w-0 flex-col gap-5") { v =>
+        if lists_models(f.kind) {
+            v.div { v =>
+                v.class(block_class(f.watches()))
+                v.attr("role", "group")
+                v.attr("aria-label", "Upstream Model Detection Settings")
+                box(mut v, "flex items-center gap-3") { v =>
+                    v.span { v =>
+                        v.class(SECTION_ICON_INFO)
+                        v.attr("aria-hidden", "true")
+                        icon(mut v, "refresh-cw", "24", "h-4 w-4")
+                    }
+                    leaf(mut v, "h3", "min-w-0 flex-1 text-sm font-semibold tracking-tight", "Upstream Model Detection Settings")
+                    set_mark(f.watches(), mut v)
+                }
+                box(mut v, "space-y-4") { v =>
+                    box(mut v, "divide-border space-y-0 divide-y border-y") { v =>
+                        form_switch("gap-2 flex items-center justify-between px-4 py-3", f.watched, false, "Upstream Model Update Check", "Periodically check for upstream model changes", .Watch(.On), mut v)
+                        form_switch("gap-2 flex items-center justify-between px-4 py-3", f.synced, !f.watched, "Auto Sync Upstream Models", "Automatically sync model list when upstream changes are detected", .Watch(.Sync), mut v)
+                    }
+                    input_field(s, .ChannelIgnored, "channel-ignored", "Ignored upstream models", "e.g., gpt-4.1-nano,regex:^claude-.*$$,regex:^sora-.*$$", "", "Comma-separated exact model names. Prefix with regex: to ignore by regular expression.", mut v)
+                    box(mut v, "text-muted-foreground space-y-2 border-t pt-3 text-xs") { v =>
+                        box(mut v, "") { v =>
+                            span(mut v, "text-foreground font-medium") { v =>
+                                v.text(s.tr("Last check time"))
+                                v.text(":")
+                            }
+                            v.text(" ")
+                            v.text(if f.checked > 0 { clock_text(s, f.checked, "%-m/%-d/%Y, %-I:%M:%S %p") } else { "-" })
+                        }
+                        box(mut v, "") { v =>
+                            span(mut v, "text-foreground font-medium") { v =>
+                                v.text(s.tr("Last detected addable models"))
+                                v.text(":")
+                            }
+                            v.text(" ")
+                            if f.found.is_empty() {
+                                v.text("None")
+                            } else {
+                                let n = std.num.min(f.found.len(), 8)
+                                v.span { v =>
+                                    v.class("break-all")
+                                    v.attr("translate", "no")
+                                    v.text(joined(f.found[0..n], ", "))
+                                }
+                                if f.found.len() > n {
+                                    leaf(mut v, "span", "ml-1", s.say("({{total}} total, {{omit}} omitted)", [("total", "${f.found.len()}"), ("omit", "${f.found.len() - n}")]))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        v.div { v =>
+            v.class(block_class(f.noted()))
+            v.attr("role", "group")
+            v.attr("aria-label", "Internal Notes")
+            box(mut v, "flex items-center gap-2") { v =>
+                v.span { v =>
+                    v.class(HEALTH_ICON_NOTES)
+                    v.attr("aria-hidden", "true")
+                    icon(mut v, "file-text", "24", "h-3.5 w-3.5")
+                }
+                leaf(mut v, "h4", AUTH_TITLE, "Internal Notes")
+                set_mark(f.noted(), mut v)
+            }
+            box(mut v, "grid gap-4 sm:grid-cols-2") { v =>
+                input_field(s, .ChannelTag, "channel-tag", "Tag", "Optional tag for grouping channels", "", "Group channels by tag for batch operations", mut v)
+                v.div { v =>
+                    v.class("grid gap-2")
+                    v.attr("data-slot", "form-item")
+                    v.label { v =>
+                        v.class(LABEL)
+                        v.attr("data-slot", "form-label")
+                        v.attr("for", "channel-remark")
+                        v.text("Remark")
+                    }
+                    v.textarea { v =>
+                        v.class(KEY_AREA)
+                        v.attr("id", "channel-remark")
+                        v.attr("rows", "2")
+                        v.attr("placeholder", "Optional notes about this channel")
+                        v.attr("data-slot", "form-control")
+                        v.prop_str("value", f.remark)
+                        v.on_input(.Type(.ChannelRemark))
+                    }
+                    help_text("Internal notes (not shown to users)", mut v)
+                }
+            }
+        }
+    }
+}

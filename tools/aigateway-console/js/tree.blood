@@ -1,0 +1,296 @@
+/// JSON as a tree that keeps every number and text as it was written, for changing a request in place:
+/// JSON Patch by pointers, and the dotted paths of parameter overrides.
+namespace js
+
+@derive(Copy, Eq, Show)
+pub enum Shape { Leaf, List, Dict }
+
+pub struct Tree {
+    pub shape: Shape = .Leaf,
+    /// The names of a dictionary's values.
+    pub keys: Vec<str> = [],
+    pub values: Vec<Tree> = [],
+    /// A leaf as it was written, quotes and all.
+    pub raw: str = "null",
+}
+
+/// Why a request could not be changed.
+pub struct Unfit { pub message: str }
+
+pub const DEEPEST: u64 = 200
+
+pub fn Tree.read(text: str) -> Tree fails { Unfit } {
+    let b = std.bytes.of_str(text)
+    let f = Feed { at: 0 }
+    let n = node_at(b, mut f, 0)?
+    skip_blank(b, mut f)
+    if f.at < b.len() { fail not_json() }
+    n
+}
+
+priv fn not_json() -> Unfit { Unfit { message: "value is not valid JSON" } }
+
+/// The end of the quoted text that starts at `at`, or `NONE`.
+priv fn quote_end(b: [u8], at: u64) -> u64 {
+    let i = at + 1
+    while i < b.len() {
+        if b[i] == '"' { return i + 1 }
+        if b[i] < 32 { return NONE }
+        i += if b[i] == '\\' { 2 } else { 1 }
+    }
+    NONE
+}
+
+priv fn node_at(b: [u8], mut f: Feed, deep: u64) -> Tree fails { Unfit } {
+    if deep > DEEPEST { fail Unfit { message: "JSON nests deeper than $DEEPEST levels" } }
+    skip_blank(b, mut f)
+    if f.at >= b.len() { fail not_json() }
+    let c = b[f.at]
+    if c == '{' || c == '[' {
+        let dict = c == '{'
+        let out = Tree { shape: if dict { .Dict } else { .List }, raw: "" }
+        f.at += 1
+        skip_blank(b, mut f)
+        if f.at < b.len() && b[f.at] == (if dict { '}' } else { ']' }) { f.at += 1; return out }
+        loop {
+            if dict {
+                skip_blank(b, mut f)
+                if f.at >= b.len() || b[f.at] != '"' { fail not_json() }
+                let end = quote_end(b, f.at)
+                if end == NONE { fail not_json() }
+                out.keys.push(std.json.decode<str>(std.text.from_utf8_lossy(b[f.at..end])) ?? fail not_json())
+                f.at = end
+                skip_blank(b, mut f)
+                if f.at >= b.len() || b[f.at] != ':' { fail not_json() }
+                f.at += 1
+            }
+            out.values.push(node_at(b, mut f, deep + 1)?)
+            skip_blank(b, mut f)
+            if f.at >= b.len() { fail not_json() }
+            f.at += 1
+            if b[f.at - 1] == (if dict { '}' } else { ']' }) { return out }
+            if b[f.at - 1] != ',' { fail not_json() }
+        }
+    }
+    let from = f.at
+    if c == '"' {
+        let end = quote_end(b, f.at)
+        if end == NONE { fail not_json() }
+        f.at = end
+    } else {
+        while f.at < b.len() && b[f.at] > 32 && b[f.at] != ',' && b[f.at] != '}' && b[f.at] != ']' { f.at += 1 }
+    }
+    let raw = std.text.from_utf8_lossy(b[from..f.at])
+    if c != '"' && raw != "true" && raw != "false" && raw != "null" && (try std.num.parse_f64(raw)).is_err() { fail not_json() }
+    Tree { raw }
+}
+
+pub fn Tree.of_text(t: str) -> Tree { let raw = ""; push_quoted(mut raw, t); Tree { raw } }
+
+pub fn Tree.dict() -> Tree { Tree { shape: .Dict, raw: "" } }
+
+pub fn Tree.twin(n: Tree) -> Tree {
+    let values: Vec<Tree> = []
+    for v in n.values { values.push(v.twin()) }
+    Tree { shape: n.shape, keys: n.keys.clone(), values, raw: n.raw.clone() }
+}
+
+pub fn Tree.write(n: Tree) -> str { let out = ""; n.write_to(mut out); out }
+
+pub fn Tree.write_to(n: Tree, mut out: str) {
+    match n.shape {
+        .Leaf => out.push(n.raw),
+        .List => {
+            out.push("[")
+            for i in 0..n.values.len() { if i > 0 { out.push(",") }; n.values[i].write_to(mut out) }
+            out.push("]")
+        }
+        .Dict => {
+            out.push("{")
+            for i in 0..n.values.len() { if i > 0 { out.push(",") }; push_quoted(mut out, n.keys[i]); out.push(":"); n.values[i].write_to(mut out) }
+            out.push("}")
+        }
+    }
+}
+
+pub fn Tree.is_text(n: Tree) -> bool { n.shape == .Leaf && n.raw.starts_with("\"") }
+pub fn Tree.is_null(n: Tree) -> bool { n.shape == .Leaf && n.raw == "null" }
+pub fn Tree.is_bool(n: Tree) -> bool { n.shape == .Leaf && (n.raw == "true" || n.raw == "false") }
+pub fn Tree.is_number(n: Tree) -> bool { n.shape == .Leaf && !n.is_text() && !n.is_null() && !n.is_bool() }
+pub fn Tree.number(n: Tree) -> f64 { std.num.parse_f64(n.raw) ?? 0.0 }
+
+/// The text of a leaf without its quotes; JSON for anything else.
+pub fn Tree.shown(n: Tree) -> str {
+    if n.is_text() { return std.json.decode<str>(n.raw) ?? "" }
+    n.write()
+}
+
+pub fn Tree.place(n: Tree, key: str) -> Option<u64> {
+    for i in 0..n.keys.len() { if n.keys[i] == key { return .Some(i) } }
+    .None
+}
+
+/// A named value of a dictionary, as its own copy.
+pub fn Tree.member(n: Tree, key: str) -> Option<Tree> { match n.place(key) { .Some(i) => .Some(n.values[i].twin()), .None => .None } }
+
+pub fn Tree.words(n: Tree, key: str) -> str { match n.member(key) { .Some(v) => if v.is_text() { v.shown() } else { "" }, .None => "" } }
+
+pub fn Tree.yes(n: Tree, key: str) -> bool { match n.member(key) { .Some(v) => v.raw == "true", .None => false } }
+
+pub fn Tree.put_member(mut n: Tree, key: str, move v: Tree) {
+    match n.place(key) {
+        .Some(i) => n.values[i] = v,
+        .None => { n.keys.push(key.clone()); n.values.push(v) }
+    }
+}
+
+pub fn Tree.drop_at(mut n: Tree, i: u64) { if n.shape == .Dict { let _ = try n.keys.remove(i) }; let _ = try n.values.remove(i) }
+
+// ── JSON Pointer and JSON Patch ──────────────────────────────────────────────
+
+pub fn pointer_steps(p: str) -> Vec<str> fails { Unfit } {
+    if p.is_empty() { return [] }
+    if !p.starts_with("/") { fail Unfit { message: "path \"$p\" must be empty or start with /" } }
+    let out: Vec<str> = []
+    let rest = p[1..p.len()].clone()
+    for t in rest.split("/") {
+        let b = std.bytes.of_str(t)
+        for i in 0..b.len() { if b[i] == '~' && (i + 1 >= b.len() || (b[i + 1] != '0' && b[i + 1] != '1')) { fail Unfit { message: "path \"$p\" has an invalid ~ escape" } } }
+        out.push(t.replace("~1", "/").replace("~0", "~"))
+    }
+    out
+}
+
+priv fn whole_number(t: str) -> bool {
+    if t.is_empty() { return false }
+    for c in std.bytes.of_str(t) { if c < '0' || c > '9' { return false } }
+    true
+}
+
+priv fn index_in(t: str, len: u64, to_end: bool) -> u64 fails { Unfit } {
+    if t == "-" && to_end { return len }
+    if !whole_number(t) || (t.len() > 1 && t.starts_with("0")) { fail Unfit { message: "array index \"$t\" is invalid" } }
+    let i = std.num.parse_u64(t) ?? fail Unfit { message: "array index \"$t\" is invalid" }
+    if i > len || (i == len && !to_end) { fail Unfit { message: "array index $i is out of range" } }
+    i
+}
+
+/// Which value a step leads to.
+pub fn Tree.step(n: Tree, t: str) -> u64 fails { Unfit } {
+    match n.shape {
+        .Dict => n.place(t) ?? fail Unfit { message: "member \"$t\" does not exist" },
+        .List => index_in(t, n.values.len(), false)?,
+        .Leaf => fail Unfit { message: "cannot reference \"$t\" inside a scalar" },
+    }
+}
+
+/// The value at a path, as its own copy.
+pub fn Tree.at_steps(n: Tree, steps: [str]) -> Tree fails { Unfit } {
+    if steps.is_empty() { return n.twin() }
+    n.values[n.step(steps[0])?].at_steps(steps[1..steps.len()])?
+}
+
+/// Puts a value at a path; `anew` allows for a new member and moves the later items of a list.
+pub fn Tree.put_steps(mut n: Tree, steps: [str], move v: Tree, anew: bool) fails { Unfit } {
+    if steps.is_empty() { n.shape = v.shape; n.keys = v.keys.clone(); n.raw = v.raw.clone(); n.values = v.values; return }
+    if steps.len() > 1 {
+        let i = n.step(steps[0])?
+        n.values[i].put_steps(steps[1..steps.len()], move v, anew)?
+        return
+    }
+    let t = steps[0].clone()
+    if !anew { let i = n.step(t)?; n.values[i] = v; return }
+    match n.shape {
+        .Dict => n.put_member(t, move v),
+        .List => { let i = index_in(t, n.values.len(), true)?; if i == n.values.len() { n.values.push(v) } else { let _ = try n.values.insert(i, v) } }
+        .Leaf => fail Unfit { message: "cannot add \"$t\" inside a scalar" },
+    }
+}
+
+pub fn Tree.drop_steps(mut n: Tree, steps: [str]) fails { Unfit } {
+    if steps.is_empty() { fail Unfit { message: "cannot remove the whole document" } }
+    let i = n.step(steps[0])?
+    if steps.len() > 1 { n.values[i].drop_steps(steps[1..steps.len()])? } else { n.drop_at(i) }
+}
+
+pub fn Tree.equals(a: Tree, b: Tree) -> bool {
+    if a.shape != b.shape || a.values.len() != b.values.len() { return false }
+    match a.shape {
+        .Leaf => if a.is_number() && b.is_number() { a.number() == b.number() } else if a.is_text() && b.is_text() { a.shown() == b.shown() } else { a.raw == b.raw },
+        .List => { for i in 0..a.values.len() { if !a.values[i].equals(b.values[i]) { return false } }; true }
+        .Dict => {
+            for i in 0..a.values.len() { match b.place(a.keys[i]) { .Some(j) => if !a.values[i].equals(b.values[j]) { return false }, .None => return false } }
+            true
+        }
+    }
+}
+
+/// One operation of a JSON Patch.
+pub fn Tree.patch(mut n: Tree, op: Tree) fails { Unfit } {
+    let name = op.words("op")
+    let path = pointer_steps(op.words("path"))?
+    match name {
+        "add" | "replace" => n.put_steps(path, op.member("value") ?? Tree {}, name == "add")?,
+        "remove" => n.drop_steps(path)?,
+        "move" | "copy" => {
+            let from = pointer_steps(op.words("from"))?
+            let same = from.len() <= path.len()
+            for i in 0..std.num.min(from.len(), path.len()) { if from[i] != path[i] { same = false } }
+            if name == "move" {
+                if same && from.len() == path.len() { let _ = n.at_steps(from)?; return }
+                if same { fail Unfit { message: "cannot move a value into itself" } }
+            }
+            let v = n.at_steps(from)?
+            if name == "move" { n.drop_steps(from)? }
+            n.put_steps(path, move v, true)?
+        }
+        "test" => if !n.at_steps(path)?.equals(op.member("value") ?? Tree {}) { fail Unfit { message: "test failed" } },
+        _ => fail Unfit { message: "unsupported operation" },
+    }
+}
+
+// ── Dotted paths ─────────────────────────────────────────────────────────────
+
+/// `a.b\.c.0` as its steps.
+pub fn dotted_steps(p: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let now = ""
+    let b = std.bytes.of_str(p)
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < b.len() {
+        if b[i] == '\\' && i + 1 < b.len() { now.push(std.text.from_utf8_lossy(b[from..i])); from = i + 1; i += 2; continue }
+        if b[i] == '.' { now.push(std.text.from_utf8_lossy(b[from..i])); out.push(now.clone()); now = ""; from = i + 1 }
+        i += 1
+    }
+    now.push(std.text.from_utf8_lossy(b[from..b.len()]))
+    out.push(now)
+    out
+}
+
+/// A name as one step of a dotted path.
+pub fn dotted(name: str) -> str { name.replace("\\", "\\\\").replace(".", "\\.").replace("*", "\\*").replace("?", "\\?") }
+
+pub fn Tree.seek_steps(n: Tree, steps: [str]) -> Option<Tree> {
+    if steps.is_empty() { return .Some(n.twin()) }
+    if n.shape == .List && steps[0] == "#" && steps.len() == 1 { return .Some(Tree { raw: "${n.values.len()}" }) }
+    match try n.step(steps[0]) { .Ok(i) => n.values[i].seek_steps(steps[1..steps.len()]), .Err(_) => .None }
+}
+
+pub fn Tree.dig(n: Tree, path: str) -> Option<Tree> { if path == "@this" { .Some(n.twin()) } else { n.seek_steps(dotted_steps(path)) } }
+
+/// Sets a value and makes what is missing on the way: a list where the next step is a number, else a dictionary.
+pub fn Tree.plant(mut n: Tree, steps: [str], move v: Tree) fails { Unfit } {
+    if steps.is_empty() { n.put_steps([], move v, true)?; return }
+    let t = steps[0].clone()
+    if n.shape == .Leaf { n.shape = if whole_number(t) || t == "-1" { .List } else { .Dict }; n.raw = "" }
+    let at: u64 = 0
+    if n.shape == .List {
+        if t == "-1" { at = n.values.len() } else if whole_number(t) { at = std.num.parse_u64(t) ?? 0 } else { fail Unfit { message: "cannot set array element for non-numeric key '$t'" } }
+        if at > n.values.len() + 10_000 { fail Unfit { message: "array index $at is out of range" } }
+        while n.values.len() <= at { n.values.push(Tree {}) }
+    } else {
+        match n.place(t) { .Some(i) => at = i, .None => { n.keys.push(t); n.values.push(Tree {}); at = n.values.len() - 1 } }
+    }
+    n.values[at].plant(steps[1..steps.len()], move v)?
+}

@@ -1,0 +1,151 @@
+/// Interface languages: the menu, and putting the texts of a drawn page into the chosen one.
+namespace console
+
+/// Codes and names, in the order of the menu.
+pub const LANGS: [(str, str); 7] = [
+    ("zh", "简体中文"), ("en", "English"), ("fr", "Français"), ("ru", "Русский"),
+    ("ja", "日本語"), ("vi", "Tiếng Việt"), ("zh-TW", "繁體中文"),
+]
+
+/// The menu's code for a browser's language code such as `vi-VN` or `zh-Hant`, English when there is none.
+pub fn known_lang(code: str) -> str {
+    let low = code.lower()
+    if low.starts_with("zh") {
+        let old = low.contains("tw") || low.contains("hant") || low.contains("hk") || low.contains("mo")
+        return if old { "zh-TW" } else { "zh" }
+    }
+    let head = low.split("-")
+    for l in LANGS { if l.0 == head[0] { return l.0.clone() } }
+    "en"
+}
+
+pub fn lang_name(code: str) -> str {
+    for l in LANGS { if l.0 == code { return l.1.clone() } }
+    code.clone()
+}
+
+/// `text` in the interface language, or as it is when there is no translation. Numbers may differ
+/// from the stored text, which has `#` for them, and a stored start such as "Total: " is enough.
+pub fn State.tr(s: State, text: str) -> str {
+    if s.texts.is_empty() { return text.clone() }
+    let bare = text.trim()
+    if bare.is_empty() { return text.clone() }
+    if s.texts.get_cloned_str(bare) is .Some(t) { return keep_space(text, t) }
+    let shape = ""
+    let numbers: Vec<str> = []
+    let b = std.bytes.of_str(bare)
+    let i = 0
+    let from = 0
+    while i < b.len() {
+        if !is_digit(b[i]) { i += 1; continue }
+        shape.push(bare[from..i])
+        let start = i
+        while i < b.len() && (is_digit(b[i]) || ((b[i] == 46 || b[i] == 44) && i + 1 < b.len() && is_digit(b[i + 1]))) { i += 1 }
+        numbers.push(bare[start..i].clone())
+        shape.push("#")
+        from = i
+    }
+    shape.push(bare[from..bare.len()])
+    if !numbers.is_empty() && s.texts.get_cloned_str(shape) is .Some(t) { return keep_space(text, fill(t, numbers)) }
+    let at = bare.find(": ") ?? 0
+    if at > 0 {
+        if s.texts.get_cloned_str(bare[0..at + 1]) is .Some(t) { return keep_space(text, "$t ${bare[at + 2..bare.len()]}") }
+        if s.texts.get_cloned_str(bare[0..at]) is .Some(t) { return keep_space(text, "$t: ${bare[at + 2..bare.len()]}") }
+    }
+    text.clone()
+}
+
+priv fn is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+/// Gives `done` the spaces around `text`, which matter between two pieces of one sentence.
+priv fn keep_space(text: str, done: str) -> str {
+    let out = if text.starts_with(" ") { " " } else { "" }
+    out.push(done)
+    if text.ends_with(" ") { out.push(" ") }
+    out
+}
+
+/// Puts `numbers` in the places `{0}`, `{1}` of a translation.
+priv fn fill(t: str, numbers: [str]) -> str {
+    let out = t.clone()
+    for i in 0..numbers.len() { out = out.replace("{$i}", numbers[i]) }
+    out
+}
+
+/// Translates everything on a drawn page that is not typed in by someone.
+pub fn translate(s: State, mut v: web.View<Msg>) {
+    if s.texts.is_empty() { return }
+    // Parts marked `translate="no"` hold other people's words, such as a model's answer.
+    let theirs: Vec<bool> = []
+    for _ in 0..v.nodes.len() + 1 { theirs.push(false) }
+    for a in v.attrs { if a.name == "translate" { theirs[a.node.to_u64()] = true } }
+    for i in 0..v.nodes.len() {
+        let up = v.nodes[i].parent.to_u64()
+        if up < theirs.len() && theirs[up] { theirs[v.nodes[i].id.to_u64()] = true; continue }
+        if v.nodes[i].kind == web.NodeKind.Text { v.nodes[i].value = s.tr(v.nodes[i].value) }
+    }
+    let fixed = 0u32
+    for i in 0..v.attrs.len() {
+        if theirs[v.attrs[i].node.to_u64()] { continue }
+        let name = v.attrs[i].name.clone()
+        if name == "readonly" { fixed = v.attrs[i].node }
+        let spoken = name == "placeholder" || name == "aria-label" || name == "title"
+        // The text in a box that only opens a list is one of ours.
+        if spoken || (name == "value" && v.attrs[i].node == fixed) { v.attrs[i].val = s.tr(v.attrs[i].val) }
+    }
+}
+
+pub fn draw_lang_menu(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("isolate z-50")
+        v.attr("style", s.popup_style(true, false))
+        v.div { v =>
+            v.class(MENU_SMALL)
+            v.attr("role", "menu")
+            if true { v.attr("data-open", "") }
+            v.attr("data-side", "bottom")
+            v.attr("data-align", "end")
+            v.attr("data-slot", "dropdown-menu-content")
+            for i in 0..LANGS.len() {
+                v.div { v =>
+                    v.class(MENU_ITEM)
+                    v.attr("role", "menuitem")
+                    v.attr("tabindex", "-1")
+                    v.attr("data-slot", "dropdown-menu-item")
+                    v.attr("data-variant", "default")
+                    v.on_click(.UseLang(i))
+                    v.span { v =>
+                        v.class("contents")
+                        v.attr("data-lang", LANGS[i].0)
+                        v.text(LANGS[i].1)
+                    }
+                    if LANGS[i].0 == s.lang {
+                        icon(mut v, "check", "14", "ms-auto")
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_lang_pick(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("isolate z-50")
+        v.attr("style", s.popup_style(false, false))
+        v.div { v =>
+            v.class(SELECT_POPUP)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "presentation")
+            v.attr("data-slot", "select-content")
+            v.attr("data-side", "bottom")
+            v.div { v =>
+                v.class("scroll-my-1 p-1")
+                v.attr("role", "listbox")
+                v.attr("aria-label", "Interface Language")
+                for i in 0..LANGS.len() {
+                    select_row(.UseLang(i), LANGS[i].1, LANGS[i].0 == s.lang, mut v)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,326 @@
+/// Subscription plans: what the server tells about them, the form for one, and how lengths and periods are written.
+namespace console
+
+@derive(std.Json)
+pub struct PlanRow {
+    pub id: i64 = 0
+    pub title: str = ""
+    pub subtitle: str = ""
+    pub price_amount: f64 = 0.0
+    pub duration_unit: str = "month"
+    pub duration_value: i64 = 1
+    pub custom_seconds: i64 = 0
+    pub enabled: bool = false
+    pub sort_order: i64 = 0
+    pub allow_balance_pay: bool = true
+    pub allow_wallet_overflow: bool = true
+    pub stripe_price_id: str = ""
+    pub creem_product_id: str = ""
+    pub waffo_pancake_product_id: str = ""
+    pub max_purchase_per_user: i64 = 0
+    pub upgrade_group: str = ""
+    pub downgrade_group: str = ""
+    pub total_amount: i64 = 0
+    pub quota_reset_period: str = "never"
+    pub quota_reset_custom_seconds: i64 = 0
+}
+
+@derive(std.Json)
+pub struct PlanBox { pub plan: PlanRow = PlanRow {} }
+
+@derive(std.Json)
+pub struct PlansReply { pub success: bool = false, pub message: str = "", pub data: Vec<PlanBox> = [] }
+
+@derive(std.Json)
+pub struct SubRow {
+    pub id: i64 = 0
+    pub plan_id: i64 = 0
+    pub amount_total: i64 = 0
+    pub amount_used: i64 = 0
+    pub start_time: i64 = 0
+    pub end_time: i64 = 0
+    pub status: str = ""
+    pub source: str = ""
+    pub next_reset_time: i64 = 0
+}
+
+@derive(std.Json)
+pub struct SubBox { pub subscription: SubRow = SubRow {} }
+
+@derive(std.Json)
+pub struct SubsReply { pub success: bool = false, pub message: str = "", pub data: Vec<SubBox> = [] }
+
+/// The subscriptions of the signed-in person, and what pays first.
+@derive(std.Json)
+pub struct OwnSubs {
+    pub billing_preference: str = "subscription_first"
+    pub subscriptions: Vec<SubBox> = []
+    pub all_subscriptions: Vec<SubBox> = []
+}
+
+@derive(std.Json)
+pub struct OwnReply { pub success: bool = false, pub message: str = "", pub data: OwnSubs = OwnSubs {} }
+
+@derive(std.Json)
+pub struct SubNews { pub message: str = "", pub reset_count: i64 = 0, pub billing_preference: str = "" }
+
+/// What a change of a subscription led to.
+@derive(std.Json)
+pub struct SubNewsReply { pub data: SubNews = SubNews {} }
+
+pub fn SubRow.lives(b: SubRow, now: i64) -> bool { b.status == "active" && !(b.end_time > 0 && b.end_time < now) }
+
+/// Whole days left, a started one included.
+pub fn SubRow.days_left(b: SubRow, now: i64) -> i64 { if b.end_time <= now { 0 } else { (b.end_time - now + 86_399) / 86_400 } }
+
+/// How much of the quota is used, in percent.
+pub fn SubRow.part_used(b: SubRow) -> i64 {
+    if b.amount_total <= 0 { 0 } else { (b.amount_used.to_f64() * 100.0 / b.amount_total.to_f64() + 0.5).to_i64() }
+}
+
+/// Values and names of the lengths and the refill periods of a plan.
+pub const PLAN_UNITS: [(str, str); 5] = [("year", "years"), ("month", "months"), ("day", "days"), ("hour", "hours"), ("custom", "Custom (seconds)")]
+pub const PLAN_CYCLES: [(str, str); 5] = [("never", "No Reset"), ("daily", "Daily"), ("weekly", "Weekly"), ("monthly", "Monthly"), ("custom", "Custom (seconds)")]
+pub const PAY_FIRST: [(str, str); 4] = [("subscription_first", "Subscription First"), ("wallet_first", "Wallet First"), ("subscription_only", "Subscription Only"), ("wallet_only", "Wallet Only")]
+
+/// The name beside `value` in one of the lists above.
+pub fn name_in(all: [(str, str)], value: str) -> str {
+    for (key, name) in all { if key == value { return name.clone() } }
+    value.clone()
+}
+
+priv fn seconds_text(s: State, n: i64, minutes: bool) -> str {
+    if n >= 86_400 { return "${n / 86_400} ${s.tr("days")}" }
+    if n >= 3600 { return "${n / 3600} ${s.tr("hours")}" }
+    if minutes && n >= 60 { return "${n / 60} ${s.tr("minutes")}" }
+    "$n ${s.tr("seconds")}"
+}
+
+/// `3 months`
+pub fn plan_length(s: State, p: PlanRow) -> str {
+    if p.duration_unit == "custom" { return seconds_text(s, p.custom_seconds, false) }
+    "${std.num.max(p.duration_value, 1)} ${s.tr(name_in(PLAN_UNITS, p.duration_unit))}"
+}
+
+/// How often the quota fills up, or "" for never.
+pub fn plan_cycle(s: State, p: PlanRow) -> str {
+    match p.quota_reset_period {
+        "daily" | "weekly" | "monthly" => s.tr(name_in(PLAN_CYCLES, p.quota_reset_period)),
+        "custom" => seconds_text(s, p.quota_reset_custom_seconds, true),
+        _ => "",
+    }
+}
+
+/// `9.90`
+pub fn two_decimals(x: f64) -> str {
+    let cents = (std.num.max(x, 0.0) * 100.0 + 0.5).to_i64()
+    "${cents / 100}.${cents / 10 % 10}${cents % 10}"
+}
+
+pub fn quota_or_all(s: State, quota: i64) -> str { if quota > 0 { s.quota(quota) } else { s.tr("Unlimited") } }
+
+pub struct PlanForm {
+    pub title: str = ""
+    pub subtitle: str = ""
+    pub price: str = "0"
+    pub quota: str = "0"
+    pub up: str = ""
+    pub down: str = ""
+    pub limit: str = "0"
+    pub order: str = "0"
+    pub enabled: bool = true
+    pub by_balance: bool = true
+    pub overflow: bool = true
+    pub unit: str = "month"
+    pub length: str = "1"
+    pub seconds: str = "0"
+    pub cycle: str = "never"
+    pub cycle_seconds: str = "0"
+    pub stripe: str = ""
+    pub creem: str = ""
+    pub waffo: str = ""
+    pub title_error: str = ""
+    pub price_error: str = ""
+    pub quota_error: str = ""
+    pub length_error: str = ""
+}
+
+pub fn PlanForm.of(p: PlanRow, purse: Purse) -> PlanForm {
+    PlanForm {
+        title: p.title.clone(), subtitle: p.subtitle.clone(), price: trim_decimal(p.price_amount, 6),
+        quota: purse.typed(p.total_amount), up: p.upgrade_group.clone(), down: p.downgrade_group.clone(),
+        limit: "${p.max_purchase_per_user}", order: "${p.sort_order}", enabled: p.enabled, by_balance: p.allow_balance_pay,
+        overflow: p.allow_wallet_overflow, unit: p.duration_unit.clone(), length: "${std.num.max(p.duration_value, 1)}", seconds: "${p.custom_seconds}",
+        cycle: p.quota_reset_period.clone(), cycle_seconds: "${p.quota_reset_custom_seconds}", stripe: p.stripe_price_id.clone(),
+        creem: p.creem_product_id.clone(), waffo: p.waffo_pancake_product_id.clone(),
+    }
+}
+
+priv fn whole(text: str) -> i64 { std.num.parse_i64(text.trim()) ?? 0 }
+
+/// Notes what is wrong with the form, and tells whether it can be sent.
+pub fn PlanForm.check(mut f: PlanForm, purse: Purse) -> bool {
+    f.title_error = if f.title.is_empty() { "Please enter plan title" } else { "" }
+    let price = std.num.parse_f64(f.price.trim()) ?? -1.0
+    f.price_error = if price < 0.0 { "Please enter amount" } else { "" }
+    f.quota_error = if f.quota.trim().is_empty() || purse.quota(f.quota) is .Some(_) { "" } else { "Please enter a valid amount" }
+    f.length_error = if f.unit != "custom" && whole(f.length) < 1 { "Too small: expected number to be >=1" } else { "" }
+    f.title_error.is_empty() && f.price_error.is_empty() && f.quota_error.is_empty() && f.length_error.is_empty()
+}
+
+pub fn PlanForm.body(f: PlanForm, purse: Purse) -> str {
+    let plan = json_object([
+        ("title", json_text(f.title)), ("subtitle", json_text(f.subtitle)), ("price_amount", trim_decimal(std.num.parse_f64(f.price.trim()) ?? 0.0, 6)),
+        ("currency", "\"USD\""), ("duration_unit", json_text(f.unit)), ("duration_value", "${whole(f.length)}"), ("custom_seconds", "${whole(f.seconds)}"),
+        ("quota_reset_period", json_text(f.cycle)), ("quota_reset_custom_seconds", "${if f.cycle == "custom" { whole(f.cycle_seconds) } else { 0 }}"),
+        ("enabled", "${f.enabled}"), ("sort_order", "${whole(f.order)}"), ("allow_balance_pay", "${f.by_balance}"), ("allow_wallet_overflow", "${f.overflow}"),
+        ("max_purchase_per_user", "${whole(f.limit)}"), ("total_amount", "${purse.quota(f.quota) ?? 0}"), ("upgrade_group", json_text(f.up)),
+        ("downgrade_group", json_text(f.down)), ("stripe_price_id", json_text(f.stripe)), ("creem_product_id", json_text(f.creem)),
+        ("waffo_pancake_product_id", json_text(f.waffo)),
+    ])
+    "{\"plan\":$plan}"
+}
+
+/// Everything about subscriptions: the list of plans with its form, one person's subscriptions, and the card in the wallet.
+pub struct PlanDesk {
+    pub rows: Vec<PlanRow> = []
+    /// The sorted column: 0 ID, 1 Plan, 2 Price, 3 Priority, 4 Status.
+    pub sort: Option<u32> = .None
+    pub sort_up: bool = false
+    pub form: PlanForm = PlanForm {}
+    /// Whether giving a quota back also moves the next refill.
+    pub advance: bool = true
+    /// Subscriptions of the person whose drawer is open, and the plan chosen for them.
+    pub subs: Vec<SubRow> = []
+    pub subs_busy: bool = false
+    pub picked: i64 = 0
+
+    /// Products in Waffo Pancake that a plan can be sold as, and whether one is being made.
+    pub items: Vec<ShopItem> = []
+    pub making: bool = false
+
+    pub offers: Vec<PlanRow> = []
+    pub offers_ready: bool = false
+    pub own: OwnSubs = OwnSubs {}
+    pub own_ready: bool = false
+    pub spin: bool = false
+    /// The way to pay on the shop page, by its place in the wallet's list.
+    pub way: u64 = 0
+}
+
+pub fn plans_of(reply: PlansReply) -> Vec<PlanRow> {
+    let out: Vec<PlanRow> = []
+    for one in reply.data { out.push(one.plan.clone()) }
+    out
+}
+
+pub fn PlanDesk.find(d: PlanDesk, id: i64) -> PlanRow {
+    for p in d.rows { if p.id == id { return p.clone() } }
+    for p in d.offers { if p.id == id { return p.clone() } }
+    PlanRow {}
+}
+
+/// `Basic Plan`, or `#3` for one that is gone.
+pub fn PlanDesk.name(d: PlanDesk, id: i64) -> str {
+    let title = d.find(id).title
+    if title.is_empty() { "#$id" } else { title }
+}
+
+/// Whether `a` comes before `b` in column `n`, going up.
+priv fn plan_before(a: PlanRow, b: PlanRow, n: u32) -> bool {
+    match n {
+        0 => a.id < b.id,
+        1 => a.title.lower() < b.title.lower(),
+        2 => a.price_amount < b.price_amount,
+        3 => a.sort_order < b.sort_order,
+        _ => !a.enabled && b.enabled,
+    }
+}
+
+/// The plans in the chosen order. Equal ones keep the order of the server.
+pub fn PlanDesk.sorted(d: PlanDesk) -> Vec<PlanRow> {
+    let n = d.sort ?? return d.rows.clone()
+    let out: Vec<PlanRow> = []
+    for p in d.rows {
+        let at = out.len()
+        while at > 0 && (if d.sort_up { plan_before(p, out[at - 1], n) } else { plan_before(out[at - 1], p, n) }) { at -= 1 }
+        let _ = try out.insert(at, p.clone())
+    }
+    out
+}
+
+/// How often this person has bought the plan.
+pub fn OwnSubs.count_of(own: OwnSubs, plan: i64) -> i64 {
+    let n: i64 = 0
+    for one in own.all_subscriptions { if one.subscription.plan_id == plan { n += 1 } }
+    n
+}
+
+/// Whether the wallet has the card with the plans. It also stands there while the answer is on its way.
+pub fn PlanDesk.on_card(d: PlanDesk) -> bool {
+    !(d.offers_ready && d.own_ready) || !d.offers.is_empty() || !d.own.all_subscriptions.is_empty()
+}
+
+/// Whether the logs tell that the wallet paid: only where a subscription could have paid instead.
+pub fn State.names_payer(s: State) -> bool {
+    if s.is_admin() && !s.log.mine { return std.slice.any(s.plans.rows, { p => p.enabled }) }
+    !s.plans.own.subscriptions.is_empty()
+}
+
+/// Ways to pay on the shop page, by their place in the wallet's list.
+pub fn Wallet.shop_ways(w: Wallet) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if !w.info.enable_online_topup { return out }
+    for i in 0..w.info.pay_methods.len() {
+        let kind = w.way_part(i, "type")
+        if !kind.is_empty() && kind != "stripe" && kind != "creem" && !kind.starts_with("waffo") { out.push(i) }
+    }
+    out
+}
+
+/// A product in Waffo Pancake by its name, or by its number while the list doesn't know it.
+pub fn item_label(items: [ShopItem], id: str) -> str {
+    for p in items { if p.id == id { return "${p.name} (${p.id})" } }
+    id.clone()
+}
+
+/// The colour of a group's name: the same name always has the same one.
+pub fn group_class(base: str, name: str) -> str {
+    base.replace("text-chart-1", tint(name))
+}
+
+priv fn ids(d: PlanDesk) -> str {
+    let out = ""
+    for p in d.sorted() { out.push("${p.id}") }
+    out
+}
+
+test "plans are written, sorted and sent" {
+    let s = State {}
+    assert plan_length(s, PlanRow { duration_unit: "month", duration_value: 3 }) == "3 months"
+    assert plan_length(s, PlanRow { duration_unit: "custom", custom_seconds: 7200 }) == "2 hours"
+    assert plan_cycle(s, PlanRow { quota_reset_period: "custom", quota_reset_custom_seconds: 120 }) == "2 minutes"
+    assert plan_cycle(s, PlanRow {}) == ""
+    assert two_decimals(9.9) == "9.90"
+    assert two_decimals(29.99) == "29.99"
+    assert two_decimals(0.0) == "0.00"
+    let d = PlanDesk { rows: [PlanRow { id: 1, title: "b", price_amount: 2.0 }, PlanRow { id: 2, title: "A", price_amount: 2.0 }, PlanRow { id: 3, title: "c", price_amount: 1.0 }] }
+    assert ids(d) == "123"
+    d.sort = .Some(1)
+    assert ids(d) == "312"
+    d.sort_up = true
+    assert ids(d) == "213"
+    d.sort = .Some(2)
+    assert ids(d) == "312"
+    let f = PlanForm.of(PlanRow { title: "x", price_amount: 9.9, total_amount: 5_000_000 }, Purse {})
+    assert f.price == "9.9"
+    assert f.quota == "10"
+    assert f.check(Purse {})
+    assert f.body(Purse {}).contains("\"total_amount\":5000000")
+    f.length = "0"
+    assert !f.check(Purse {})
+    f.unit = "custom"
+    assert f.check(Purse {})
+    assert SubRow { end_time: 86_401 }.days_left(1) == 1
+    assert SubRow { amount_total: 200, amount_used: 1 }.part_used() == 1
+}

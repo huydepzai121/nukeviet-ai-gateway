@@ -1,0 +1,474 @@
+/// `utils.paramOverride`: the rules by which New API lets an administrator change a request, on a tree of JSON.
+/// What a rule reads about the request itself, such as its group, comes from the gateway as `Machine.about`.
+namespace js
+
+priv struct Judge { path: str, mode: str, value: Tree, invert: bool = false, pass_missing: bool = false }
+
+/// The headers a rule set, by their names in lower case.
+priv struct Heads { names: Vec<str> = [], values: Vec<str> = [] }
+
+priv struct Refusal { code: str, message: str }
+
+priv fn bad(why: str) -> Unfit { Unfit { message: why.clone() } }
+
+priv fn Tree.kind_word(n: Tree) -> str { if n.shape != .Leaf { "JSON" } else if n.is_text() { "String" } else if n.is_null() { "Null" } else if n.is_number() { "Number" } else if n.raw == "true" { "True" } else { "False" } }
+
+priv fn no_way(n: Option<Tree>) -> Unfit { bad("operation not supported for type: ${match n { .Some(v) => v.kind_word(), .None => "Null" }}") }
+
+/// A pattern as Go writes it: its flags may stand in front.
+pub fn read_rule(source: str) -> Pattern fails { Unfit } {
+    let text = source.clone()
+    let flags = ""
+    if source.starts_with("(?") {
+        let end = source.find(")") ?? 0
+        let named = end > 2
+        for c in std.bytes.of_str(source[2..std.num.max(end, 2)]) { if c != 'i' && c != 's' && c != 'm' { named = false } }
+        if named { flags = source[2..end].clone(); text = source[end + 1..source.len()].clone() }
+    }
+    Pattern.read(text, flags) catch { e => fail bad("error parsing regexp: ${e.message}") }
+}
+
+/// How much work one search may be.
+priv const SEARCH: u64 = 2_000_000
+
+pub fn rule_fits(source: str, text: str) -> bool fails { Unfit } {
+    let budget = SEARCH
+    match try read_rule(source)?.find(std.bytes.of_str(text), 0, mut budget) { .Ok(found) => found.is_some(), .Err(_) => fail bad("the pattern takes too long") }
+}
+
+priv fn swapped(text: str, source: str, to: str) -> str fails { Unfit } {
+    let p = read_rule(source)?
+    let t = std.bytes.of_str(text)
+    let out = ""
+    let at: u64 = 0
+    let from: u64 = 0
+    let budget = SEARCH
+    while from <= t.len() {
+        let hit = match try p.find(t, from, mut budget) { .Ok(h) => h, .Err(_) => fail bad("the pattern takes too long") }
+        let .Some(g) = hit else { break }
+        let start = g[0].to_u64()
+        let end = g[1].to_u64()
+        out.push(std.text.from_utf8_lossy(t[at..start]))
+        fill_in(mut out, to, t, g)
+        at = end
+        if end > start { from = end } else {
+            if end >= t.len() { break }
+            let (_, wide) = char_at(t, end)
+            from = end + wide
+            out.push(std.text.from_utf8_lossy(t[at..from]))
+            at = from
+        }
+    }
+    out.push(std.text.from_utf8_lossy(t[at..t.len()]))
+    out
+}
+
+/// `$1` and `${1}` in a replacement stand for what a group matched.
+priv fn fill_in(mut out: str, to: str, t: [u8], g: [i64]) {
+    let b = std.bytes.of_str(to)
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < b.len() {
+        if b[i] != '$' || i + 1 >= b.len() { i += 1; continue }
+        let braced = b[i + 1] == '{'
+        let start = if braced { i + 2 } else { i + 1 }
+        let end = start
+        while end < b.len() && (is_digit(b[end]) || (b[end] >= 'a' && b[end] <= 'z') || (b[end] >= 'A' && b[end] <= 'Z') || b[end] == '_') { end += 1 }
+        if b[i + 1] != '$' && (end == start || (braced && (end >= b.len() || b[end] != '}'))) { i += 1; continue }
+        out.push(std.text.from_utf8_lossy(b[from..i]))
+        if b[i + 1] == '$' { out.push("$$"); i += 2 } else {
+            let n = std.num.parse_u64(std.text.from_utf8_lossy(b[start..end])) ?? 1_000_000
+            if n * 2 + 1 < g.len() && g[n * 2] >= 0 { out.push(std.text.from_utf8_lossy(t[g[n * 2].to_u64()..g[n * 2 + 1].to_u64()])) }
+            i = if braced { end + 1 } else { end }
+        }
+        from = i
+    }
+    out.push(std.text.from_utf8_lossy(b[from..b.len()]))
+}
+
+priv fn judges_of(raw: Tree) -> Vec<Judge> fails { Unfit } {
+    let out: Vec<Judge> = []
+    match raw.shape {
+        .Dict => {
+            for i in 0..raw.keys.len() { if !raw.keys[i].trim().is_empty() { out.push(Judge { path: raw.keys[i].trim().clone(), mode: "full", value: raw.values[i].twin() }) } }
+            if out.is_empty() { fail bad("conditions object must contain at least one key") }
+        }
+        .List => for one in raw.values {
+            if one.shape != .Dict { fail bad("condition must be object") }
+            let path = one.words("path")
+            let mode = one.words("mode")
+            if path.trim().is_empty() || mode.trim().is_empty() { fail bad("condition path/mode is required") }
+            out.push(Judge { path, mode, value: one.member("value") ?? Tree {}, invert: one.yes("invert"), pass_missing: one.yes("pass_missing_key") })
+        },
+        .Leaf => fail bad("conditions must be an array or object"),
+    }
+    out
+}
+
+/// Negative numbers in a path count from the end of a list.
+priv fn from_end(doc: Tree, path: str) -> str {
+    if !path.contains(".-") { return path.clone() }
+    let out: Vec<str> = []
+    for t in dotted_steps(path) {
+        let step = dotted(t)
+        if t.starts_with("-") && whole_number(t[1..t.len()]) && !out.is_empty() {
+            if doc.dig(std.text.join(out, ".")) is .Some(list) {
+                let back = std.num.parse_u64(t[1..t.len()]) ?? 0
+                if list.shape == .List && back > 0 && back <= list.values.len() { step = "${list.values.len() - back}" }
+            }
+        }
+        out.push(step)
+    }
+    std.text.join(out, ".")
+}
+
+priv fn Judge.holds(j: Judge, doc: Tree, about: Tree) -> bool fails { Unfit } {
+    let v = match doc.dig(from_end(doc, j.path)) { .Some(v) => v, .None => match about.dig(j.path) { .Some(v) => v, .None => return j.pass_missing } }
+    let mode = j.mode.lower()
+    let want = j.value.twin()
+    let hit = match mode {
+        "full" => {
+            if v.is_null() || want.is_null() { v.is_null() && want.is_null() } else if v.is_bool() && want.is_bool() { v.raw == want.raw } else {
+                if v.kind_word() != want.kind_word() { fail bad("comparison failed for path ${j.path}: compare for different types, got ${v.kind_word()} and ${want.kind_word()}") }
+                if v.is_number() { v.number() == want.number() } else { v.shown() == want.shown() }
+            }
+        }
+        "prefix" => v.shown().starts_with(want.shown()),
+        "suffix" => v.shown().ends_with(want.shown()),
+        "contains" => v.shown().contains(want.shown()),
+        "regex" => { if !want.is_text() { fail bad("comparison failed for path ${j.path}: regex pattern must be a string") }; rule_fits(want.shown(), v.shown())? }
+        "gt" | "gte" | "lt" | "lte" => {
+            if !want.is_number() || !v.is_number() { fail bad("comparison failed for path ${j.path}: numeric comparison requires both values to be numbers, got ${v.kind_word()} and ${want.kind_word()}") }
+            let a = v.number()
+            let b = want.number()
+            match mode { "gt" => a > b, "gte" => a >= b, "lt" => a < b, _ => a <= b }
+        }
+        _ => fail bad("comparison failed for path ${j.path}: unsupported comparison mode: $mode"),
+    }
+    hit != j.invert
+}
+
+priv fn all_hold(list: [Judge], logic: str, doc: Tree, about: Tree) -> bool fails { Unfit } {
+    if list.is_empty() { return true }
+    let every = true
+    let some = false
+    for j in list { if j.holds(doc, about)? { some = true } else { every = false } }
+    if logic.upper() == "AND" { every } else { some }
+}
+
+/// The paths that `*` stands for.
+priv fn spread(n: Tree, steps: [str], before: Vec<str>, mut out: Vec<str>) {
+    if steps.is_empty() { out.push(std.text.join(before, ".")); return }
+    let t = steps[0].trim().clone()
+    if t.is_empty() || n.shape == .Leaf { return }
+    let rest = steps[1..steps.len()]
+    if t == "*" {
+        let names = n.keys.clone()
+        if n.shape == .List { for i in 0..n.values.len() { names.push("$i") } } else { names.sort() }
+        for name in names { let next = before.clone(); next.push(if n.shape == .Dict { dotted(name) } else { name.clone() }); match try n.step(name) { .Ok(i) => spread(n.values[i], rest, next, mut out), .Err(_) => {} } }
+        return
+    }
+    let next = before.clone()
+    next.push(dotted(t))
+    match try n.step(t) {
+        .Ok(i) => spread(n.values[i], rest, next, mut out),
+        .Err(_) => if rest.is_empty() && n.shape == .Dict { out.push(std.text.join(next, ".")) },
+    }
+}
+
+priv fn Heads.find(h: Heads, name: str) -> str { for i in 0..h.names.len() { if h.names[i] == name { return h.values[i].clone() } }; "" }
+priv fn Heads.drop(mut h: Heads, name: str) { for i in 0..h.names.len() { if h.names[i] == name { let _ = try h.names.remove(i); let _ = try h.values.remove(i); return } } }
+priv fn Heads.put(mut h: Heads, name: str, value: str) { h.drop(name); if !value.is_empty() { h.names.push(name.clone()); h.values.push(value.clone()) } }
+
+priv fn header_name(t: str) -> str { t.lower().trim().clone() }
+
+priv fn parts_of(t: str) -> Vec<str> { let out: Vec<str> = []; for p in t.split(",") { if !p.trim().is_empty() && !out.contains(p.trim()) { out.push(p.trim().clone()) } }; out }
+
+priv fn tokens_of(v: Tree) -> Vec<str> fails { Unfit } {
+    if v.is_null() { return [] }
+    if v.is_text() { return parts_of(v.shown()) }
+    if v.shape == .Dict { fail bad("header replacement value must be string, array or null") }
+    if v.shape == .Leaf { return [v.shown()] }
+    let out: Vec<str> = []
+    for one in v.values { for t in tokens_of(one)? { if !out.contains(t) { out.push(t.clone()) } } }
+    out
+}
+
+priv fn Heads.apply(mut h: Heads, given: str, value: Tree, keep: bool) fails { Unfit } {
+    let name = header_name(given)
+    if name.is_empty() { fail bad("header name is required") }
+    let old = h.find(name)
+    if keep && !old.is_empty() { return }
+    if value.is_null() { fail bad("header value is required") }
+    if value.shape != .Dict { h.put(name, value.shown().trim()); return }
+    if value.values.is_empty() { fail bad("header value mapping cannot be empty") }
+    let only = value.yes("$$keep_only_declared")
+    let out: Vec<str> = []
+    for t in parts_of(old) {
+        match value.member(t) {
+            .Some(v) => for x in tokens_of(v)? { if !out.contains(x) { out.push(x.clone()) } },
+            .None => {
+                if only { continue }
+                match value.member("*") { .Some(v) => for x in tokens_of(v)? { if !out.contains(x) { out.push(x.clone()) } }, .None => if !out.contains(t) { out.push(t.clone()) } }
+            }
+        }
+    }
+    if value.member("$$append") is .Some(v) { for x in tokens_of(v)? { if !out.contains(x) { out.push(x.clone()) } } }
+    h.put(name, std.text.join(out, ","))
+}
+
+priv fn passed_names(v: Tree) -> Vec<str> fails { Unfit } {
+    let out: Vec<str> = []
+    match v.shape {
+        .List => for one in v.values { let n = header_name(one.shown()); if !n.is_empty() && !out.contains(n) { out.push(n) } },
+        .Dict => for key in ["headers", "names", "header"] { if v.member(key) is .Some(one) { for n in passed_names(one) ?? [] { if !out.contains(n) { out.push(n.clone()) } } } },
+        .Leaf => {
+            if v.is_null() || (v.is_text() && v.shown().trim().is_empty()) { fail bad("pass_headers value is required") }
+            if !v.is_text() { fail bad("pass_headers value must be string, array or object") }
+            let t = v.shown().trim().clone()
+            if t.starts_with("[") || t.starts_with("{") { if (try Tree.read(t)).ok() is .Some(inner) { return passed_names(inner)? } }
+            for p in parts_of(t) { let n = header_name(p); if !out.contains(n) { out.push(n) } }
+        }
+    }
+    if out.is_empty() { fail bad("pass_headers value is invalid") }
+    out
+}
+
+/// One side of `sync_fields`: a header, or a path in the body.
+priv fn sync_side(spec: str) -> (bool, str) fails { Unfit } {
+    let raw = spec.trim().clone()
+    if raw.is_empty() { fail bad("sync_fields target is required") }
+    let at = raw.find(":") ?? return (false, raw)
+    let key = raw[at + 1..raw.len()].trim().clone()
+    if key.is_empty() { fail bad("sync_fields target key is required: $raw") }
+    match raw[0..at].trim().lower() {
+        "json" | "body" => (false, key),
+        "header" => (true, key),
+        "context" => fail bad("unsupported sync_fields context source: $key"),
+        _ => fail bad("sync_fields target prefix is invalid: $raw"),
+    }
+}
+
+priv fn prune(mut n: Tree, list: [Judge], logic: str, deep: bool, about: Tree, root: bool) -> bool fails { Unfit } {
+    if n.shape == .Leaf { return false }
+    if n.shape == .Dict {
+        if all_hold(list, logic, n, about)? && !root { return true }
+        if !deep { return false }
+    }
+    let i: u64 = 0
+    while i < n.values.len() { if prune(mut n.values[i], list, logic, deep, about, false)? { n.drop_at(i) } else { i += 1 } }
+    false
+}
+
+priv fn prune_rules(v: Tree) -> (Vec<Judge>, str, bool) fails { Unfit } {
+    if v.is_text() && !v.shown().trim().is_empty() { return ([Judge { path: "type", mode: "full", value: Tree.of_text(v.shown().trim()) }], "AND", true) }
+    if v.is_null() || v.is_text() { fail bad("prune_objects value is required") }
+    if v.shape != .Dict { fail bad("prune_objects value must be string or object") }
+    let list: Vec<Judge> = if v.member("conditions") is .Some(c) { judges_of(c)? } else { [] }
+    if v.member("where") is .Some(w) {
+        if w.shape != .Dict { fail bad("prune_objects where must be object") }
+        for i in 0..w.keys.len() { if !w.keys[i].trim().is_empty() { list.push(Judge { path: w.keys[i].trim().clone(), mode: "full", value: w.values[i].twin() }) } }
+    }
+    if v.member("type") is .Some(t) { list.push(Judge { path: "type", mode: "full", value: t }) }
+    if list.is_empty() { fail bad("prune_objects conditions are required") }
+    let logic = v.words("logic")
+    let deep = match v.member("recursive") { .Some(r) => r.raw != "false", .None => true }
+    (list, if logic.trim().is_empty() { "AND" } else { logic }, deep)
+}
+
+priv fn refusal_of(v: Tree) -> Refusal fails { Unfit } {
+    let out = Refusal { code: "invalid_request", message: "" }
+    if v.is_null() { fail bad("return_error value is required") }
+    if v.is_text() { out.message = v.shown().trim().clone() } else if v.shape == .Dict {
+        out.message = v.words("message").trim().clone()
+        if out.message.is_empty() { out.message = v.words("msg").trim().clone() }
+        if v.member("code") is .Some(c) { if !c.shown().trim().is_empty() { out.code = c.shown().trim().clone() } }
+        for key in ["status_code", "status"] {
+            if v.member(key) is .Some(s) {
+                if !s.is_number() || s.number() != s.number().floor() { fail bad("return_error $key must be an integer") }
+                if s.number() < 100.0 || s.number() > 511.0 { fail bad("return_error status code out of range: ${s.raw}") }
+                break
+            }
+        }
+    } else { fail bad("return_error value must be string or object") }
+    if out.message.is_empty() { fail bad("return_error message is required") }
+    out
+}
+
+priv const ON_PATHS: [str; 14] = ["delete", "set", "prepend", "append", "trim_prefix", "trim_suffix", "ensure_prefix", "ensure_suffix", "trim_space", "to_lower", "to_upper", "replace", "regex_replace", "prune_objects"]
+
+/// A changed text for the rules that work on texts.
+priv fn new_text(mode: str, t: str, v: Tree, from: str, to: str) -> str fails { Unfit } {
+    let word = v.shown()
+    match mode {
+        "trim_prefix" | "trim_suffix" => if v.is_null() { fail bad("trim value is required") },
+        "ensure_prefix" | "ensure_suffix" => if v.is_null() || word.is_empty() { fail bad("ensure value is required") },
+        _ => {}
+    }
+    match mode {
+        "trim_prefix" => if t.starts_with(word) { t[word.len()..t.len()].clone() } else { t.clone() },
+        "trim_suffix" => if t.ends_with(word) { t[0..t.len() - word.len()].clone() } else { t.clone() },
+        "ensure_prefix" => if t.starts_with(word) { t.clone() } else { "$word$t" },
+        "ensure_suffix" => if t.ends_with(word) { t.clone() } else { "$t$word" },
+        "trim_space" => t.trim().clone(),
+        "to_lower" => t.lower(),
+        "to_upper" => t.upper(),
+        "replace" => { if from.is_empty() { fail bad("replace from is required") }; t.replace(from, to) }
+        _ => { if from.is_empty() { fail bad("regex pattern is required") }; swapped(t, from, to)? }
+    }
+}
+
+/// One rule at one path.
+priv fn change_at(mut doc: Tree, mode: str, path: str, op: Tree, about: Tree) fails { Unfit } {
+    let steps = dotted_steps(path)
+    let v = op.member("value") ?? Tree {}
+    let old = doc.dig(path)
+    match mode {
+        "delete" => { if !path.trim().is_empty() && old.is_some() { doc.drop_steps(steps)? }; return }
+        "set" => { if !(op.yes("keep_origin") && old.is_some()) { doc.plant(steps, move v)? }; return }
+        "prune_objects" => {
+            let (list, logic, deep) = prune_rules(v)?
+            if path.is_empty() { let _ = prune(mut doc, list, logic, deep, about, true)?; return }
+            let .Some(part) = old else { return }
+            let _ = prune(mut part, list, logic, deep, about, true)?
+            doc.plant(steps, move part)?
+            return
+        }
+        _ => {}
+    }
+    let .Some(now) = old else { fail no_way(.None) }
+    if mode != "prepend" && mode != "append" {
+        if !now.is_text() { fail no_way(.Some(now)) }
+        doc.plant(steps, Tree.of_text(new_text(mode, now.shown(), v, op.words("from"), op.words("to"))?))?
+        return
+    }
+    let first = mode == "prepend"
+    if now.is_text() { doc.plant(steps, Tree.of_text(if first { "${v.shown()}${now.shown()}" } else { "${now.shown()}${v.shown()}" }))?; return }
+    match now.shape {
+        .List => {
+            let more: Vec<Tree> = if v.shape == .List { v.twin().values } else { [v.twin()] }
+            let out = Tree { shape: .List, raw: "" }
+            if first { for m in more { out.values.push(m.twin()) } }
+            for m in now.values { out.values.push(m.twin()) }
+            if !first { for m in more { out.values.push(m.twin()) } }
+            doc.plant(steps, move out)?
+        }
+        .Dict => {
+            if v.shape != .Dict { fail bad("the value to merge must be an object") }
+            let keep = op.yes("keep_origin")
+            for i in 0..v.keys.len() {
+                let here = match now.member(v.keys[i]) { .Some(x) => !x.is_null(), .None => false }
+                if !(keep && here) { now.put_member(v.keys[i], v.values[i].twin()) }
+            }
+            doc.plant(steps, move now)?
+        }
+        .Leaf => fail no_way(.Some(now)),
+    }
+}
+
+/// Every rule in turn; what comes back is a refusal, if a rule asks for one.
+priv fn override_all(mut doc: Tree, rules: Tree, given: Tree, mut heads: Heads) -> Option<Refusal> fails { Unfit } {
+    let list: Vec<Tree> = []
+    let ruled = false
+    if rules.member("operations") is .Some(ops) {
+        ruled = ops.shape == .List
+        for op in ops.values { if op.shape != .Dict || op.words("mode").is_empty() || (op.member("conditions") is .Some(c) && (try judges_of(c)).is_err()) { ruled = false } }
+        if ruled { list = ops.values }
+    }
+    for i in 0..rules.keys.len() { if !(ruled && rules.keys[i].trim().lower() == "operations") { doc.plant([rules.keys[i].clone()], rules.values[i].twin())? } }
+    for op in list {
+        let mode = op.words("mode")
+        let about = given.twin()
+        let set = Tree.dict()
+        for i in 0..heads.names.len() { set.put_member(heads.names[i], Tree.of_text(heads.values[i])) }
+        about.put_member("header_override", move set)
+        let judges: Vec<Judge> = if op.member("conditions") is .Some(c) { judges_of(c)? } else { [] }
+        if !all_hold(judges, op.words("logic"), doc, about)? { continue }
+        let path = from_end(doc, op.words("path"))
+        let v = op.member("value") ?? Tree {}
+        let from = op.words("from")
+        let to = op.words("to")
+        if ON_PATHS.to_vec().contains(mode) {
+            let paths: Vec<str> = [path.clone()]
+            if path.contains("*") { paths = []; spread(doc, dotted_steps(path), [], mut paths) }
+            for p in paths { change_at(mut doc, mode, p, op, about) catch { e => fail bad("operation $mode failed: ${e.message}") } }
+            continue
+        }
+        let keep = op.yes("keep_origin")
+        match mode {
+            "move" | "copy" => {
+                if mode == "copy" && (from.is_empty() || to.is_empty()) { fail bad("copy from/to is required") }
+                let a = from_end(doc, from)
+                let b = from_end(doc, to)
+                let .Some(x) = doc.dig(a) else { fail bad("operation $mode failed: source path does not exist: $a") }
+                doc.plant(dotted_steps(b), move x)?
+                if mode == "move" && a != b { doc.drop_steps(dotted_steps(a))? }
+            }
+            "return_error" => return .Some(refusal_of(v)?),
+            "set_header" => heads.apply(op.words("path"), v, keep) catch { e => fail bad("operation $mode failed: ${e.message}") },
+            "delete_header" => { let n = header_name(op.words("path")); if n.is_empty() { fail bad("operation $mode failed: header name is required") }; heads.drop(n) }
+            "copy_header" | "move_header" => {
+                let a = header_name(if from.trim().is_empty() { op.words("path") } else { from })
+                let b = header_name(if to.trim().is_empty() { op.words("path") } else { to })
+                if a.is_empty() || b.is_empty() { fail bad("operation $mode failed: $mode from/to is required") }
+                let x = heads.find(a)
+                if x.is_empty() { continue }
+                heads.apply(b, Tree.of_text(x), keep)?
+                if mode == "move_header" && a != b { heads.drop(a) }
+            }
+            // The headers of the caller are not shown to a plugin, so there is nothing to pass on.
+            "pass_headers" => { let _ = passed_names(v) catch { e => fail bad("${e.message}") } }
+            "sync_fields" => {
+                let (ah, a) = sync_side(from)?
+                let (bh, b) = sync_side(to)?
+                let read = [(ah, a.clone()), (bh, b.clone())]
+                let got: Vec<Option<Tree>> = []
+                for (in_head, key) in read {
+                    if in_head { let t = heads.find(header_name(key)); got.push(if t.is_empty() { .None } else { .Some(Tree.of_text(t)) }) } else {
+                        let x = doc.dig(from_end(doc, key))
+                        let empty = match x { .Some(n) => n.is_null() || (n.is_text() && n.shown().trim().is_empty()), .None => true }
+                        got.push(if empty { .None } else { x })
+                    }
+                }
+                let right = got.pop() ?? .None
+                let left = got.pop() ?? .None
+                let (in_head, key, x): (bool, str, Option<Tree>) = if left.is_some() && right.is_none() { (bh, b, left) } else if right.is_some() && left.is_none() { (ah, a, right) } else { (false, "", .None) }
+                if x is .Some(n) { if in_head { heads.apply(key, n, false)? } else { doc.plant(dotted_steps(from_end(doc, key)), n)? } }
+            }
+            _ => fail bad("unknown operation: $mode"),
+        }
+    }
+    .None
+}
+
+/// The answer of `utils.paramOverride` as JSON.
+pub fn param_override(body: str, rules: str, about: str) -> str fails { Unfit } {
+    let doc = Tree.read(body)?
+    let given = Tree.read(rules)?
+    if given.shape != .Dict { fail bad("utils.paramOverride override must be a JSON object") }
+    let heads = Heads {}
+    let known = if about.is_empty() { Tree.dict() } else { Tree.read(about)? }
+    let out = Tree.dict()
+    if override_all(mut doc, given, known, mut heads)? is .Some(r) {
+        let code = r.code.lower()
+        let fine = !code.is_empty() && code.len() <= 64
+        for c in std.bytes.of_str(code) { if !(is_digit(c) || (c >= 'a' && c <= 'z') || c == '_' || c == '.' || c == '-') { fine = false } }
+        let short = ""
+        let n: u64 = 0
+        for c in r.message.chars() { if n < 256 { std.text.push_scalar(mut short, c) }; n += 1 }
+        let no = Tree.dict()
+        no.put_member("code", Tree.of_text(if fine { code } else { "param_override" }))
+        no.put_member("message", Tree.of_text(short))
+        out.put_member("reject", move no)
+        return out.write()
+    }
+    out.put_member("body", move doc)
+    if !heads.names.is_empty() {
+        let set = Tree.dict()
+        for i in 0..heads.names.len() { set.put_member(heads.names[i], Tree.of_text(heads.values[i])) }
+        let all = Tree.dict()
+        all.put_member("set", move set)
+        out.put_member("headers", move all)
+    }
+    out.write()
+}

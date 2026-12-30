@@ -1,0 +1,698 @@
+/// The landing page of the site, or what its owner put in its place, and the public footer.
+namespace console
+
+priv const HERO_GLOW: str = "background: radial-gradient(60% 50% at 20% 20%, oklch(0.72 0.18 250 / 0.8) 0%, transparent 70%), radial-gradient(50% 40% at 80% 15%, oklch(0.65 0.15 200 / 0.6) 0%, transparent 70%), radial-gradient(40% 35% at 40% 80%, oklch(0.7 0.12 280 / 0.4) 0%, transparent 70%);"
+priv const END_GLOW: str = "background: radial-gradient(50% 50% at 30% 50%, oklch(0.7 0.15 250 / 0.7) 0%, transparent 70%), radial-gradient(40% 40% at 70% 40%, oklch(0.65 0.12 200 / 0.5) 0%, transparent 70%);"
+priv const RAINBOW: str = "bg-gradient-to-r from-blue-400 via-violet-400 to-purple-500 bg-clip-text text-transparent"
+priv const DEMO_TAB: str = "relative -mb-px flex items-center gap-1.5 border-b-2 px-2.5 py-2.5 text-[11px] font-medium tracking-wide transition-colors sm:px-3 sm:text-xs"
+priv const FOOT_LINK: str = "text-muted-foreground hover:text-foreground text-sm transition-colors duration-200"
+priv const CODE_FLAG: str = "text-blue-600 dark:text-blue-400"
+priv const CODE_TEXT: str = "text-amber-700 dark:text-amber-300"
+priv const CODE_NAME: str = "text-sky-700 dark:text-sky-300"
+priv const CODE_DIM: str = "text-foreground/55"
+
+/// One example of the box in the hero. In `reply` the answer stands between backquotes, numbers after `#`.
+priv struct Demo {
+    label: str
+    path: str
+    headers: str
+    ask: str
+    reply: str
+    tokens: i64
+    ms: i64
+    ink: str
+    edge: str
+    badge: str
+}
+
+priv fn demos() -> Vec<Demo> {
+    [
+        Demo {
+            label: "Chat", path: "/v1/chat/completions", headers: "\"Authorization: Bearer sk-••••\"",
+            ask: "\"model\": \"your-model\",\n\"messages\": [\n  { \"role\": \"user\", \"content\": \"...\" }\n]",
+            reply: "{\n  \"choices\": [{ \"message\": { \"content\": `Chat request routed.` } }],\n  \"usage\": { \"total_tokens\": #27 }\n}",
+            tokens: 27, ms: 142, ink: "text-emerald-600 dark:text-emerald-400", edge: "border-emerald-500 dark:border-emerald-400",
+            badge: "bg-emerald-500/10 text-emerald-600 dark:bg-emerald-400/10 dark:text-emerald-400",
+        },
+        Demo {
+            label: "Responses", path: "/v1/responses", headers: "\"Authorization: Bearer sk-••••\"",
+            ask: "\"model\": \"your-model\",\n\"input\": \"...\"",
+            reply: "{\n  \"output\": [{ \"type\": \"output_text\", \"text\": `Response workflow ready.` }],\n  \"usage\": { \"total_tokens\": #31 }\n}",
+            tokens: 31, ms: 168, ink: "text-amber-600 dark:text-amber-400", edge: "border-amber-500 dark:border-amber-400",
+            badge: "bg-amber-500/10 text-amber-600 dark:bg-amber-400/10 dark:text-amber-400",
+        },
+        Demo {
+            label: "Claude", path: "/v1/messages", headers: "\"x-api-key: sk-••••\"\n\"anthropic-version: 2023-06-01\"",
+            ask: "\"model\": \"your-model\",\n\"max_tokens\": 1024,\n\"messages\": [\n  { \"role\": \"user\", \"content\": \"...\" }\n]",
+            reply: "{\n  \"content\": [{ \"type\": \"text\", \"text\": `Claude message routed.` }],\n  \"usage\": { \"input_tokens\": #11, \"output_tokens\": #18 }\n}",
+            tokens: 29, ms: 156, ink: "text-blue-600 dark:text-blue-400", edge: "border-blue-500 dark:border-blue-400",
+            badge: "bg-blue-500/10 text-blue-600 dark:bg-blue-400/10 dark:text-blue-400",
+        },
+        Demo {
+            label: "Gemini", path: "/v1beta/models/{model}:generateContent", headers: "\"x-goog-api-key: sk-••••\"",
+            ask: "\"contents\": [\n  { \"role\": \"user\",\n    \"parts\": [{ \"text\": \"...\" }] }\n]",
+            reply: "{\n  \"candidates\": [{ \"content\": { \"parts\": [{ \"text\": `Gemini request served.` }] } }],\n  \"usageMetadata\": { \"totalTokenCount\": #25 }\n}",
+            tokens: 25, ms: 93, ink: "text-violet-600 dark:text-violet-400", edge: "border-violet-500 dark:border-violet-400",
+            badge: "bg-violet-500/10 text-violet-600 dark:bg-violet-400/10 dark:text-violet-400",
+        },
+    ]
+}
+
+/// Colours a line of JSON: names, texts, the answer, its numbers, and the rest.
+priv fn json_ink(line: str, ink: str, mut v: web.View<Msg>) {
+    let at: u64 = 0
+    let from: u64 = 0
+    while at < line.len() {
+        let c = line.byte(at)
+        if c != '"' && c != '`' && c != '#' { at += 1; continue }
+        if at > from { leaf(mut v, "span", CODE_DIM, line[from..at].clone()) }
+        let end = at + 1
+        if c == '#' {
+            while end < line.len() && line.byte(end) >= '0' && line.byte(end) <= '9' { end += 1 }
+            leaf(mut v, "span", "font-medium text-violet-600 dark:text-violet-300", line[at + 1..end].clone())
+        } else {
+            while end < line.len() && line.byte(end) != c { end += 1 }
+            if c == '`' { leaf(mut v, "span", "font-medium $ink", "\"${line[at + 1..end]}\"") }
+            end += 1
+            if c == '"' { leaf(mut v, "span", if end < line.len() && line.byte(end) == ':' { CODE_NAME } else { CODE_TEXT }, line[at..end].clone()) }
+        }
+        at = end
+        from = end
+    }
+    if from < line.len() { leaf(mut v, "span", CODE_DIM, line[from..line.len()].clone()) }
+}
+
+/// Characters of indent in front of a line of code.
+priv fn code_gap(n: u32, mut v: web.View<Msg>) {
+    v.span { v =>
+        v.class("inline-block")
+        v.attr("aria-hidden", "true")
+        v.attr("style", "width: ${n}ch;")
+    }
+}
+
+pub fn draw_home(s: State, mut v: web.View<Msg>) {
+    let inside = s.auth == Auth.In
+    box(mut v, "bg-background text-foreground relative min-h-svh overflow-x-clip") { v =>
+        public_header(s, mut v)
+        if !s.page_ready {
+            v.main_el { v =>
+                v.class("flex min-h-screen items-center justify-center")
+                leaf(mut v, "div", "text-muted-foreground", "Loading...")
+            }
+        } else if is_web_address(s.page_text) {
+            v.el("iframe") { v =>
+                v.class("h-screen w-full border-none")
+                v.attr("src", s.page_text)
+                v.attr("title", "Custom Home Page")
+                v.attr("sandbox", "allow-forms allow-popups allow-popups-to-escape-sandbox allow-scripts allow-top-navigation-by-user-activation")
+            }
+        } else if s.page_text.starts_with("<") {
+            v.el("iframe") { v =>
+                v.class("h-screen w-full border-0")
+                v.attr("sandbox", "allow-popups allow-popups-to-escape-sandbox")
+                v.attr("title", "Custom Home Page")
+                v.attr("data-bw-hook", "page")
+                v.attr("data-page", s.page_text)
+            }
+        } else if !s.page_text.is_empty() {
+            v.main_el { v =>
+                v.class("container px-4 py-6 pt-20 md:px-4")
+                box(mut v, "mx-auto max-w-6xl px-4 py-8") { v =>
+                    v.div { v =>
+                        v.class(LEGAL_PROSE)
+                        v.attr("translate", "no")
+                        draw_rich(s.page_text, false, mut v)
+                    }
+                }
+            }
+        } else {
+            home_hero(s, inside, mut v)
+            home_numbers(mut v)
+            home_features(mut v)
+            home_steps(mut v)
+            if !inside {
+                home_end(mut v)
+            }
+            draw_footer(s, mut v)
+        }
+    }
+    draw_layers(s, mut v)
+}
+
+priv fn home_hero(s: State, inside: bool, mut v: web.View<Msg>) {
+    v.section { v =>
+        v.class("relative z-10 overflow-hidden px-6 pt-24 pb-16 md:pt-32 md:pb-24 lg:pt-36 lg:pb-28")
+        v.div { v =>
+            v.class("pointer-events-none absolute inset-0 -z-10 opacity-25 dark:opacity-[0.12]")
+            v.attr("aria-hidden", "true")
+            v.attr("style", HERO_GLOW)
+        }
+        v.div { v =>
+            v.class(HOME_GRID)
+            v.attr("aria-hidden", "true")
+        }
+        box(mut v, "mx-auto grid max-w-6xl grid-cols-1 items-start gap-12 lg:grid-cols-12 lg:gap-8") { v =>
+            box(mut v, "flex flex-col items-start text-left lg:col-span-6") { v =>
+                v.div { v =>
+                    v.class(HOME_BADGE)
+                    v.attr("style", "animation-delay: 0ms;")
+                    span(mut v, "relative flex size-1.5") { v =>
+                        leaf(mut v, "span", "absolute inline-flex h-full w-full animate-ping rounded-full bg-blue-400 opacity-75", "")
+                        leaf(mut v, "span", "relative inline-flex size-1.5 rounded-full bg-blue-500 dark:bg-blue-400", "")
+                    }
+                    leaf(mut v, "span", "", "AI Application Infrastructure Foundation")
+                }
+                v.h1 { v =>
+                    v.class("landing-animate-fade-up text-[clamp(2.25rem,4.5vw,3.25rem)] leading-[1.15] font-bold tracking-tight")
+                    v.attr("style", "animation-delay: 60ms;")
+                    v.text("Unified API Gateway for")
+                    v.el("br") { v =>
+                    }
+                    leaf(mut v, "span", RAINBOW, "Vast Range of AI Models")
+                }
+                v.p { v =>
+                    v.class(HOME_LEAD)
+                    v.attr("style", "animation-delay: 120ms;")
+                    v.text("Access a vast selection of models via a standard, unified API protocol. Power AI applications, manage digital assets, and connect the Future.")
+                }
+                v.div { v =>
+                    v.class("landing-animate-fade-up mt-8 flex flex-wrap items-center gap-3 opacity-0")
+                    v.attr("style", "animation-delay: 180ms;")
+                    if inside {
+                        v.a("/dashboard") { v =>
+                            v.class(HOME_GO)
+                            v.attr("id", "home-go")
+                            v.attr("role", "button")
+                            v.attr("data-slot", "button")
+                            v.on_click(.Go(s.home()))
+                            v.text("Go to Dashboard")
+                            icon(mut v, "arrow-right", "24", "ml-1.5 size-4 transition-transform duration-200 group-hover:translate-x-0.5")
+                        }
+                    } else {
+                        v.a("/sign-up") { v =>
+                            v.class(HOME_GO)
+                            v.attr("id", "home-go")
+                            v.attr("role", "button")
+                            v.attr("data-slot", "button")
+                            v.on_click(.Go(.SignUp))
+                            v.text("Get Started")
+                            icon(mut v, "arrow-right", "24", "ml-1.5 size-4 transition-transform duration-200 group-hover:translate-x-0.5")
+                        }
+                        v.a("/pricing") { v =>
+                            v.class(HOME_ALT)
+                            v.attr("role", "button")
+                            v.attr("data-slot", "button")
+                            v.on_click(.Go(.Square))
+                            v.text("View Pricing")
+                        }
+                    }
+                    v.a(if s.site.docs_link.is_empty() { "https://docs.newapi.pro" } else { s.site.docs_link.clone() }) { v =>
+                        v.class(HOME_DOCS)
+                        v.attr("target", "_blank")
+                        v.attr("rel", "noopener noreferrer")
+                        v.attr("role", "button")
+                        v.attr("data-slot", "button")
+                        icon(mut v, "book-open", "24", "text-muted-foreground/80 group-hover:text-foreground size-4 transition-colors duration-200")
+                        leaf(mut v, "span", "", "Docs")
+                    }
+                }
+                v.div { v =>
+                    v.class("landing-animate-fade-up mt-10 w-full max-w-xl opacity-0")
+                    v.attr("style", "animation-delay: 240ms;")
+                    box(mut v, "mb-4 flex flex-col gap-1") { v =>
+                        leaf(mut v, "span", "text-muted-foreground/50 text-[10px] font-bold tracking-[0.15em] uppercase", "Supported Applications")
+                        leaf(mut v, "p", "text-muted-foreground/60 text-xs leading-relaxed", "Supports one-click configuration and perfectly adapts to NewAPI multi-protocol configuration.")
+                    }
+                    box(mut v, "flex flex-wrap items-center gap-3") { v =>
+                        v.a("https://cherry-ai.com") { v =>
+                            v.class(HOME_APP)
+                            v.attr("target", "_blank")
+                            v.attr("rel", "noopener noreferrer")
+                            icon(mut v, "brand-cherrystudio", "24", "shrink-0")
+                            leaf(mut v, "span", "", "Cherry Studio")
+                        }
+                        v.a("https://ccswitch.io") { v =>
+                            v.class(HOME_APP)
+                            v.attr("target", "_blank")
+                            v.attr("rel", "noopener noreferrer")
+                            v.span { v =>
+                                v.class(HOME_APP_INK)
+                                v.attr("style", "display: flex;")
+                                v.text("CC")
+                            }
+                            leaf(mut v, "span", "", "CC Switch")
+                        }
+                        box(mut v, HOME_MORE) { v =>
+                            icon(mut v, "svg-c201", "24", "text-muted-foreground/60 group-hover:text-foreground size-6 shrink-0 transition-colors")
+                            leaf(mut v, "span", "", "More Apps")
+                        }
+                    }
+                }
+            }
+            v.div { v =>
+                v.class("landing-animate-fade-up flex w-full justify-center opacity-0 lg:col-span-6")
+                v.attr("style", "animation-delay: 320ms;")
+                home_demo(s, mut v)
+            }
+        }
+    }
+}
+
+/// The box that shows the four kinds of request in turn.
+priv fn home_demo(s: State, mut v: web.View<Msg>) {
+    let all = demos()
+    let d = all[s.demo.to_u64() % all.len()]
+    let fade = if s.demo_fading { "opacity-0" } else { "opacity-100" }
+    v.div { v =>
+        v.class("mx-auto w-full max-w-2xl mt-8 lg:mt-0")
+        v.attr("translate", "no")
+        box(mut v, DEMO_BOX) { v =>
+            box(mut v, "flex items-center gap-1 border-b px-2 sm:gap-1.5 sm:px-3 border-border/50 dark:border-white/[0.05]") { v =>
+                for i in 0..all.len() {
+                    v.button { v =>
+                        v.class(if i.to_u32() == s.demo { "$DEMO_TAB ${d.edge} ${d.ink}" } else { "$DEMO_TAB text-foreground/40 hover:text-foreground/70 border-transparent" })
+                        v.attr("type", "button")
+                        v.attr("data-demo", "$i")
+                        v.on_click(.ShowDemo(i.to_u32()))
+                        v.text(all[i].label)
+                    }
+                }
+                box(mut v, "ml-auto flex items-center gap-2 pr-2 sm:pr-3") { v =>
+                    leaf(mut v, "span", "inline-block size-1.5 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.45)]", "")
+                    leaf(mut v, "span", "text-foreground/40 font-mono text-[10px] tracking-wider uppercase", "200 ok")
+                }
+            }
+            box(mut v, "flex items-center gap-2.5 border-b px-5 py-3 border-border/40 dark:border-white/[0.04]") { v =>
+                leaf(mut v, "span", "$DEMO_BADGE ${d.badge}", "POST")
+                leaf(mut v, "code", "text-foreground/75 truncate font-mono text-[12.5px] transition-opacity duration-200 $fade", d.path)
+            }
+            box(mut v, "grid h-[400px] grid-rows-[235px_minmax(0,1fr)] font-mono text-[12.5px] leading-[1.55]") { v =>
+                box(mut v, "relative px-5 py-4") { v =>
+                    leaf(mut v, "span", "text-foreground/30 font-sans text-[10px] font-semibold tracking-[0.18em] uppercase", "Request")
+                    box(mut v, "mt-2 transition-opacity duration-200 $fade") { v =>
+                        box(mut v, "break-words whitespace-pre-wrap") { v =>
+                            leaf(mut v, "span", "font-medium text-emerald-600 dark:text-emerald-400", "curl")
+                            v.text(" ")
+                            leaf(mut v, "span", CODE_FLAG, "-X")
+                            v.text(" ")
+                            leaf(mut v, "span", CODE_FLAG, "POST")
+                            v.text(" ")
+                            leaf(mut v, "span", CODE_TEXT, "\"${d.path}\"")
+                            v.text(" ")
+                            leaf(mut v, "span", CODE_DIM, "\\")
+                        }
+                        for line in d.headers.split("\n") {
+                            box(mut v, "break-words whitespace-pre-wrap") { v =>
+                                code_gap(2, mut v)
+                                leaf(mut v, "span", CODE_FLAG, "-H")
+                                v.text(" ")
+                                leaf(mut v, "span", CODE_TEXT, line)
+                                v.text(" ")
+                                leaf(mut v, "span", CODE_DIM, "\\")
+                            }
+                        }
+                        box(mut v, "break-words whitespace-pre-wrap") { v =>
+                            code_gap(2, mut v)
+                            leaf(mut v, "span", CODE_FLAG, "-d")
+                            v.text(" ")
+                            leaf(mut v, "span", CODE_TEXT, "'{")
+                        }
+                        for line in d.ask.split("\n") {
+                            box(mut v, "break-words whitespace-pre-wrap") { v =>
+                                code_gap(4, mut v)
+                                json_ink(line, d.ink, mut v)
+                            }
+                        }
+                        box(mut v, "break-words whitespace-pre-wrap") { v =>
+                            code_gap(2, mut v)
+                            leaf(mut v, "span", CODE_TEXT, "}'")
+                        }
+                    }
+                }
+                box(mut v, "relative border-t px-5 py-4 border-border/40 bg-muted/20 dark:border-white/[0.05] dark:bg-white/[0.015]") { v =>
+                    leaf(mut v, "span", "text-foreground/30 font-sans text-[10px] font-semibold tracking-[0.18em] uppercase", "Response")
+                    box(mut v, "mt-2 transition-opacity duration-200 $fade") { v =>
+                        for line in d.reply.split("\n") {
+                            box(mut v, "break-words whitespace-pre-wrap") { v =>
+                                json_ink(line, d.ink, mut v)
+                            }
+                        }
+                    }
+                }
+            }
+            box(mut v, DEMO_FOOT) { v =>
+                box(mut v, "text-foreground/40 flex items-center gap-3 text-[10px] tabular-nums") { v =>
+                    span(mut v, "flex items-center gap-1") { v =>
+                        leaf(mut v, "span", "font-mono", "${d.ms}")
+                        leaf(mut v, "span", "tracking-wider uppercase", "ms")
+                    }
+                    leaf(mut v, "span", "bg-foreground/15 size-1 rounded-full", "")
+                    span(mut v, "flex items-center gap-1") { v =>
+                        leaf(mut v, "span", "font-mono", "${d.tokens}")
+                        leaf(mut v, "span", "tracking-wider uppercase", "tokens")
+                    }
+                    leaf(mut v, "span", "bg-foreground/15 size-1 rounded-full", "")
+                    span(mut v, "flex items-center gap-1") { v =>
+                        leaf(mut v, "span", "tracking-wider uppercase", "cost")
+                        leaf(mut v, "span", "font-mono", "$$${std.text.fmt_f64_fixed(d.tokens.to_f64() * 0.00003, 5)}")
+                    }
+                }
+                leaf(mut v, "span", "text-foreground/30 font-mono text-[10px] tracking-wider uppercase", "stream · sse")
+            }
+        }
+    }
+}
+
+priv fn home_numbers(mut v: web.View<Msg>) {
+    box(mut v, "border-border/40 bg-muted/10 relative z-10 border-y") { v =>
+        box(mut v, "mx-auto max-w-6xl px-6 py-10 md:py-12") { v =>
+            box(mut v, "grid grid-cols-2 gap-8 md:grid-cols-4 md:gap-12") { v =>
+                for (n, what) in [("50", "upstream services integrated"), ("100", "model billing support"), ("50", "compatible API routes"), ("10", "scheduling controls")] {
+                    box(mut v, "flex flex-col items-center text-center") { v =>
+                        span(mut v, "text-2xl font-bold tracking-tight md:text-3xl") { v =>
+                            v.span { v =>
+                                v.class("tabular-nums")
+                                v.attr("translate", "no")
+                                v.attr("data-bw-hook", "count")
+                                v.attr("data-end", n)
+                                v.text("$n+")
+                            }
+                        }
+                        leaf(mut v, "span", "text-muted-foreground mt-1.5 text-xs", what)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The head of a feature tile.
+priv fn home_tile(no: str, title: str, text: str, mut v: web.View<Msg>) {
+    box(mut v, "mb-3 flex items-center gap-3") { v =>
+        leaf(mut v, "span", HOME_NUMBER, no)
+        leaf(mut v, "h3", "text-sm font-semibold", title)
+    }
+    leaf(mut v, "p", "text-muted-foreground text-sm leading-relaxed", text)
+}
+
+priv fn home_features(mut v: web.View<Msg>) {
+    v.section { v =>
+        v.class("relative z-10 px-6 py-24 md:py-32")
+        box(mut v, "mx-auto max-w-6xl") { v =>
+            v.div { v =>
+                v.class("opacity-0 will-change-[transform,opacity] mb-16 max-w-lg")
+                v.attr("data-bw-hook", "reveal")
+                v.attr("data-show", "fade-up")
+                leaf(mut v, "p", "text-muted-foreground mb-3 text-xs font-medium tracking-widest uppercase", "Core Features")
+                v.h2 { v =>
+                    v.class("text-2xl leading-tight font-bold tracking-tight md:text-3xl")
+                    v.text("Built for developers,")
+                    v.el("br") { v =>
+                    }
+                    v.text("designed for scale")
+                }
+            }
+            box(mut v, "border-border/40 bg-border/40 grid gap-px overflow-hidden rounded-xl border md:grid-cols-3") { v =>
+                v.div { v =>
+                    v.class("opacity-0 $HOME_TILE_WIDE")
+                    v.attr("data-bw-hook", "reveal")
+                    v.attr("data-show", "scale-in")
+                    home_tile("01", "Lightning Fast", "Optimized network architecture ensures millisecond response times", mut v)
+                    v.div { v =>
+                        v.class("mt-4 grid grid-cols-3 gap-2")
+                        v.attr("translate", "no")
+                        for name in ["OpenAI", "Claude", "Gemini", "DeepSeek", "Qwen", "Llama"] {
+                            leaf(mut v, "div", HOME_NAME, name)
+                        }
+                    }
+                }
+                v.div { v =>
+                    v.class("opacity-0 $HOME_TILE")
+                    v.attr("data-bw-hook", "reveal")
+                    v.attr("data-show", "scale-in")
+                    v.attr("style", "animation-delay: 100ms;")
+                    home_tile("02", "Secure & Reliable", "Enterprise-grade security with comprehensive permission management", mut v)
+                    box(mut v, "mt-4 flex items-center justify-center") { v =>
+                        box(mut v, "relative") { v =>
+                            box(mut v, "flex size-16 items-center justify-center rounded-2xl border border-emerald-500/20 bg-emerald-500/5") { v =>
+                                icon(mut v, "shield", "24", "size-7 text-emerald-500/70 thin-icon")
+                            }
+                            box(mut v, "absolute -top-1 -right-1 flex size-4 items-center justify-center rounded-full bg-emerald-500") { v =>
+                                icon(mut v, "svg-d3a5", "24", "size-2.5 text-white")
+                            }
+                        }
+                    }
+                }
+                v.div { v =>
+                    v.class("opacity-0 $HOME_TILE")
+                    v.attr("data-bw-hook", "reveal")
+                    v.attr("data-show", "scale-in")
+                    v.attr("style", "animation-delay: 200ms;")
+                    home_tile("03", "Global Coverage", "Multi-region deployment for stable global access", mut v)
+                    box(mut v, "mt-4 space-y-2") { v =>
+                        for (no, name) in [("1", "Load Balancing"), ("2", "Rate Limiting"), ("3", "Cost Tracking")] {
+                            box(mut v, "flex items-center gap-2") { v =>
+                                leaf(mut v, "div", if no == "2" { HOME_DOT_ON } else { HOME_DOT }, no)
+                                leaf(mut v, "div", "bg-border/40 h-px flex-1", "")
+                                leaf(mut v, "span", "text-muted-foreground text-xs", name)
+                            }
+                        }
+                    }
+                }
+                v.div { v =>
+                    v.class("opacity-0 $HOME_TILE_WIDE")
+                    v.attr("data-bw-hook", "reveal")
+                    v.attr("data-show", "scale-in")
+                    v.attr("style", "animation-delay: 300ms;")
+                    home_tile("04", "Developer Friendly", "Compatible API routes for common AI application workflows", mut v)
+                    box(mut v, "mt-4 flex items-center gap-3") { v =>
+                        v.div { v =>
+                            v.class("flex -space-x-2")
+                            v.attr("translate", "no")
+                            for name in ["API", "SDK", "CLI", "Docs"] {
+                                leaf(mut v, "div", HOME_ROUND, name)
+                            }
+                        }
+                        box(mut v, "text-muted-foreground flex items-center gap-1.5 text-xs") { v =>
+                            icon(mut v, "code", "24", "size-3.5 text-blue-500")
+                            v.text("Multi-protocol Compatible")
+                        }
+                    }
+                }
+            }
+            box(mut v, "mt-12 grid grid-cols-2 gap-8 md:grid-cols-4 md:gap-12") { v =>
+                home_point("gauge", "High Performance", "Support for high concurrency with automatic load balancing", "0", mut v)
+                home_point("dollar-sign", "Transparent Billing", "Pay-as-you-go with real-time usage monitoring", "100", mut v)
+                home_point("users", "Team Collaboration", "Multi-user management with flexible permission allocation", "200", mut v)
+                home_point("heart-handshake", "Open Source", "Community driven, self-hosted, and extensible", "300", mut v)
+            }
+        }
+    }
+}
+
+priv fn home_point(picture: str, title: str, text: str, wait: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("opacity-0 will-change-[transform,opacity] flex flex-col items-center text-center")
+        v.attr("data-bw-hook", "reveal")
+        v.attr("data-show", "fade-up")
+        v.attr("style", "animation-delay: ${wait}ms;")
+        box(mut v, HOME_ICON) { v =>
+            icon(mut v, picture, "24", "size-5 thin-icon")
+        }
+        leaf(mut v, "h3", "mb-1.5 text-sm font-semibold", title)
+        leaf(mut v, "p", "text-muted-foreground max-w-[200px] text-xs leading-relaxed", text)
+    }
+}
+
+priv fn home_steps(mut v: web.View<Msg>) {
+    v.section { v =>
+        v.class("border-border/40 relative z-10 border-t px-6 py-24 md:py-32")
+        box(mut v, "mx-auto max-w-6xl") { v =>
+            v.div { v =>
+                v.class("opacity-0 will-change-[transform,opacity] mb-16 text-center md:mb-20")
+                v.attr("data-bw-hook", "reveal")
+                v.attr("data-show", "fade-up")
+                leaf(mut v, "p", "text-muted-foreground mb-3 text-xs font-medium tracking-widest uppercase", "How It Works")
+                leaf(mut v, "h2", "text-2xl font-bold tracking-tight md:text-3xl", "Three steps to get started")
+            }
+            box(mut v, "grid gap-8 md:grid-cols-3 md:gap-12") { v =>
+                home_step("settings", "1", "Configure", "Add your API keys, set up channels and configure access permissions", "0", mut v)
+                home_step("zap", "2", "Connect", "Connect through OpenAI, Claude, Gemini, and other compatible API routes", "150", mut v)
+                home_step("chart-column", "3", "Monitor", "Track usage, costs and performance with real-time analytics", "300", mut v)
+            }
+        }
+    }
+}
+
+priv fn home_step(picture: str, no: str, title: str, text: str, wait: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("opacity-0 will-change-[transform,opacity] relative flex flex-col items-center text-center")
+        v.attr("data-bw-hook", "reveal")
+        v.attr("data-show", "fade-up")
+        v.attr("style", "animation-delay: ${wait}ms;")
+        box(mut v, "relative mb-6") { v =>
+            box(mut v, HOME_STEP) { v =>
+                icon(mut v, picture, "24", "size-6 thin-icon")
+            }
+            leaf(mut v, "div", HOME_STEP_NO, no)
+        }
+        leaf(mut v, "h3", "mb-2 text-base font-semibold", title)
+        leaf(mut v, "p", "text-muted-foreground max-w-[240px] text-sm leading-relaxed", text)
+    }
+}
+
+priv fn home_end(mut v: web.View<Msg>) {
+    v.section { v =>
+        v.class("relative z-10 overflow-hidden px-6 py-24 md:py-32")
+        v.div { v =>
+            v.class("absolute inset-0 -z-10 opacity-20 dark:opacity-[0.08]")
+            v.attr("aria-hidden", "true")
+            v.attr("style", END_GLOW)
+        }
+        v.div { v =>
+            v.class("opacity-0 will-change-[transform,opacity] mx-auto max-w-2xl text-center")
+            v.attr("data-bw-hook", "reveal")
+            v.attr("data-show", "scale-in")
+            v.h2 { v =>
+                v.class("text-2xl leading-tight font-bold tracking-tight md:text-4xl")
+                v.text("Ready to simplify")
+                v.el("br") { v =>
+                }
+                leaf(mut v, "span", RAINBOW, "your AI integration?")
+            }
+            leaf(mut v, "p", "text-muted-foreground/80 mx-auto mt-5 max-w-md text-sm leading-relaxed md:text-base", "Deploy your own gateway and start routing requests through your configured upstream services.")
+            box(mut v, "mt-8 flex items-center justify-center gap-3") { v =>
+                v.a("/sign-up") { v =>
+                    v.class(END_GO)
+                    v.attr("role", "button")
+                    v.attr("data-slot", "button")
+                    v.on_click(.Go(.SignUp))
+                    v.text("Get Started")
+                    icon(mut v, "arrow-right", "24", "ml-1 size-3.5 transition-transform duration-200 group-hover:translate-x-0.5")
+                }
+                v.a("/pricing") { v =>
+                    v.class(END_ALT)
+                    v.attr("role", "button")
+                    v.attr("data-slot", "button")
+                    v.on_click(.Go(.Square))
+                    v.text("View Pricing")
+                }
+            }
+        }
+    }
+}
+
+// ── The footer ───────────────────────────────────────────────────────────────
+
+/// Links to the agreement and the policy, where they are set, each after a dot.
+priv fn legal_links(s: State, dot: bool, mut v: web.View<Msg>) {
+    let first = !dot
+    for (on, to) in [(s.site.user_agreement_enabled, Route.Agreement), (s.site.privacy_policy_enabled, Route.Privacy)] {
+        if on {
+            if !first {
+                v.span { v =>
+                    v.class("text-muted-foreground/30")
+                    v.attr("aria-hidden", "true")
+                    v.text("·")
+                }
+            }
+            first = false
+            go_link(to, "hover:text-foreground transition-colors duration-200", route_title(to), mut v)
+        }
+    }
+}
+
+/// Who made the original and this version. The licence asks for this line and its link.
+priv fn credits(s: State, mut v: web.View<Msg>) {
+    span(mut v, "text-muted-foreground/45") { v =>
+        v.text({"© ${clock_text(s, s.now, "%Y")} "})
+        v.a("https://github.com/QuantumNous/new-api") { v =>
+            v.class("text-foreground/70 hover:text-foreground font-medium transition-colors")
+            v.attr("target", "_blank")
+            v.attr("rel", "noopener noreferrer")
+            v.text("New API")
+        }
+        v.text(". ")
+        v.text(ATTRIBUTION)
+        v.text(" ")
+        v.text("Modified version, rewritten in Blood.")
+    }
+}
+
+pub fn draw_footer(s: State, mut v: web.View<Msg>) {
+    v.footer { v =>
+        v.class("border-border/40 relative z-10 border-t")
+        if !s.site.footer_html.trim().is_empty() {
+            box(mut v, "mx-auto w-full max-w-6xl px-6 py-5") { v =>
+                box(mut v, "bg-muted/20 border-border/50 flex flex-col items-center justify-between gap-4 rounded-2xl border px-4 py-4 backdrop-blur-sm sm:flex-row sm:px-5") { v =>
+                    v.div { v =>
+                        v.class("custom-footer text-muted-foreground min-w-0 text-center text-sm sm:text-left")
+                        v.attr("translate", "no")
+                        v.attr("data-bw-hook", "rich")
+                        v.attr("data-page", s.site.footer_html)
+                    }
+                    box(mut v, "border-border/60 text-muted-foreground/45 flex w-full flex-wrap items-center justify-center gap-x-3 gap-y-1 border-t pt-4 text-xs sm:w-auto sm:justify-end sm:border-t-0 sm:border-l sm:pt-0 sm:pl-5") { v =>
+                        legal_links(s, false, mut v)
+                        credits(s, mut v)
+                    }
+                }
+            }
+        } else {
+            box(mut v, "mx-auto max-w-6xl px-6 py-12 md:py-16") { v =>
+                box(mut v, "flex flex-col justify-between gap-10 md:flex-row md:gap-16") { v =>
+                    box(mut v, "shrink-0") { v =>
+                        v.a("/") { v =>
+                            v.class("group flex items-center gap-2.5")
+                            v.on_click(.Go(.Home))
+                            box(mut v, "size-7") { v =>
+                                site_logo(s, mut v)
+                            }
+                            leaf(mut v, "span", "text-sm font-semibold tracking-tight", s.site.system_name)
+                        }
+                        leaf(mut v, "p", "text-muted-foreground/60 mt-3 max-w-[200px] text-xs leading-relaxed", "Powerful API Management Platform")
+                    }
+                    if s.site.demo_site_enabled {
+                        box(mut v, "grid grid-cols-3 gap-8 md:gap-16") { v =>
+                            foot_column("About Us", [("About Project", "https://docs.newapi.pro/wiki/project-introduction/"), ("Contact Us", "https://docs.newapi.pro/support/community-interaction/"), ("Features", "https://docs.newapi.pro/wiki/features-introduction/")], mut v)
+                            foot_column("Documentation", [("Quick Start", "https://docs.newapi.pro/getting-started/"), ("Installation Guide", "https://docs.newapi.pro/installation/"), ("API Documentation", "https://docs.newapi.pro/api/")], mut v)
+                            foot_column("Related Projects", [("One API", "https://github.com/songquanpeng/one-api"), ("MjProxy", "https://github.com/novicezk/midjourney-proxy"), ("new-api-key-tool", "https://github.com/Calcium-Ion/new-api-key-tool")], mut v)
+                        }
+                    }
+                }
+                box(mut v, "border-border/30 mt-12 flex flex-col items-center justify-between gap-x-3 gap-y-2 border-t pt-6 sm:flex-row") { v =>
+                    box(mut v, "text-muted-foreground/40 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs sm:justify-start") { v =>
+                        span(mut v, "") { v =>
+                            v.text({"© ${clock_text(s, s.now, "%Y")} ${s.site.system_name}."})
+                            v.text(" ")
+                            v.text("All rights reserved.")
+                        }
+                        legal_links(s, true, mut v)
+                    }
+                    box(mut v, "text-muted-foreground/45 text-center text-xs sm:text-right") { v =>
+                        credits(s, mut v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn foot_column(title: str, links: [(str, str)], mut v: web.View<Msg>) {
+    box(mut v, "") { v =>
+        leaf(mut v, "p", "text-muted-foreground/50 mb-3 text-xs font-medium tracking-wider uppercase", title)
+        v.ul { v =>
+            v.class("space-y-2.5")
+            for (label, to) in links {
+                v.li { v =>
+                    v.a(to) { v =>
+                        v.class(FOOT_LINK)
+                        v.attr("target", "_blank")
+                        v.attr("rel", "noopener noreferrer")
+                        v.text(label)
+                    }
+                }
+            }
+        }
+    }
+}

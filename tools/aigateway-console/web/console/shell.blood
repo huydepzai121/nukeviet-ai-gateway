@@ -1,0 +1,807 @@
+/// The frame around every signed-in page: header, sidebar, menus and page title.
+namespace console
+
+pub fn draw(s: State, mut v: web.View<Msg>) {
+    draw_page(s, mut v)
+    translate(s, mut v)
+}
+
+priv fn draw_page(s: State, mut v: web.View<Msg>) {
+    if s.auth == Auth.Checking {
+        box(mut v, "flex min-h-svh items-center justify-center") { v =>
+            icon(mut v, "loader-circle", "24", "text-muted-foreground size-6 animate-spin")
+        }
+    } else if is_public(s.route) {
+        match s.route {
+            .Setup => draw_setup(s, mut v),
+            .Rankings => draw_rankings(s, mut v),
+            .Home => draw_home(s, mut v),
+            .SignUp => draw_sign_up(s, mut v),
+            .Forgot => draw_forgot(s, mut v),
+            .Reset => draw_reset(s, mut v),
+            .Otp => draw_otp(s, mut v),
+            .Callback(i) => draw_callback(s, i, mut v),
+            .Square | .SquareModel => draw_square_page(s, mut v),
+            .About => if s.auth == Auth.In { draw_shell(s, mut v) } else { draw_text_page(s, mut v) },
+            .Agreement | .Privacy => draw_text_page(s, mut v),
+            _ => draw_sign_in(s, mut v),
+        }
+    } else {
+        draw_shell(s, mut v)
+    }
+    if s.menu == Menu.Lang && s.route == Route.Setup {
+        menu_backdrop(mut v)
+        draw_lang_menu(s, mut v)
+    }
+    if s.dialog == Dialog.WechatIn { draw_wechat_in(s, mut v) }
+    toaster(s, mut v)
+    v.span { v =>
+        v.attr("id", LINK_OPENER)
+        v.attr("hidden", "")
+        v.attr("data-bw-hook", "open")
+    }
+    v.span { v =>
+        v.attr("id", PASS_DEVICE)
+        v.attr("hidden", "")
+        v.attr("data-bw-hook", "passkey")
+    }
+    if s.menu == Menu.PassDomain && s.auth != Auth.In {
+        menu_backdrop(mut v)
+        draw_pass_domains(s, mut v)
+    }
+}
+
+priv fn draw_shell(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(SHELL)
+        v.attr("data-slot", "sidebar-wrapper")
+        v.attr("style", "--sidebar-width: 13rem; --sidebar-width-icon: 2.75rem;")
+        v.a("#content") { v =>
+            v.class(SKIP_LINK)
+            v.text("Skip to Main")
+        }
+        draw_header(s, mut v)
+        box(mut v, "flex min-h-0 w-full flex-1") { v =>
+            if !s.mobile {
+                draw_sidebar(s, mut v)
+            }
+            v.main_el { v =>
+                v.class(MAIN)
+                v.attr("id", "content")
+                v.attr("data-slot", "sidebar-inset")
+                box(mut v, "flex min-h-0 flex-1 flex-col") { v =>
+                    v.div { v =>
+                        v.class("flex min-h-0 flex-1 flex-col overflow-hidden")
+                        v.key(route_path(s.route))
+                        match s.route {
+                            .Overview => draw_overview(s, mut v),
+                            .Dash => draw_dash(s, mut v),
+                            .DashUsers => draw_dash_users(s, mut v),
+                            .Models => draw_models(s, mut v),
+                            .Vendors => draw_vendors(s, mut v),
+                            .Deployments => draw_deployments(s, mut v),
+                            .Plugins => draw_plugins(s, mut v),
+                            .Sieves => draw_sieves(s, mut v),
+                            .Settings(n) => draw_settings(s, n, mut v),
+                            .Keys => draw_keys(s, mut v),
+                            .Logs => draw_logs(s, mut v),
+                            .Audit => draw_audit(s, mut v),
+                            .Drawings | .Tasks => draw_work_logs(s, mut v),
+                            .System => draw_system(s, mut v),
+                            .Channels => draw_channels(s, mut v),
+                            .Users => draw_users(s, mut v),
+                            .Codes => draw_codes(s, mut v),
+                            .Plans => draw_plans(s, mut v),
+                            .Playground => draw_play(s, mut v),
+                            .Chat(_) | .ChatJump => draw_chat_page(s, mut v),
+                            .Wallet => draw_wallet(s, mut v),
+                            .Profile => draw_profile(s, mut v),
+                            .Security => draw_security(s, mut v),
+                            .About => draw_about(s, mut v),
+                            _ => draw_later(s, mut v),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    draw_layers(s, mut v)
+}
+
+pub fn draw_layers(s: State, mut v: web.View<Msg>) {
+    if s.nav_open && s.mobile && !(is_public(s.route) && (s.route != Route.About || s.auth != Auth.In)) {
+        draw_nav_sheet(s, mut v)
+    }
+    match s.sheet {
+        .None => {},
+        .Look => draw_look(s, mut v),
+        .Key(id) => draw_key_sheet(s, id, mut v),
+        .PickProvider => draw_picker(s, mut v),
+        .Channel(id) => draw_channel_sheet(s, id, mut v),
+        .User(id) => draw_user_sheet(s, id, mut v),
+        .Code(id) => draw_code_sheet(s, id, mut v),
+        .Plan(id) => draw_plan_sheet(s, id, mut v),
+        .Subs(id) => draw_subs_sheet(s, id, mut v),
+        .Model => draw_model_sheet(s, mut v),
+        .Vendor(id) => draw_vendor_sheet(s, id, mut v),
+        .Rig => draw_new_rig(s, mut v),
+        .Gear => draw_gear_sheet(s, mut v),
+        .GroupDetail => draw_group_detail(s, mut v),
+        .GroupGuide => draw_group_guide(s, mut v),
+        .SquareFilters => draw_square_filters(s, mut v),
+        .SquareModel => draw_square_drawer(s, mut v),
+    }
+    match s.dialog {
+        .None => {},
+        .Hunt => draw_hunt(s, mut v),
+        .ClearChat => confirm_dialog(s, "Clear chat history?", "All playground messages saved in this browser will be removed. This cannot be undone.", "Clear", mut v),
+        .LeaveEdit => confirm_dialog(s, "Unsaved changes", "You have unsaved changes. Are you sure you want to leave?", "Leave", mut v),
+        .DeleteKey(id) => draw_delete_key(s, id, mut v),
+        .DeleteChannel(id) => draw_delete_channel(s, id, mut v),
+        .DropOff => confirm_dialog(s, "Delete All Disabled Channels?", "This will permanently delete all manually and automatically disabled channels. This action cannot be undone.", "Continue", mut v),
+        .FixChannels => ask_dialog(s, "Repair channel consistency?", "This will rebuild the channel routing index from every channel configuration, including supported models, groups, priorities, and weights. Routing may be briefly incomplete while the rebuild is running. Continue?", "Repair", false, mut v),
+        .Balance => draw_balance(s, mut v),
+        .EngineLook => draw_engine(s, mut v),
+        .NewCodes => draw_new_codes(s, mut v),
+        .CopyChannel => draw_copy_channel(s, mut v),
+        .PickModels => draw_pick_models(s, mut v),
+        .TestModels => draw_test_models(s, mut v),
+        .DeleteUser(id) => draw_delete_user(s, id, mut v),
+        .DeleteCode(id) => draw_delete_code(s, id, mut v),
+        .ClearCodes => draw_clear_codes(s, mut v),
+        .SwitchPlan(id) => draw_switch_plan(s, id, mut v),
+        .ResetPlan(id) => draw_reset_plan(s, id, false, mut v),
+        .ResetSubs(id) => draw_reset_plan(s, id, true, mut v),
+        .EndSub(_) => ask_dialog(s, "Confirm Invalidate", "After invalidating, this subscription will be immediately deactivated. Historical records are not affected. Continue?", "Continue", false, mut v),
+        .DropSub(_) => confirm_dialog(s, "Confirm delete", "Deleting will permanently remove this subscription record (including benefit details). Continue?", "Continue", mut v),
+        .BuyPlan(id) => draw_buy_plan(s, id, mut v),
+        .AdjustQuota(_) => draw_quota(s, mut v),
+        .RateSet => draw_rate_set(s, mut v),
+        .Rate => draw_rate(s, mut v),
+        .Verify => {
+            if s.proof is .Untie(_, _) {
+                draw_ties(s, mut v)
+            }
+            draw_verify(s, mut v)
+        }
+        .EndSession(i) => draw_end_session(s, i, mut v),
+        .EndOthers => confirm_dialog(s, "Sign out other sessions?", "Every other device will lose access immediately. This device will remain signed in.", "Sign out others", mut v),
+        .ChangePassword => draw_change_password(s, mut v),
+        .CleanLogs => confirm_dialog(s, "Confirm log cleanup", "${s.say("This will permanently remove all log entries created before {{date}}.", [("date", clock_text(s, s.clean_at, "%Y-%m-%d %H:%M:%S"))])} ${s.tr("This action cannot be undone.")}", "Delete logs", mut v),
+        .CleanTasks => confirm_dialog(s, "Clean task history", "Delete completed tasks matching the current filters across all pages? Active tasks and the latest run of each task type are retained for scheduling. This cannot be undone.", "Delete", mut v),
+        .DropNodes => confirm_dialog(s, "Delete stale instances", s.say("Delete {{count}} stale instance records? Online instances will not be deleted.", [("count", "${s.sys.stale()}")]), "Delete", mut v),
+        .DropNode(i) => confirm_dialog(s, "Delete stale instance", s.say("Delete stale instance \"{{name}}\"? If it has reported again, it will not be deleted.", [("name", if i < s.sys.nodes.len() { s.sys.nodes[i].node_name.clone() } else { "" })]), "Delete", mut v),
+        .DeleteModel(id) => draw_delete_model(s, id, mut v),
+        .DeleteVendor(id) => draw_delete_vendor(s, id, mut v),
+        .Rig(form) => draw_rig_form(s, form, mut v),
+        .DeleteRig(i) => draw_delete_rig(s, i, mut v),
+        .GearsOff | .GearSwitch | .GearDrop | .GearUsed => draw_gear_question(s, mut v),
+        .FlockTag | .FlockDrop | .FlockStep | .FlockEdit | .FlockMany | .MapAdd | .MapMissing => draw_flock_dialog(s, mut v),
+        .Watch => draw_watch(s, mut v),
+        .SyncPrices | .SyncFacts | .Missing => draw_sync_dialog(s, mut v),
+        .GearUpload => draw_gear_upload(s, mut v),
+        .GearSources => draw_gear_sources(s, mut v),
+        .LogDetails(i) => draw_log_details(s, i, mut v),
+        .News(i) => draw_news(s, i, mut v),
+        .ExportLogs => draw_export(s, mut v),
+        .AuditEntry(i) => draw_audit_entry(s, i, mut v),
+        .AuditFilters => draw_audit_drawer(s, mut v),
+        .DrawingImage(i) => draw_drawing_image(s, i, mut v),
+        .DrawingPrompt(i) => draw_drawing_prompt(s, i, mut v),
+        .DrawingFailure(i) => draw_drawing_failure(s, i, mut v),
+        .TaskDetails(i) => draw_task_details(s, i, mut v),
+        .TaskResults(i) => draw_task_results(s, i, mut v),
+        .WorkFilters => draw_work_drawer(s, mut v),
+        .Person => draw_person(s, mut v),
+        .PayConfirm => draw_pay_confirm(s, mut v),
+        .CreemConfirm(i) => draw_creem_confirm(s, i, mut v),
+        .BindEmail => draw_bind_email(s, mut v),
+        .BindGo => draw_bind_go(s, mut v),
+        .WechatIn => {},
+        .WechatBind => draw_wechat_bind(s, mut v),
+        .Unlink(id) => draw_unlink(s, id, mut v),
+        .Ties(_) => draw_ties(s, mut v),
+        .Realm => draw_realm_form(s, mut v),
+        .DropRealm(id) => confirm_dialog(s, "Delete Provider", s.say("Are you sure you want to delete \"{{name}}\"? Users who authenticated with this provider will no longer be able to log in.", [("name", s.realm_name(id))]), "Delete", mut v),
+        .Sieve => draw_sieve(s, mut v),
+        .SieveDry => draw_sieve_dry(s, mut v),
+        .DropSieve(i) => confirm_dialog(s, "Delete instance?", s.say("{{name}} stops processing requests, including on channels that added it.", [("name", if i < s.sieves.list.len() { s.sieves.list[i].name.clone() } else { "" })]), "Delete", mut v),
+        .HumanCheck => draw_human_check(s, mut v),
+        .StepSetup => draw_step_setup(s, mut v),
+        .StepCodes => draw_step_codes(s, mut v),
+        .StepOff => draw_step_off(s, mut v),
+        .ResetStep(id) => draw_reset_step(s, id, mut v),
+        .PassHelp => draw_pass_help(s, mut v),
+        .DomainChange => draw_domain_change(s, mut v),
+        .CreemForm => draw_creem_form(s, mut v),
+        .WaffoForm => draw_waffo_form(s, mut v),
+        .PancakeBare => draw_pancake_bare(s, mut v),
+        .KeyOff => plain_confirm("Remove Passkey?", "Removing Passkey will require you to sign in with your password next time. You can re-register anytime.", "Remove", s.busy, mut v),
+        .ResetKey(id) => draw_reset_key(s, id, mut v),
+        .Orders => draw_orders(s, mut v),
+        .Transfer => draw_transfer(s, mut v),
+        .CcSwitch => draw_cc_switch(s, mut v),
+        .DashFilter => draw_dash_filter(s, mut v),
+        .DashPrefs => draw_dash_prefs(s, mut v),
+    }
+    if s.menu != Menu.None {
+        menu_backdrop(mut v)
+        match s.menu {
+            .None => {},
+            .Account | .AccountPhone => draw_account_menu(s, mut v),
+            .Theme | .ThemePhone => draw_theme_menu(s, mut v),
+            .SquareSort => draw_square_sorts(s, mut v),
+            .SquareHead => draw_square_head(s, mut v),
+            .OrdersSize => draw_order_sizes(s, mut v),
+            .PassDomain => draw_pass_domains(s, mut v),
+            .PageSize => draw_page_sizes(s, mut v),
+            .Sync(m) => draw_sync_menu(s, m, mut v),
+            .Realm(m) => draw_realm_menu(s, m, mut v),
+            .Sieve(m) => draw_sieve_menu(s, m, mut v),
+            .SideChat => draw_side_chats(s, mut v),
+            .CcModel(i) => draw_cc_models(s, i, mut v),
+            .KeyRow(id) => draw_key_menu(s, id, mut v),
+            .Addresses => draw_addresses(s, mut v),
+            .KeyStatus => draw_key_statuses(s, mut v),
+            .ChannelRow(id) => draw_channel_menu(s, id, mut v),
+            .ChannelStatus => draw_channel_statuses(s, mut v),
+            .ChannelSort => draw_channel_sorts(s, mut v),
+            .ChannelKind => draw_channel_kinds(s, mut v),
+            .ChannelGroup => draw_channel_groups(s, mut v),
+            .ChannelMore => draw_channel_more(s, mut v),
+            .TestEnd => draw_test_ends(s, mut v),
+            .TestSize => draw_test_sizes(s, mut v),
+            .LogType => draw_log_types(s, mut v),
+            .NodeHint(_) => draw_node_hint(s, mut v),
+            .AuditResult | .AuditCategory => draw_audit_menu(s, mut v),
+            .Dates | .ExportDates => draw_dates(s, mut v),
+            .Columns => draw_columns(s, mut v),
+            .UserRow(id) => draw_user_menu(s, id, mut v),
+            .UserStatus => draw_user_statuses(s, mut v),
+            .UserRole => draw_user_roles(s, mut v),
+            .UserGroup => draw_user_groups(s, mut v),
+            .UserSort(n) => draw_user_sorts(s, n, mut v),
+            .FormRole => draw_form_roles(s, mut v),
+            .FormGroup => draw_form_groups(s, mut v),
+            .CodeRow(id) => draw_code_menu(s, id, mut v),
+            .CodeStatus => draw_code_statuses(s, mut v),
+            .PlanSort(n) => draw_plan_sorts(s, n, mut v),
+            .SubRow(id) => draw_sub_menu(s, id, mut v),
+            .PlanUp | .PlanDown | .PlanUnit | .PlanCycle | .PlanItem | .SubPlan | .PayFirst | .BuyWay => draw_plan_menu(s, mut v),
+            .KeyGroup | .KeyAuto => draw_key_groups(s, mut v),
+            .Group(m) => draw_group_menu(s, m, mut v),
+            .ModelMore => draw_model_more(s, mut v),
+            .ModelRow(id) => draw_model_menu(s, id, mut v),
+            .ModelPolicy => draw_model_policies(s, mut v),
+            .ModelState => draw_model_states(s, mut v),
+            .ModelVendor => draw_model_vendors(s, mut v),
+            .ModelSync => draw_model_syncs(s, mut v),
+            .FormVendor => draw_form_vendors(s, mut v),
+            .VendorRow(id) => draw_vendor_menu(s, id, mut v),
+            .RigRow(i) => draw_rig_menu(s, i, mut v),
+            .RigState => draw_rig_states(s, mut v),
+            .FlockRow(_) | .FlockKnown | .FlockGroups | .MapCell(_, _) | .MapRule | .MapHelp => draw_flock_menu(s, mut v),
+            .GearRow(_) | .GearHelp | .GearOrder(_) | .GearAgainst | .GearHook | .GearSite => draw_gear_menu(s, mut v),
+            .RigKind | .RigSpots | .RigMoney | .RigBox | .RigStream => draw_rig_choices(s, mut v),
+            .Bell => draw_bell(s, mut v),
+            .Lang => draw_lang_menu(s, mut v),
+            .ChatAttach => draw_attach(s, mut v),
+            .ChatKnobs => draw_knobs(s, mut v),
+            .ChatModels => draw_chat_models(s, mut v),
+            .ChatMore(id) => draw_say_menu(s, id, mut v),
+            .LangPick => draw_lang_pick(s, mut v),
+            .Option(i) => draw_option_menu(s, i, mut v),
+            .GateRow(n) => draw_gate_menu(s, n, mut v),
+            .CreemMoney | .Shop | .ShopItem => draw_gate_choices(s, mut v),
+            .DashStep | .PrefRange | .PrefStep | .PrefChart | .PrefCalls => draw_dash_menu(s, mut v),
+        }
+    }
+}
+
+/// Page name on the left, `actions` on the right.
+pub fn page_title(title: str, mut v: web.View<Msg>, actions: (mut web.View<Msg>) -> ()) {
+    box(mut v, "shrink-0 px-3 pt-3 pb-2.5 sm:px-4 sm:pt-5 sm:pb-3") { v =>
+        box(mut v, TITLE_ROW) { v =>
+            box(mut v, "min-w-0 flex-1") { v =>
+                leaf(mut v, "h2", "truncate text-base font-bold tracking-tight sm:text-lg", title)
+            }
+            box(mut v, TITLE_ACTIONS) { v =>
+                box(mut v, "flex flex-wrap gap-2", actions)
+            }
+        }
+    }
+}
+
+/// The same for a settings page, whose title sits in a line of its own and is a little higher.
+pub fn settings_title(title: str, mut v: web.View<Msg>, actions: (mut web.View<Msg>) -> ()) {
+    box(mut v, "shrink-0 px-3 pt-3 pb-2.5 sm:px-4 sm:pt-5 sm:pb-3") { v =>
+        box(mut v, TITLE_ROW) { v =>
+            box(mut v, "min-w-0 flex-1") { v =>
+                v.h2 { v =>
+                    v.class("truncate text-base font-bold tracking-tight sm:text-lg")
+                    v.span { v =>
+                        v.class("inline-flex max-w-full min-w-0 items-center gap-2 align-middle")
+                        leaf(mut v, "span", "truncate", title)
+                    }
+                }
+            }
+            box(mut v, TITLE_ACTIONS) { v =>
+                box(mut v, "flex flex-wrap gap-2", actions)
+            }
+        }
+    }
+}
+
+priv fn draw_header(s: State, mut v: web.View<Msg>) {
+    v.header { v =>
+        v.class(HEADER)
+        box(mut v, "flex h-full items-center gap-1.5 px-2 sm:gap-2 sm:px-3") { v =>
+            v.button { v =>
+                v.class(SIDEBAR_BUTTON)
+                v.attr("type", "button")
+                v.attr("data-slot", "sidebar-trigger")
+                v.attr("data-sidebar", "trigger")
+                v.on_click(.ToggleSidebar)
+                icon(mut v, "sidebar", "24", "")
+                leaf(mut v, "span", "sr-only", "Toggle Sidebar")
+            }
+            box(mut v, BRAND) { v =>
+                v.a("/") { v =>
+                    v.class(BRAND_LINK)
+                    v.attr("aria-label", "Go to home")
+                    v.on_click(.Go(.Home))
+                    box(mut v, BRAND_LOGO) { v =>
+                        site_logo(s, mut v)
+                    }
+                    leaf(mut v, "span", "max-w-[12rem] truncate", s.site.system_name)
+                }
+                v.button { v =>
+                    v.class(VERSION_BUTTON)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "dialog-trigger")
+                    v.attr("aria-label", "System updates, current version: v0.1.0-blood")
+                    v.attr("title", "System updates, current version: v0.1.0-blood")
+                    v.on_click(.Unavailable)
+                    icon(mut v, "info", "24", "@min-[22rem]/system-brand:hidden")
+                    leaf(mut v, "span", VERSION_TEXT, "v0.1.0-blood")
+                }
+            }
+            box(mut v, "ms-auto flex shrink-0 items-center gap-1 sm:gap-2") { v =>
+                box(mut v, "me-1 hidden lg:block") { v =>
+                    v.nav { v =>
+                        v.class(TOP_NAV)
+                        if !s.hides("nav.home") {
+                            v.a("/") { v =>
+                                v.class(TOP_LINK)
+                                v.on_click(.Go(.Home))
+                                v.text("Home")
+                            }
+                        }
+                        if !s.hides("nav.console") {
+                            v.a("/dashboard") { v =>
+                                v.class(TOP_LINK)
+                                v.on_click(.Go(s.home()))
+                                v.text("Console")
+                            }
+                        }
+                        if !s.hides("nav.pricing") {
+                            v.a("/pricing") { v =>
+                                v.class(TOP_LINK)
+                                v.on_click(.Go(.Square))
+                                v.text("Model Square")
+                            }
+                        }
+                        if !s.hides("nav.rankings") {
+                            v.a("/rankings") { v =>
+                                v.class(TOP_LINK)
+                                v.on_click(.Go(.Rankings))
+                                v.text("Rankings")
+                            }
+                        }
+                        if !s.hides("nav.docs") {
+                            v.a(s.site.docs_link) { v =>
+                                v.class(TOP_LINK)
+                                v.attr("target", "_blank")
+                                v.attr("rel", "noopener noreferrer")
+                                v.text("Docs")
+                            }
+                        }
+                        if !s.hides("nav.about") {
+                            go_link(.About, TOP_LINK, "About", mut v)
+                        }
+                    }
+                }
+                v.button { v =>
+                    v.class(SEARCH_BUTTON)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.attr("aria-label", "Search")
+                    v.on_click(.HuntOpen)
+                    icon(mut v, "search", "16", "absolute start-1.5 top-1/2 -translate-y-1/2")
+                    leaf(mut v, "span", "ms-4", "Search")
+                    v.kbd { v =>
+                        v.class(SEARCH_KBD)
+                        leaf(mut v, "span", "text-xs", "⌘")
+                        v.text("K")
+                    }
+                }
+                v.button { v =>
+                    v.class(BELL_BUTTON)
+                    v.attr("type", "button")
+                    v.attr("id", "menu-bell")
+                    v.attr("data-slot", "popover-trigger")
+                    v.attr("aria-label", "Notifications")
+                    v.on_click(.OpenMenu(.Bell))
+                    icon(mut v, "bell", "24", "size-[1.2rem]")
+                    if s.unread() > 0 {
+                        v.span { v =>
+                            v.class(BELL_COUNT)
+                            v.attr("data-slot", "badge")
+                            v.attr("data-variant", "destructive")
+                            v.text(if s.unread() > 99 { "99+" } else { "${s.unread()}" })
+                        }
+                    }
+                }
+                v.button { v =>
+                    v.class(LANG_BUTTON)
+                    v.attr("type", "button")
+                    v.attr("id", "menu-lang")
+                    v.attr("data-slot", "dropdown-menu-trigger")
+                    v.attr("aria-haspopup", "menu")
+                    v.attr("aria-expanded", if s.menu == Menu.Lang { "true" } else { "false" })
+                    v.on_click(.OpenMenu(.Lang))
+                    icon(mut v, "languages", "24", "size-[1.2rem]")
+                    leaf(mut v, "span", "sr-only", "Change language")
+                }
+                v.button { v =>
+                    v.class(THEME_BUTTON)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "sheet-trigger")
+                    v.attr("aria-label", "Open theme settings")
+                    v.on_click(.OpenSheet(.Look))
+                    icon(mut v, "palette", "24", "size-[1.2rem]")
+                }
+                v.button { v =>
+                    v.class(AVATAR_BUTTON)
+                    v.attr("type", "button")
+                    v.attr("id", "menu-account")
+                    v.attr("data-slot", "dropdown-menu-trigger")
+                    v.attr("aria-label", "Account")
+                    v.attr("aria-haspopup", "menu")
+                    v.attr("aria-expanded", if s.menu == Menu.Account { "true" } else { "false" })
+                    v.on_click(.OpenMenu(.Account))
+                    v.span { v =>
+                        v.class(AVATAR)
+                        v.attr("data-slot", "avatar")
+                        v.attr("data-size", "default")
+                        v.span { v =>
+                            v.class(AVATAR_TEXT)
+                            v.attr("data-slot", "avatar-fallback")
+                            v.attr("style", avatar_style(s.user.username))
+                            v.text(initial(s.user.username))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_sidebar(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("group peer text-sidebar-foreground hidden md:block")
+        v.attr("data-state", if s.collapsed { "collapsed" } else { "expanded" })
+        v.attr("data-collapsible", if s.collapsed { s.dress_value(D_FOLD) } else { "" })
+        v.attr("data-variant", s.dress_value(D_SIDE))
+        v.attr("data-side", "left")
+        v.attr("data-slot", "sidebar")
+        v.div { v =>
+            v.class(if s.dress[D_SIDE.to_u64()] == 2 { SIDE_GAP_PLAIN } else { SIDE_GAP })
+            v.attr("data-slot", "sidebar-gap")
+        }
+        v.div { v =>
+            v.class(if s.dress[D_SIDE.to_u64()] == 2 { SIDE_BOX_PLAIN } else { SIDE_BOX })
+            v.attr("data-slot", "sidebar-container")
+            v.attr("data-side", "left")
+            v.div { v =>
+                v.class(SIDE_INNER)
+                v.attr("data-sidebar", "sidebar")
+                v.attr("data-slot", "sidebar-inner")
+                draw_nav(s, mut v)
+                v.button { v =>
+                    v.class(SIDE_RAIL)
+                    v.attr("type", "button")
+                    v.attr("data-sidebar", "rail")
+                    v.attr("data-slot", "sidebar-rail")
+                    v.attr("aria-label", "Toggle Sidebar")
+                    v.attr("tabindex", "-1")
+                    v.attr("title", "Toggle Sidebar")
+                    v.on_click(.ToggleSidebar)
+                }
+            }
+        }
+    }
+}
+
+/// The logo an administrator chose, or New API's.
+pub fn site_logo(s: State, mut v: web.View<Msg>) {
+    let src = if s.site.logo.is_empty() { "/logo.png" } else { s.site.logo.clone() }
+    if src.starts_with("https://") || src.starts_with("http://") || src.starts_with("/") {
+        v.el("img") { v =>
+            v.class("size-full rounded-md object-cover")
+            v.attr("src", src)
+            v.attr("alt", "Logo")
+        }
+    }
+}
+
+priv fn draw_nav(s: State, mut v: web.View<Msg>) {
+    if s.route is .Settings(n) {
+        draw_settings_nav(s, n, mut v)
+    } else {
+        draw_main_nav(s, mut v)
+    }
+}
+
+priv fn draw_main_nav(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(SIDE_SCROLL)
+        v.attr("data-slot", "sidebar-content")
+        v.attr("data-sidebar", "content")
+        box(mut v, "flex flex-col") { v =>
+            if !s.hides("side.chat") {
+                draw_nav_group(s, "Chat", mut v)
+            }
+            if !s.hides("side.console") {
+                draw_nav_group(s, "General", mut v)
+            }
+            if !s.hides("side.personal") {
+                draw_nav_group(s, "Personal", mut v)
+            }
+            if s.is_admin() && !s.hides("side.admin") {
+                draw_nav_group(s, "Admin", mut v)
+            }
+        }
+    }
+}
+
+priv fn draw_nav_group(s: State, group: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("relative flex w-full min-w-0 flex-col p-2 px-2 py-1")
+        v.attr("data-slot", "sidebar-group")
+        v.attr("data-sidebar", "group")
+        v.div { v =>
+            v.class(SIDE_LABEL)
+            v.attr("data-slot", "sidebar-group-label")
+            v.attr("data-sidebar", "group-label")
+            v.text(group)
+        }
+        v.ul { v =>
+            v.class("flex w-full min-w-0 flex-col gap-1")
+            v.attr("data-slot", "sidebar-menu")
+            v.attr("data-sidebar", "menu")
+            for item in nav_items() {
+                if item.group == group && s.shows(item) {
+                    draw_nav_item(s, item, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_nav_item(s: State, item: NavItem, mut v: web.View<Msg>) {
+    let to = route_of(item.path)
+    let on = to == s.route || (to == Route.Tasks && s.route == Route.Drawings)
+    if item.path == "/chat" {
+        if s.has_side_chat() {
+            draw_side_chat(s, item, mut v)
+        }
+    } else {
+        v.li { v =>
+            v.class("group/menu-item relative")
+            v.attr("data-slot", "sidebar-menu-item")
+            v.attr("data-sidebar", "menu-item")
+            v.a(item.path) { v =>
+                v.class(if on { SIDE_LINK_ON } else { SIDE_LINK })
+                v.attr("data-slot", "sidebar-menu-button")
+                v.attr("data-sidebar", "menu-button")
+                v.attr("data-size", "default")
+                if on { v.attr("data-active", "") }
+                v.on_click(.Go(to))
+                if on {
+                    v.attr("aria-current", "page")
+                }
+                icon(mut v, item.icon, "24", "shrink-0")
+                leaf(mut v, "span", "min-w-0 flex-1 truncate", item.label)
+            }
+        }
+    }
+}
+
+priv fn draw_nav_sheet(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(OVERLAY_SHEET)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "sheet-overlay")
+        v.on_click(.CloseNav)
+    }
+    v.div { v =>
+        v.class(NAV_SHEET)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-label", "Sidebar")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "sidebar")
+        v.attr("data-side", "left")
+        v.attr("data-sidebar", "sidebar")
+        v.attr("data-mobile", "true")
+        v.attr("style", "--sidebar-width: 17rem;")
+        box(mut v, "flex h-full w-full flex-col") { v =>
+            draw_nav(s, mut v)
+        }
+        v.button { v =>
+            v.class(SHEET_X)
+            v.attr("type", "button")
+            v.attr("data-slot", "sheet-close")
+            v.on_click(.CloseNav)
+            icon(mut v, "close", "24", "")
+            leaf(mut v, "span", "sr-only", "Close")
+        }
+    }
+}
+
+priv fn draw_account_menu(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("isolate z-50 outline-none")
+        v.attr("style", s.popup_style(true, false))
+        v.div { v =>
+            v.class(MENU_ACCOUNT)
+            v.attr("role", "menu")
+            v.attr("tabindex", "-1")
+            if true { v.attr("data-open", "") }
+            v.attr("data-slot", "dropdown-menu-content")
+            box(mut v, "flex items-center gap-2 px-1.5 py-1.5") { v =>
+                v.span { v =>
+                    v.class(AVATAR_LARGE)
+                    v.attr("data-slot", "avatar")
+                    v.attr("data-size", "default")
+                    v.span { v =>
+                        v.class(AVATAR_LARGE_TEXT)
+                        v.attr("data-slot", "avatar-fallback")
+                        v.attr("style", avatar_style(s.user.username))
+                        v.text(initial(s.user.username))
+                    }
+                }
+                box(mut v, "flex flex-1 flex-col gap-0.5 overflow-hidden") { v =>
+                    leaf(mut v, "p", "text-foreground truncate text-sm font-medium", if s.user.display_name.is_empty() { s.user.username.clone() } else { s.user.display_name.clone() })
+                    box(mut v, "flex items-center gap-1.5") { v =>
+                        leaf(mut v, "span", "text-muted-foreground text-xs", role_name(s.user.role))
+                        leaf(mut v, "span", "text-muted-foreground text-xs", "·")
+                        leaf(mut v, "span", "text-muted-foreground truncate text-xs", s.user.group)
+                    }
+                }
+            }
+            menu_line(mut v)
+            menu_row(.Go(.Profile), "user", "Profile", false, mut v)
+            menu_row(.Go(.Security), "shield-check", "Security & Access", false, mut v)
+            menu_row(.Go(.Wallet), "wallet", "Wallet", false, mut v)
+            if s.is_admin() {
+                menu_row(.Go(.Settings(0)), "settings", "System Settings", false, mut v)
+            }
+            menu_line(mut v)
+            menu_row(.SignOut, "log-out", "Sign out", true, mut v)
+        }
+    }
+}
+
+priv fn draw_page_sizes(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("isolate z-50")
+        v.attr("style", s.popup_style(false, true))
+        v.div { v =>
+            v.class(SELECT_POPUP)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "presentation")
+            v.attr("data-slot", "select-content")
+            v.attr("data-side", "top")
+            v.div { v =>
+                v.class("scroll-my-1 p-1")
+                v.attr("role", "listbox")
+                v.attr("aria-label", "Rows per page")
+                for n in PAGE_SIZES {
+                    select_row(.PageSize(n), "$n", n == s.paging.size, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv const PAGE_SIZES: [i64; 6] = [10, 20, 30, 40, 50, 100]
+
+pub fn role_name(role: i64) -> str {
+    if role >= 100 { "Super Admin" } else if role >= ROLE_ADMIN { "Admin" } else { "User" }
+}
+
+/// Pages of the original that this version does not have yet.
+priv fn draw_later(s: State, mut v: web.View<Msg>) {
+    page_heading(route_title(s.route), mut v)
+    box(mut v, PAGE_BODY) { v =>
+        box(mut v, "flex h-full min-h-80 flex-col items-center justify-center gap-3 p-6 text-center") { v =>
+            icon(mut v, "construction", "24", "text-muted-foreground size-8")
+            leaf(mut v, "p", "text-base font-medium", if s.route == Route.NotFound { "Page not found" } else { "Not part of this version yet" })
+            leaf(mut v, "p", "text-muted-foreground max-w-md text-sm", later_text(s.route))
+        }
+    }
+}
+
+pub fn page_heading(title: str, mut v: web.View<Msg>) {
+    box(mut v, "shrink-0 px-3 pt-3 pb-2.5 sm:px-4 sm:pt-5 sm:pb-3") { v =>
+        box(mut v, TITLE_ROW) { v =>
+            box(mut v, "min-w-0 flex-1") { v =>
+                leaf(mut v, "h2", "truncate text-base font-bold tracking-tight sm:text-lg", title)
+            }
+        }
+    }
+}
+
+priv fn later_text(r: Route) -> str {
+    if r == Route.NotFound { return "There is no page at this address." }
+    "The Blood rewrite covers channels, API keys and usage logs so far. ${route_title(r)} comes in a later version."
+}
+
+/// What this program is, who made the original, and where its source is.
+pub fn draw_about(s: State, mut v: web.View<Msg>) {
+    if !s.page_text.is_empty() {
+        box(mut v, "mx-auto w-full max-w-4xl px-6 pt-10") { v =>
+            if is_web_address(s.page_text) {
+                v.a(s.page_text) { v =>
+                    v.class(BTN_PRIMARY)
+                    v.attr("target", "_blank")
+                    v.attr("rel", "noopener noreferrer")
+                    v.attr("data-slot", "button")
+                    v.text("View document")
+                }
+            } else if s.page_text.starts_with("<") {
+                own_html(s.page_text, "About", mut v)
+            } else {
+                v.div { v =>
+                    v.class(LEGAL_PROSE)
+                    v.attr("translate", "no")
+                    draw_rich(s.page_text, false, mut v)
+                }
+            }
+        }
+    }
+    box(mut v, "mx-auto flex w-full max-w-2xl flex-col gap-4 px-6 py-10 text-sm leading-6") { v =>
+        leaf(mut v, "h2", "text-xl font-semibold tracking-tight", "About")
+        leaf(mut v, "p", "", "This console and gateway are a modified version of New API, rewritten in the Blood language. It is not an official New API release.")
+        leaf(mut v, "p", "", ATTRIBUTION)
+        v.ul { v =>
+            v.class("flex list-disc flex-col gap-1 ps-5")
+            v.li { v =>
+                v.a("https://github.com/QuantumNous/new-api") { v =>
+                    v.class("hover:text-primary underline underline-offset-4")
+                    v.attr("target", "_blank")
+                    v.attr("rel", "noopener noreferrer")
+                    v.text("Original project: github.com/QuantumNous/new-api")
+                }
+            }
+            v.li { v =>
+                v.a(SOURCE_URL) { v =>
+                    v.class("hover:text-primary underline underline-offset-4")
+                    v.attr("target", "_blank")
+                    v.attr("rel", "noopener noreferrer")
+                    v.text("Source code of this version")
+                }
+            }
+        }
+        leaf(mut v, "p", "text-muted-foreground", "Licensed under the GNU Affero General Public License v3.0. There is no warranty, to the extent permitted by law.")
+    }
+}
+
+/// Required by New API's licence terms. Keep the wording.
+pub const ATTRIBUTION: str = "Frontend design and development by New API contributors."
+
+/// Where users of a running copy can get its source (AGPL-3.0, section 13).
+pub const SOURCE_URL: str = "https://github.com/huydepzai121/nukeviet-ai-gateway"

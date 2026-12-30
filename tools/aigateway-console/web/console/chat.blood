@@ -1,0 +1,290 @@
+/// The playground's conversation: what is kept of it, what is sent, and reading replies as they arrive.
+namespace console
+
+@derive(Copy, Eq, Show)
+pub enum Stage {
+    Waiting
+    Arriving
+    Done
+    Failed
+}
+
+pub struct Say {
+    /// Stays the same when lines above it are deleted.
+    pub id: i64
+    pub mine: bool = false
+    pub text: str = ""
+    pub thought: str = ""
+    pub stage: Stage = .Done
+    /// Unix milliseconds, and how long the reply and its thinking took (-1 when unknown).
+    pub at: i64 = 0
+    pub took: i64 = -1
+    pub thought_took: i64 = -1
+    pub code: str = ""
+    /// Shown as plain text instead of Markdown.
+    pub plain: bool = false
+    pub thinking_open: bool = true
+}
+
+pub struct Play {
+    pub log: Vec<Say> = []
+    pub next_id: i64 = 1
+    pub draft: str = ""
+    /// A reply is on its way; what has arrived but is not a whole line yet.
+    pub busy: bool = false
+    pub rest: str = ""
+    pub status: i64 = 0
+    pub model: str = "gpt-4o"
+    pub group: str = "default"
+    pub models: Vec<str> = []
+    pub groups: Vec<str> = []
+    pub word: str = ""
+    /// Values and switches of `KNOBS`, in that order.
+    pub values: Vec<str> = ["0.7", "1", "0", "0", "4096", ""]
+    pub on: Vec<bool> = [true, true, true, true, false, false]
+    /// Message being edited, or 0.
+    pub editing: i64 = 0
+    pub edit_text: str = ""
+}
+
+pub struct Knob { pub key: str, pub label: str, pub hint: str, pub low: str, pub high: str, pub slider: bool }
+
+pub const KNOBS: [Knob; 6] = [
+    Knob { key: "temperature", label: "Temperature", hint: "Controls randomness and creativity", low: "0.1", high: "1", slider: true },
+    Knob { key: "top_p", label: "Top P", hint: "Limits token selection to a probability mass", low: "0.1", high: "1", slider: true },
+    Knob { key: "frequency_penalty", label: "Frequency Penalty", hint: "Reduces repeated wording", low: "-2", high: "2", slider: true },
+    Knob { key: "presence_penalty", label: "Presence Penalty", hint: "Encourages new topics", low: "-2", high: "2", slider: true },
+    Knob { key: "max_tokens", label: "Max Tokens", hint: "Caps the response length", low: "0", high: "200000", slider: false },
+    Knob { key: "seed", label: "Seed", hint: "Keeps compatible responses more repeatable", low: "0", high: "2147483647", slider: false },
+]
+
+/// How far along its slider a value is, 0 to 1.
+pub fn Knob.share(k: Knob, value: str) -> f64 {
+    let low = std.num.parse_f64(k.low) ?? 0.0
+    let high = std.num.parse_f64(k.high) ?? 1.0
+    let at = std.num.parse_f64(value) ?? low
+    let part = (at - low) / (high - low)
+    if part < 0.0 { 0.0 } else if part > 1.0 { 1.0 } else { part }
+}
+
+/// What someone typed in a number box, kept inside the allowed range.
+pub fn Knob.fit(k: Knob, typed: str) -> str {
+    let text = typed.trim()
+    if k.slider { return text.clone() }
+    let empty = if k.key == "seed" { "" } else { "0" }
+    let n = std.num.parse_i64(text) ?? return empty
+    let high = std.num.parse_i64(k.high) ?? 0
+    if n < 0 { "0" } else if n > high { k.high.clone() } else { "$n" }
+}
+
+pub fn Play.find(p: Play, id: i64) -> Option<u64> {
+    for i in 0..p.log.len() { if p.log[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Play.can_send(p: Play) -> bool { !p.busy && !p.models.is_empty() && !p.draft.trim().is_empty() }
+
+/// Models that match the picker's search box.
+pub fn Play.matches(p: Play, model: str) -> bool {
+    p.word.trim().is_empty() || model.lower().contains(p.word.trim().lower())
+}
+
+pub fn Play.push_mine(mut p: Play, text: str) {
+    p.log.push(Say { id: p.next_id, mine: true, text: text.clone() })
+    p.next_id += 1
+}
+
+/// Drops everything after place `keep` and leaves an empty reply to fill in.
+pub fn Play.expect_reply(mut p: Play, keep: u64) {
+    while p.log.len() > keep { let _ = p.log.pop() catch { _ => return } }
+    p.log.push(Say { id: p.next_id, stage: .Waiting })
+    p.next_id += 1
+    p.busy = true
+    p.rest = ""
+}
+
+/// The request for the conversation so far, without failed or empty replies.
+pub fn Play.request(p: Play) -> str {
+    let lines: Vec<str> = []
+    for m in p.log {
+        if m.stage == Stage.Done && !m.text.trim().is_empty() {
+            let role = if m.mine { "user" } else { "assistant" }
+            lines.push("{\"role\":\"$role\",\"content\":${json_text(split_thought(m.text).1)}}")
+        }
+    }
+    let out = "{\"model\":${json_text(p.model)},\"group\":${json_text(p.group)},\"messages\":[${joined(lines, ",")}],\"stream\":true"
+    for i in 0..KNOBS.len() {
+        if p.on[i] && (try std.num.parse_f64(p.values[i])).is_ok() { out.push(",\"${KNOBS[i].key}\":${p.values[i]}") }
+    }
+    out.push("}")
+    out
+}
+
+/// Some models put their thinking into the answer between think tags. Gives the thinking and the answer.
+pub fn split_thought(text: str) -> (str, str) {
+    let open = "<think>"
+    let start = text.trim_start()
+    if !start.starts_with(open) { return ("", text.clone()) }
+    let inner = start[open.len()..start.len()]
+    let end = inner.find("</think>") ?? return (inner.clone(), "")
+    (inner[0..end].trim().clone(), inner[end + 8..inner.len()].trim_start().clone())
+}
+
+@derive(std.Json)
+priv struct Delta { content: Option<str> = .None, reasoning_content: Option<str> = .None, reasoning: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Choice { delta: Delta = Delta {} }
+
+@derive(std.Json)
+priv struct Trouble { message: str = "", code: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Piece { choices: Vec<Choice> = [], error: Option<Trouble> = .None }
+
+/// Adds what arrived to the last reply. `ms` counts from the sending.
+pub fn Play.hear(mut p: Play, ms: i64, text: str) {
+    if p.log.is_empty() { return }
+    let last = p.log.len() - 1
+    p.rest.push(text)
+    loop {
+        let cut = p.rest.find("\n") ?? break
+        let line = p.rest[0..cut].trim().clone()
+        p.rest = p.rest[cut + 1..p.rest.len()].clone()
+        if !line.starts_with("data:") { continue }
+        let piece = std.json.decode<Piece>(line[5..line.len()].trim()) ?? continue
+        if piece.error is .Some(e) {
+            p.log[last].stage = .Failed
+            p.log[last].text = "Request error occurred: ${e.message}"
+            continue
+        }
+        for c in piece.choices {
+            let thought = c.delta.reasoning_content ?? (c.delta.reasoning ?? "")
+            if !thought.is_empty() {
+                p.log[last].thought.push(thought)
+                p.log[last].stage = .Arriving
+            }
+            let said = c.delta.content ?? ""
+            if !said.is_empty() {
+                if !p.log[last].thought.is_empty() && p.log[last].thought_took < 0 { p.log[last].thought_took = ms }
+                p.log[last].text.push(said)
+                p.log[last].stage = .Arriving
+                if p.log[last].thought_took < 0 && p.log[last].text.contains("</think>") { p.log[last].thought_took = ms }
+            }
+        }
+    }
+}
+
+/// Ends the last reply. `status` is the HTTP status, 0 when there was no answer and -1 when it broke
+/// off. Gives the server's own words when it failed.
+pub fn Play.end(mut p: Play, ms: i64, status: i64) -> str {
+    p.busy = false
+    if p.log.is_empty() { return "" }
+    let last = p.log.len() - 1
+    if p.log[last].mine { return "" }
+    p.log[last].took = ms
+    if !p.log[last].thought.is_empty() && p.log[last].thought_took < 0 { p.log[last].thought_took = ms }
+    let why = ""
+    if status == 200 {
+        if p.log[last].stage == Stage.Failed { why = p.log[last].text.clone() } else { p.log[last].stage = .Done }
+    } else if status == -1 && !p.log[last].text.is_empty() {
+        p.log[last].stage = .Done
+    } else {
+        if status <= 0 {
+            why = "Network connection failed or server not responding"
+        } else {
+            let e = (std.json.decode<Piece>(p.rest) ?? Piece {}).error ?? Trouble {}
+            why = if e.message.is_empty() { "The server answered $status" } else { e.message.clone() }
+            p.log[last].code = e.code ?? ""
+        }
+        p.log[last].stage = .Failed
+        p.log[last].text = "Request error occurred: $why"
+    }
+    if p.log[last].stage == Stage.Done && p.log[last].text.is_empty() && p.log[last].thought.is_empty() {
+        p.log[last].stage = .Failed
+        p.log[last].text = "Request error occurred"
+    }
+    p.rest = ""
+    why
+}
+
+// ── Kept in the browser ──────────────────────────────────────────────────────
+
+@derive(std.Json)
+priv struct KeptSay { mine: bool = false, text: str = "", thought: str = "", failed: bool = false, code: str = "", at: i64 = 0, took: i64 = -1, thought_took: i64 = -1 }
+
+@derive(std.Json)
+priv struct KeptChoice { model: str = "gpt-4o", group: str = "default", values: Vec<str> = [], on: Vec<bool> = [] }
+
+pub fn Play.log_text(p: Play) -> str {
+    let out: Vec<KeptSay> = []
+    for m in p.log {
+        out.push(KeptSay { mine: m.mine, text: m.text.clone(), thought: m.thought.clone(), failed: m.stage == Stage.Failed, code: m.code.clone(), at: m.at, took: m.took, thought_took: m.thought_took })
+    }
+    std.json.encode(out)
+}
+
+pub fn Play.read_log(mut p: Play, text: str) {
+    for m in std.json.decode<Vec<KeptSay>>(text) ?? [] {
+        // The page was closed while this reply was on its way.
+        let cut = !m.mine && !m.failed && m.text.is_empty()
+        p.log.push(Say {
+            id: p.next_id, mine: m.mine, text: if cut { "Generation was interrupted" } else { m.text.clone() }, thought: m.thought.clone(),
+            stage: if m.failed || cut { .Failed } else { .Done }, code: m.code.clone(), at: m.at, took: m.took, thought_took: m.thought_took, thinking_open: false,
+        })
+        p.next_id += 1
+    }
+}
+
+pub fn Play.choice_text(p: Play) -> str {
+    std.json.encode(KeptChoice { model: p.model.clone(), group: p.group.clone(), values: p.values.clone(), on: p.on.clone() })
+}
+
+pub fn Play.read_choice(mut p: Play, text: str) {
+    let c = std.json.decode<KeptChoice>(text) ?? return
+    p.model = c.model.clone()
+    p.group = c.group.clone()
+    if c.values.len() == KNOBS.len() && c.on.len() == KNOBS.len() {
+        p.values = c.values.clone()
+        p.on = c.on.clone()
+    }
+}
+
+/// A code block of a message; number `WHOLE` is the message itself.
+pub const WHOLE: u32 = 4_000_000_000
+
+pub fn Play.code(p: Play, at: CodeRef) -> Option<(str, str)> {
+    let i = p.find(at.say) ?? return .None
+    let text = split_thought(p.log[i].text).1
+    if at.n == WHOLE { .Some(("md", text)) } else { code_of(text, at.n) }
+}
+
+test "a reply arrives in pieces" {
+    let p = Play {}
+    p.push_mine("hi")
+    p.expect_reply(1)
+    p.hear(100, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Hm\"}}]}\n\ndata: {\"choi")
+    p.hear(200, "ces\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\ndata: [DONE]\n\n")
+    assert p.end(300, 200) == ""
+    assert p.log[1].text == "Hello" && p.log[1].thought == "Hm" && p.log[1].thought_took == 200 && p.log[1].took == 300
+    assert p.log[1].stage == Stage.Done && !p.busy
+    assert p.request().contains("[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":\"Hello\"}]")
+}
+
+test "a refused chat keeps the reason and is not sent again" {
+    let p = Play {}
+    p.push_mine("hi")
+    p.expect_reply(1)
+    p.hear(5, "{\"error\":{\"message\":\"No quota\",\"code\":\"x\"}}")
+    assert p.end(6, 403) == "No quota"
+    assert p.log[1].text == "Request error occurred: No quota" && p.log[1].code == "x"
+    assert !p.request().contains("assistant")
+    let again = Play {}
+    again.read_log(p.log_text())
+    assert again.log.len() == 2 && again.log[1].stage == Stage.Failed
+}
+
+test "thinking inside the answer is taken out" {
+    assert split_thought("<think>a b</think>\nhello") == ("a b", "hello")
+    assert split_thought("hello <think>") == ("", "hello <think>")
+}

@@ -1,0 +1,2911 @@
+/// Plugins: the installed ones, the drawer about one, a new version, and the lists to install from.
+namespace console
+
+priv const SMALL_NOTE: str = "text-muted-foreground text-[11px] font-medium select-none"
+priv const GEAR_TH: str = "text-foreground h-10 px-2 text-left align-middle font-medium whitespace-nowrap [&:has([role=checkbox])]:pr-0"
+priv const GEAR_TD: str = "p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0"
+priv const GEAR_TD_CODE: str = "p-2 align-middle [&:has([role=checkbox])]:pr-0 max-w-64 font-mono text-xs break-words whitespace-normal"
+priv const GEAR_PANEL: str = "text-sm outline-none min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6 data-hidden:hidden"
+priv const GEAR_FIELD: str = "group/field flex w-full gap-2 data-[invalid=true]:text-destructive flex-col *:w-full [&>.sr-only]:w-auto"
+priv const WEBSITE_LINK: str = "text-primary inline-flex h-auto max-w-full items-center gap-1 px-0 text-xs font-medium whitespace-normal underline-offset-4 hover:underline [&_svg]:size-3"
+priv const GEAR_CONTENT: str = "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]"
+
+pub fn draw_plugins(s: State, mut v: web.View<Msg>) {
+    v.span { v =>
+        v.attr("id", GEAR_PICTURES)
+        v.attr("hidden", "")
+        v.attr("data-bw-hook", "pictures")
+    }
+    page_title("Plugins", mut v) { v => gear_actions(s, mut v) }
+    gear_page(s, mut v)
+}
+
+/// The picture of a plugin: its own, one the console has, or its first letters.
+priv fn gear_logo(g: GearRow, size: i64, url: str, sha: str, mut v: web.View<Msg>) {
+    let drawing = gear_drawing(g.icon)
+    if !url.is_empty() {
+        v.span { v =>
+            v.class("bg-muted/40 inline-flex shrink-0 items-center justify-center overflow-hidden rounded-md")
+            v.attr("aria-hidden", "true")
+            v.attr("style", "width: ${size}px; height: ${size}px;")
+            v.el("img") { v =>
+                v.class("h-full w-full object-contain")
+                v.attr("alt", "")
+                v.attr("width", "$size")
+                v.attr("height", "$size")
+                v.attr("draggable", "false")
+                v.attr("data-bw-hook", "pictured")
+                v.attr("data-picture", url)
+                v.attr("data-sha", sha)
+            }
+        }
+    } else if !drawing.is_empty() { icon(mut v, drawing, "$size", "") } else {
+        v.div { v =>
+            v.class(avatar_class(g.key))
+            v.attr("aria-hidden", "true")
+            v.attr("style", "width: ${size}px; height: ${size}px; font-size: ${std.num.max((size * 42) / 100, 8)}px;")
+            v.text(g.initials())
+        }
+    }
+}
+
+priv fn own_logo(g: GearRow, size: i64, mut v: web.View<Msg>) { gear_logo(g, size, if g.has_icon { gear_picture(g.key) } else { "" }, "", mut v) }
+
+priv fn gear_actions(s: State, mut v: web.View<Msg>) {
+    let d = s.gears
+    box(mut v, if d.pane == GearPane.Installed && !s.mobile { "flex items-center gap-2 mr-2" } else { "flex items-center gap-2" }) { v =>
+        v.span { v =>
+            v.class(SWITCH)
+            v.attr("id", "gears-on")
+            v.attr("role", "switch")
+            v.attr("tabindex", "0")
+            v.attr("aria-checked", if d.all_on { "true" } else { "false" })
+            v.attr("data-slot", "switch")
+            v.attr("data-size", "default")
+            v.attr("aria-label", "Enable plugins")
+            if d.all_on { v.attr("data-checked", "") }
+            if !d.all_on { v.attr("data-unchecked", "") }
+            v.on_click(.Gear(.Turn))
+            v.span { v =>
+                v.class(SWITCH_THUMB)
+                v.attr("data-slot", "switch-thumb")
+                if d.all_on { v.attr("data-checked", "") }
+                if !d.all_on { v.attr("data-unchecked", "") }
+            }
+        }
+        v.label { v =>
+            v.class(GEAR_LABEL)
+            v.attr("data-slot", "label")
+            v.attr("for", "gears-on")
+            v.text("Enable plugins")
+        }
+        v.button { v =>
+            v.class(ROW_ICON)
+            v.attr("type", "button")
+            v.attr("id", "menu-gear-help")
+            v.attr("data-slot", "popover-trigger")
+            v.attr("aria-label", "Built-in and custom plugins")
+            v.on_click(.OpenMenu(.GearHelp))
+            icon(mut v, "circle-question-mark", "24", "text-muted-foreground")
+        }
+    }
+    if d.pane == GearPane.Installed {
+        v.button { v =>
+            v.class(BTN_PRIMARY)
+            v.attr("type", "button")
+            v.attr("id", "upload-gear")
+            v.attr("data-slot", "button")
+            v.on_click(.Gear(.UploadNew))
+            icon(mut v, "upload", "24", "")
+            v.text("Upload plugin")
+        }
+    }
+}
+
+priv fn gear_page(s: State, mut v: web.View<Msg>) {
+    let d = s.gears
+    box(mut v, PAGE_BODY) { v =>
+        v.div { v =>
+            v.class("group/tabs data-horizontal:flex-col flex h-full min-h-0 flex-col gap-4")
+            v.attr("data-orientation", "horizontal")
+            if true { v.attr("data-horizontal", "") }
+            v.attr("data-slot", "tabs")
+            box(mut v, "shrink-0 border-b") { v =>
+                v.div { v =>
+                    v.class(GEAR_TABS_BOX)
+                    v.attr("data-orientation", "horizontal")
+                    v.attr("role", "tablist")
+                    v.attr("data-slot", "tabs-list")
+                    v.attr("data-variant", "line")
+                    gear_tab("Installed", d.pane == GearPane.Installed, .Gear(.Pane(.Installed)), mut v)
+                    gear_tab("Marketplace", d.pane == GearPane.Market, .Gear(.Pane(.Market)), mut v)
+                }
+            }
+            v.div { v =>
+                v.class("text-sm outline-none min-h-0 flex-1")
+                v.attr("role", "tabpanel")
+                v.attr("data-slot", "tabs-content")
+                if d.pane == GearPane.Installed {
+                    gear_list(s, mut v)
+                } else {
+                    gear_market(s, mut v)
+                }
+            }
+        }
+    }
+    if d.pane == GearPane.Installed {
+        pager(s, mut v)
+    } else {
+        leaf(mut v, "div", PAGE_FOOT, "")
+    }
+}
+
+priv fn gear_tab(label: str, on: bool, msg: Msg, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(TAB)
+        v.attr("type", "button")
+        if on { v.attr("data-active", "") }
+        v.attr("data-orientation", "horizontal")
+        if true { v.attr("data-horizontal", "") }
+        v.attr("role", "tab")
+        v.attr("aria-selected", if on { "true" } else { "false" })
+        v.attr("data-slot", "tabs-trigger")
+        v.on_click(msg)
+        v.text(label)
+    }
+}
+
+priv fn kind_switch(now: u64, counts: [i64; 3], mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(KIND_BOX)
+        v.attr("data-orientation", "horizontal")
+        if true { v.attr("data-horizontal", "") }
+        v.attr("role", "group")
+        v.attr("data-slot", "toggle-group")
+        v.attr("data-spacing", "1")
+        v.attr("aria-label", "Plugin kind")
+        v.attr("style", "--gap: 1;")
+        for k in 0..3 {
+            let on = k == now
+            v.button { v =>
+                v.class(KIND_ITEM)
+                v.attr("type", "button")
+                if on { v.attr("data-pressed", "") }
+                v.attr("aria-pressed", if on { "true" } else { "false" })
+                v.attr("data-slot", "toggle-group-item")
+                v.attr("data-variant", "default")
+                v.attr("data-size", "default")
+                v.attr("data-spacing", "1")
+                v.on_click(.Gear(.Kind(k)))
+                v.text(GEAR_KINDS[k].1)
+                leaf(mut v, "span", KIND_COUNT, "${counts[k]}")
+            }
+        }
+    }
+}
+
+priv fn gear_list(s: State, mut v: web.View<Msg>) {
+    let d = s.gears
+    let here = s.gears_here()
+    box(mut v, "flex h-full min-h-0 flex-col gap-2.5 sm:gap-3") { v =>
+        box(mut v, "flex flex-wrap items-center gap-2 sm:gap-3") { v =>
+            v.input { v =>
+                v.class(SEARCH_INPUT)
+                v.attr("type", "text")
+                v.attr("id", "gear-search")
+                v.attr("data-slot", "input")
+                v.attr("placeholder", "Filter plugins...")
+                v.attr("aria-label", "Filter plugins...")
+                v.prop_str("value", d.word)
+                v.on_input(.Type(.Gear(.Word)))
+            }
+            kind_switch(d.kind_now(), [d.count(0), d.count(1), d.count(2)], mut v)
+            box(mut v, "ms-auto flex shrink-0 items-center gap-1.5 sm:gap-2") { v =>
+                if !d.word.is_empty() {
+                    v.button { v =>
+                        v.class(EXPAND_BUTTON)
+                        v.attr("type", "button")
+                        v.attr("id", "gear-clear")
+                        v.attr("data-slot", "button")
+                        v.on_click(.Gear(.ClearWord))
+                        v.text("Reset")
+                        icon(mut v, "x", "24", "")
+                    }
+                }
+                v.div { v =>
+                    v.class(LAYOUT_GROUP)
+                    v.attr("role", "group")
+                    v.attr("aria-label", "View mode")
+                    v.button { v =>
+                        v.class(if d.table { LAYOUT_OFF } else { LAYOUT_ON })
+                        v.attr("type", "button")
+                        v.attr("data-slot", "tooltip-trigger")
+                        v.attr("aria-label", "Card view")
+                        v.attr("aria-pressed", if d.table { "false" } else { "true" })
+                        v.on_click(.Gear(.Table(false)))
+                        icon(mut v, "grid2x2", "24", "size-3.5")
+                    }
+                    v.button { v =>
+                        v.class(if d.table { LAYOUT_ON } else { LAYOUT_OFF })
+                        v.attr("type", "button")
+                        v.attr("data-slot", "tooltip-trigger")
+                        v.attr("aria-label", "Table view")
+                        v.attr("aria-pressed", if d.table { "true" } else { "false" })
+                        v.on_click(.Gear(.Table(true)))
+                        icon(mut v, "table2", "24", "size-3.5")
+                    }
+                }
+                v.button { v =>
+                    v.class(VIEW_BUTTON)
+                    v.attr("type", "button")
+                    v.attr("id", "menu-columns")
+                    v.attr("data-slot", "dropdown-menu-trigger")
+                    v.attr("aria-label", "View")
+                    v.attr("aria-haspopup", "menu")
+                    v.attr("aria-expanded", if s.menu == Menu.Columns { "true" } else { "false" })
+                    v.on_click(.OpenMenu(.Columns))
+                    v.text("View")
+                }
+            }
+        }
+        if d.table && !s.mobile {
+            box(mut v, TABLE_BOX) { v =>
+                box(mut v, "flex flex-col h-full min-h-0") { v =>
+                    box(mut v, TABLE_SCROLL) { v =>
+                        gear_table(s, here, mut v)
+                    }
+                }
+            }
+        } else {
+            box(mut v, CARD_SCROLL) { v =>
+                if here.is_empty() {
+                    list_note(s, "No plugins of this kind", "Upload a JavaScript plugin.", mut v)
+                } else {
+                    box(mut v, "grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-3") { v =>
+                        for i in here {
+                            gear_card(s, i, d.rows[i], mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn gear_switch(i: u64, g: GearRow, mut v: web.View<Msg>) {
+    v.span { v =>
+        v.class(SWITCH)
+        v.attr("id", "gear-on-$i")
+        v.attr("role", "switch")
+        v.attr("tabindex", "0")
+        v.attr("aria-checked", if g.enabled { "true" } else { "false" })
+        if g.enabled { v.attr("data-checked", "") }
+        if !g.enabled { v.attr("data-unchecked", "") }
+        v.attr("data-slot", "switch")
+        v.attr("data-size", "default")
+        v.attr("aria-label", "Enable plugin ${g.key}")
+        v.on_click(.Gear(.Switch(i)))
+        v.span { v =>
+            v.class(SWITCH_THUMB)
+            if g.enabled { v.attr("data-checked", "") }
+            if !g.enabled { v.attr("data-unchecked", "") }
+            v.attr("data-slot", "switch-thumb")
+        }
+    }
+}
+
+priv fn gear_dots(i: u64, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(ROW_ICON)
+        v.attr("type", "button")
+        v.attr("id", "menu-gear-$i")
+        v.attr("data-slot", "dropdown-menu-trigger")
+        v.attr("aria-label", "Open menu")
+        v.attr("aria-haspopup", "menu")
+        v.on_click(.OpenMenu(.GearRow(i)))
+        icon(mut v, "ellipsis", "24", "")
+    }
+}
+
+priv fn gear_source(s: State, g: GearRow, mut v: web.View<Msg>) {
+    if g.source == "factory" {
+        v.span { v =>
+            v.class(CURRENT_BADGE)
+            v.attr("data-slot", "badge")
+            v.attr("data-variant", "secondary")
+            v.text("Built-in")
+        }
+    } else if g.source == "override_over_factory" {
+        v.span { v =>
+            v.class(SOLID_BADGE)
+            v.attr("data-slot", "badge")
+            v.attr("data-variant", "default")
+            v.attr("title", if g.builtin != g.version { s.say("Built-in is v{{factory}}; delete the custom version to return to it", [("factory", g.builtin.clone())]) } else { "" })
+            v.text(s.say("Custom (replaces built-in {{version}})", [("version", g.builtin.clone())]))
+        }
+    } else {
+        v.span { v =>
+            v.class(SOLID_BADGE)
+            v.attr("data-slot", "badge")
+            v.attr("data-variant", "default")
+            v.text("Third-party")
+        }
+    }
+}
+
+priv fn gear_status(g: GearRow, mut v: web.View<Msg>) {
+    if g.status == "registered" {
+        v.span { v =>
+            v.class(BADGE_OUTLINE)
+            v.attr("data-slot", "badge")
+            v.attr("data-variant", "outline")
+            v.text("Registered")
+        }
+    } else if g.status == "compile_failed" {
+        v.span { v =>
+            v.class(BADGE_SOLID_BAD)
+            v.attr("data-slot", "badge")
+            v.attr("data-variant", "destructive")
+            v.attr("title", g.problem)
+            v.text("Compilation failed")
+        }
+    } else {
+        v.span { v =>
+            v.class(CURRENT_BADGE)
+            v.attr("data-slot", "badge")
+            v.attr("data-variant", "secondary")
+            v.text(if g.status == "disabled" { "Disabled" } else if g.status == "disabled_fallback" { "Disabled; using built-in" } else if g.status == "disabled_unavailable" { "Disabled; platform unavailable" } else { "Not registered" })
+        }
+    }
+}
+
+priv fn part_badges(g: GearRow, without: i64, mut v: web.View<Msg>) {
+    for k in 0..3 {
+        if g.parts[k] && k.to_i64() != without {
+            v.span { v =>
+                v.class(BADGE_OUTLINE)
+                v.attr("data-slot", "badge")
+                v.attr("data-variant", "outline")
+                v.text(GEAR_KINDS[k].1)
+            }
+        }
+    }
+    if g.login {
+        v.span { v =>
+            v.class(BADGE_OUTLINE)
+            v.attr("data-slot", "badge")
+            v.attr("data-variant", "outline")
+            v.text("Account login")
+        }
+    }
+}
+
+priv fn website_link(url: str, label: str, name: str, mut v: web.View<Msg>) {
+    if web_address(url) {
+        v.a(url) { v =>
+            v.class(WEBSITE_LINK)
+            v.attr("target", "_blank")
+            v.attr("rel", "noopener noreferrer")
+            icon(mut v, name, "24", "size-3")
+            v.text(label)
+        }
+    }
+}
+
+priv fn gear_title(s: State, g: GearRow, name: str, mut v: web.View<Msg>) {
+    box(mut v, "min-w-0") { v =>
+        leaf(mut v, "div", "truncate text-sm font-medium", name)
+        leaf(mut v, "div", "text-muted-foreground truncate font-mono text-xs", g.key)
+    }
+}
+
+priv fn gear_card(s: State, i: u64, g: GearRow, mut v: web.View<Msg>) {
+    let kind = s.gears.kind_now()
+    let about = s.worded(g.about)
+    v.div { v =>
+        v.class(CHANNEL_CARD)
+        v.key("gear-${g.key}")
+        v.attr("data-slot", "data-table-card")
+        box(mut v, "flex h-full flex-col gap-2") { v =>
+            box(mut v, "flex items-start justify-between gap-2") { v =>
+                box(mut v, "flex min-w-0 flex-1 items-center gap-2.5") { v =>
+                    span(mut v, "mt-0.5 shrink-0") { v =>
+                        own_logo(g, 20, mut v)
+                    }
+                    gear_title(s, g, s.gear_name(g), mut v)
+                }
+                box(mut v, "flex shrink-0 items-center gap-1.5") { v =>
+                    gear_dots(i, mut v)
+                }
+            }
+            website_link(g.website, "Plugin website", "external-link", mut v)
+            box(mut v, BADGE_ROW) { v =>
+                gear_source(s, g, mut v)
+                gear_status(g, mut v)
+                v.span { v =>
+                    v.class(VERSION_BADGE)
+                    v.attr("data-slot", "badge")
+                    v.attr("data-variant", "secondary")
+                    v.attr("aria-label", "${s.tr("Active version")} ${g.version}")
+                    v.text(if g.version.is_empty() { "—" } else { "v${g.version}" })
+                }
+                part_badges(g, kind.to_i64(), mut v)
+            }
+            if !about.is_empty() {
+                leaf(mut v, "p", "text-muted-foreground line-clamp-2 text-xs", about)
+            }
+            if kind == 2 {
+                box(mut v, "space-y-1.5") { v =>
+                    leaf(mut v, "div", SMALL_NOTE, "When it runs")
+                    box(mut v, "flex flex-wrap gap-1") { v =>
+                        for stage in g.stages {
+                            v.span { v =>
+                                v.class(STAGE_TAG)
+                                v.attr("data-slot", "badge")
+                                v.attr("data-variant", "outline")
+                                v.text(stage_name(stage))
+                            }
+                        }
+                        if g.stages.is_empty() {
+                            leaf(mut v, "span", "text-muted-foreground text-xs", "Not declared")
+                        }
+                    }
+                }
+            } else if !g.models.is_empty() {
+                let shown = std.num.min(g.models.len(), 4)
+                box(mut v, "space-y-1.5") { v =>
+                    leaf(mut v, "div", SMALL_NOTE, "Models")
+                    box(mut v, "flex flex-wrap gap-1") { v =>
+                        for n in 0..shown {
+                            v.span { v =>
+                                v.class(MODEL_TAG)
+                                v.attr("data-slot", "badge")
+                                v.attr("data-variant", "outline")
+                                v.attr("title", g.models[n])
+                                leaf(mut v, "span", "min-w-0 truncate", g.models[n])
+                            }
+                        }
+                        if g.models.len() > shown {
+                            v.span { v =>
+                                v.class(MODEL_MORE)
+                                v.attr("data-slot", "badge")
+                                v.attr("data-variant", "secondary")
+                                v.attr("title", joined(g.models[shown..g.models.len()].to_vec(), ", "))
+                                v.text("+${g.models.len() - shown}")
+                            }
+                        }
+                    }
+                }
+            }
+            box(mut v, "mt-auto flex items-center justify-between gap-2 border-t pt-2") { v =>
+                leaf(mut v, "span", SMALL_NOTE, "Enabled")
+                gear_switch(i, g, mut v)
+            }
+        }
+    }
+}
+
+priv fn gear_table(s: State, here: Vec<u64>, mut v: web.View<Msg>) {
+    v.table { v =>
+        v.class(TABLE)
+        v.attr("data-slot", "table")
+        v.attr("style", s.table_style("gear"))
+        v.el("colgroup") { v =>
+            for w in s.column_widths("gear") {
+                v.el("col") { v =>
+                    v.attr("style", "width: $w;")
+                }
+            }
+        }
+        v.thead { v =>
+            v.class(THEAD)
+            v.attr("data-slot", "table-header")
+            v.tr { v =>
+                v.class(HEAD_ROW)
+                v.attr("data-slot", "table-row")
+                for n in 0..GEAR_COLUMNS.len() {
+                    let name = GEAR_COLUMNS[n].0
+                    if !s.hides_column("gear", name) {
+                        if n < 2 {
+                            v.th { v =>
+                                v.class(TH)
+                                v.attr("data-slot", "table-head")
+                                box(mut v, "flex items-center space-x-2") { v =>
+                                    v.button { v =>
+                                        v.class(SORT_HEAD)
+                                        v.attr("type", "button")
+                                        v.attr("id", "menu-gear-order-$n")
+                                        v.attr("data-slot", "dropdown-menu-trigger")
+                                        v.on_click(.OpenMenu(.GearOrder(n)))
+                                        leaf(mut v, "span", "", name)
+                                        icon(mut v, if s.gears.sort != n.to_i64() { "chevrons-up-down" } else if s.gears.sort_up { "arrow-up" } else { "arrow-down" }, "24", "ms-2 h-4 w-4")
+                                    }
+                                }
+                            }
+                        } else {
+                            plain_th(name, mut v)
+                        }
+                    }
+                }
+                v.th { v =>
+                    v.class(TH)
+                    v.attr("data-slot", "table-head")
+                }
+            }
+        }
+        v.tbody { v =>
+            v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+            v.attr("data-slot", "table-body")
+            if here.is_empty() {
+                table_note(s, "No plugins of this kind", "Upload a JavaScript plugin.", mut v)
+            }
+            for i in here {
+                let g = s.gears.rows[i]
+                v.tr { v =>
+                    v.class(HEAD_ROW)
+                    v.key("gear-${g.key}")
+                    v.attr("data-slot", "table-row")
+                    for (name, _) in GEAR_COLUMNS {
+                        if !s.hides_column("gear", name) {
+                            v.td { v =>
+                                v.class(TD)
+                                v.attr("data-slot", "table-cell")
+                                gear_cell(s, i, g, name, mut v)
+                            }
+                        }
+                    }
+                    v.td { v =>
+                        v.class(TD)
+                        v.attr("data-slot", "table-cell")
+                        gear_dots(i, mut v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn gear_cell(s: State, i: u64, g: GearRow, name: str, mut v: web.View<Msg>) {
+    match name {
+        "Plugin" => {
+            v.div { v =>
+                v.class("flex min-w-0 items-center gap-2")
+                v.attr("title", s.worded(g.about))
+                span(mut v, "shrink-0") { v =>
+                    own_logo(g, 18, mut v)
+                }
+                gear_title(s, g, s.gear_name(g), mut v)
+            }
+        }
+        "Active version" => {
+            leaf(mut v, "span", "font-mono text-xs", if g.version.is_empty() { "—" } else { g.version.clone() })
+        }
+        "Source" => {
+            gear_source(s, g, mut v)
+        }
+        "Channel type" => {
+            box(mut v, "flex flex-wrap items-center gap-1.5") { v =>
+                if !g.kinds.is_empty() {
+                    span(mut v, "text-xs") { v =>
+                        v.text(provider_name(g.kinds[0]))
+                        for kind in g.kinds {
+                            leaf(mut v, "span", "text-muted-foreground ml-1", "#$kind")
+                        }
+                    }
+                }
+                if g.kinds.is_empty() && !g.parts[2] {
+                    leaf(mut v, "span", "text-xs", "Task Plugin")
+                }
+                part_badges(g, 0, mut v)
+            }
+        }
+        "Models" => {
+            v.text({"${g.models.len()}"})
+        }
+        "Enabled" => {
+            gear_switch(i, g, mut v)
+        }
+        _ => {
+            gear_status(g, mut v)
+        }
+    }
+}
+
+// ── Menus ────────────────────────────────────────────────────────────────────
+
+pub fn draw_gear_menu(s: State, mut v: web.View<Msg>) {
+    let d = s.gears
+    match s.menu {
+        .GearRow(i) => {
+            let mine = i < d.rows.len() && d.rows[i].source != "factory"
+            v.div { v =>
+                v.class("isolate z-50 outline-none")
+                v.attr("style", s.popup_style(true, false))
+                v.div { v =>
+                    v.class(MENU_SMALL)
+                    v.attr("role", "menu")
+                    if true { v.attr("data-open", "") }
+                    v.attr("data-side", "bottom")
+                    v.attr("data-slot", "dropdown-menu-content")
+                    menu_row(.Gear(.Details(i)), "eye", "Details", false, mut v)
+                    menu_row(.Gear(.Upload(i)), "upload", "Upload new version", false, mut v)
+                    if mine {
+                        menu_row(.Gear(.Drop(i)), "trash2", "Delete active custom version", true, mut v)
+                    } else {
+                        v.div { v =>
+                            v.class(MENU_ITEM)
+                            v.attr("role", "menuitem")
+                            v.attr("aria-disabled", "true")
+                            v.attr("data-disabled", "")
+                            v.attr("data-slot", "dropdown-menu-item")
+                            v.attr("data-variant", "destructive")
+                            icon(mut v, "trash2", "24", "")
+                            v.text("Delete active custom version")
+                        }
+                    }
+                }
+            }
+        }
+        .GearHelp => {
+            v.div { v =>
+                v.class("isolate z-50")
+                v.attr("style", if s.mobile { "${s.popup_style(false, false)} left: 5px;" } else { s.popup_style(true, false) })
+                v.div { v =>
+                    v.class(NODE_POPUP)
+                    if true { v.attr("data-open", "") }
+                    v.attr("data-side", "bottom")
+                    v.attr("data-align", "end")
+                    v.attr("role", "dialog")
+                    v.attr("data-slot", "popover-content")
+                    box(mut v, "space-y-2 text-sm") { v =>
+                        leaf(mut v, "p", "font-medium", "Enable plugins")
+                        leaf(mut v, "p", "text-muted-foreground", "Turn this off to stop plugin tasks and channels. Request processing keeps running.")
+                        leaf(mut v, "p", "font-medium", "Built-in and custom plugins")
+                        leaf(mut v, "p", "text-muted-foreground", "A custom version replaces the built-in plugin of the same name. Deleting or turning off the custom version brings the built-in one back.")
+                    }
+                }
+            }
+        }
+        .GearOrder(n) => {
+            v.div { v =>
+                v.class("isolate z-50 outline-none")
+                v.attr("style", s.popup_style(false, false))
+                v.div { v =>
+                    v.class(MENU_192)
+                    v.attr("role", "menu")
+                    if true { v.attr("data-open", "") }
+                    v.attr("data-side", "bottom")
+                    v.attr("data-slot", "dropdown-menu-content")
+                    v.attr("style", "width: auto; min-width: 8rem;")
+                    sort_line(.Gear(.Sort(n, true)), "arrow-up", "Asc", mut v)
+                    sort_line(.Gear(.Sort(n, false)), "arrow-down", "Desc", mut v)
+                }
+            }
+        }
+        .GearSite => {
+            let places = s.gear_places()
+            v.div { v =>
+                v.class("isolate z-50 outline-none")
+                v.attr("style", s.popup_style(true, false))
+                v.div { v =>
+                    v.class(MENU_192)
+                    v.attr("role", "menu")
+                    if true { v.attr("data-open", "") }
+                    v.attr("data-side", "bottom")
+                    v.attr("data-slot", "dropdown-menu-content")
+                    v.attr("style", "width: auto; min-width: 14rem;")
+                    for n in 0..places.len() {
+                        select_row(.Gear(.Place(n)), places[n].label, d.market == n, mut v)
+                    }
+                    menu_line(mut v)
+                    menu_row(.Gear(.Sources), "settings2", "Manage sources", false, mut v)
+                }
+            }
+        }
+        _ => {
+            v.div { v =>
+                v.class("isolate z-50")
+                v.attr("style", s.popup_style(false, false))
+                v.div { v =>
+                    v.class(COMBO_POPUP)
+                    if true { v.attr("data-open", "") }
+                    v.attr("data-side", "bottom")
+                    v.attr("data-align", "start")
+                    v.attr("role", "presentation")
+                    v.attr("data-slot", "combobox-content")
+                    v.div { v =>
+                        v.class(COMBO_LIST)
+                        v.attr("role", "listbox")
+                        v.attr("data-slot", "combobox-list")
+                        if s.menu == Menu.GearHook {
+                            for n in 0..GEAR_HOOKS.len() {
+                                gear_choice(.Gear(.Hook(n)), GEAR_HOOKS[n], n == d.hook, mut v)
+                            }
+                        } else {
+                            let any = false
+                            for n in 0..d.versions.len() {
+                                if !d.versions[n].active {
+                                    any = true
+                                    gear_choice(.Gear(.Against(n)), d.versions[n].version, d.versions[n].version == d.against, mut v)
+                                }
+                            }
+                            if !any {
+                                v.div { v =>
+                                    v.class("text-muted-foreground flex w-full justify-center py-2 text-center text-sm")
+                                    v.attr("data-slot", "combobox-empty")
+                                    v.text("No results found.")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn gear_choice(msg: Msg, label: str, on: bool, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(TEST_ITEM)
+        v.attr("role", "option")
+        v.attr("aria-selected", if on { "true" } else { "false" })
+        if on { v.attr("data-selected", "") }
+        v.attr("data-slot", "combobox-item")
+        v.on_click(msg)
+        leaf(mut v, "span", "min-w-0 break-words", label)
+        if on {
+            v.span { v =>
+                v.class(SELECT_TICK)
+                v.attr("aria-hidden", "true")
+                icon(mut v, "tick", "24", "pointer-events-none")
+            }
+        }
+    }
+}
+
+// ── Questions ────────────────────────────────────────────────────────────────
+
+pub fn draw_gear_question(s: State, mut v: web.View<Msg>) {
+    let d = s.gears
+    let g = d.row()
+    let on = s.dialog == Dialog.GearSwitch && d.wanted
+    let title = match s.dialog { .GearsOff => "Turn off plugin tasks and channels?", .GearSwitch => if on { "Enable plugin?" } else { "Disable plugin?" }, .GearDrop => "Delete plugin version?", _ => "Plugin is still in use" }
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "alert-dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "alertdialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", title)
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "alert-dialog-content")
+        v.attr("data-size", "default")
+        v.div { v =>
+            v.class(DIALOG_HEAD)
+            v.attr("data-slot", "alert-dialog-header")
+            v.h2 { v =>
+                v.class(DIALOG_TITLE)
+                v.attr("data-slot", "alert-dialog-title")
+                v.text(title)
+            }
+            v.div { v =>
+                v.class(DIALOG_TEXT)
+                v.attr("data-slot", "alert-dialog-description")
+                match s.dialog {
+                    .GearsOff => {
+                        box(mut v, "space-y-2") { v =>
+                            leaf(mut v, "p", "", "Plugin tasks and channels stop at once. Unfinished tasks end when they time out. Request processing keeps running.")
+                            v.ul { v =>
+                                v.class("list-disc pl-5")
+                                for r in d.rows {
+                                    if r.source == "override" {
+                                        leaf(mut v, "li", "", "${s.gear_name(r)} (${r.key}): ${s.say("{{channels}} channels, {{tasks}} in-flight tasks", [("channels", "${r.channels}"), ("tasks", "${r.open}")])}")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .GearSwitch => {
+                        v.text(s.say(if on { "Are you sure you want to enable plugin {{name}} ({{key}})?" } else { "Disable plugin {{name}} ({{key}})? Requests using this plugin may be affected." }, [("name", s.gear_name(g)), ("key", g.key.clone())]))
+                    }
+                    .GearDrop => {
+                        v.text({if g.builtin.is_empty() { "Channels that use this plugin stop working after it is deleted or turned off." } else { "After deleting it, the built-in plugin of the same name takes over." }})
+                    }
+                    _ => {
+                        box(mut v, "space-y-2") { v =>
+                            leaf(mut v, "p", "", s.say("{{count}} enabled channels and {{tasks}} in-flight tasks still use this plugin.", [("count", "${d.users.len()}"), ("tasks", "${d.open}")]))
+                            if !d.users.is_empty() {
+                                v.ul { v =>
+                                    v.class("list-disc pl-5")
+                                    for one in d.users {
+                                        leaf(mut v, "li", "", one)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if s.dialog == Dialog.GearUsed && !d.dropping && !d.users.is_empty() {
+            box(mut v, "flex") { v =>
+                v.button { v =>
+                    v.class(BTN_OUTLINE)
+                    v.attr("type", "button")
+                    v.attr("id", "gear-cascade")
+                    v.attr("data-slot", "button")
+                    v.disabled(s.busy)
+                    v.on_click(.Gear(.Cascade))
+                    v.text("Cascade disable channels")
+                }
+            }
+        }
+        v.div { v =>
+            v.class(DIALOG_FOOT)
+            v.attr("data-slot", "alert-dialog-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "alert-dialog-cancel")
+                v.disabled(s.busy)
+                v.on_click(.CloseDialog)
+                v.text("Cancel")
+            }
+            if s.dialog == Dialog.GearUsed {
+                v.button { v =>
+                    v.class(BTN_DANGER)
+                    v.attr("type", "button")
+                    v.attr("id", "gear-force")
+                    v.attr("data-slot", "button")
+                    v.disabled(s.busy)
+                    v.on_click(.Gear(.Force))
+                    v.text("Force operation")
+                }
+            } else {
+                v.button { v =>
+                    v.class(if on { BTN_PRIMARY } else { BTN_DANGER })
+                    v.attr("type", "button")
+                    v.attr("id", "confirm-delete")
+                    v.attr("data-slot", "button")
+                    v.disabled(s.busy)
+                    v.on_click(.ConfirmDelete)
+                    v.text(if on { "Enable" } else if s.dialog == Dialog.GearDrop { "Delete" } else { "Disable" })
+                }
+            }
+        }
+    }
+}
+
+// ── The drawer ───────────────────────────────────────────────────────────────
+
+pub fn draw_gear_sheet(s: State, mut v: web.View<Msg>) {
+    let d = s.gears
+    let g = if d.detail is .Some(x) { GearRow { source: d.row().source, has_icon: d.row().has_icon, ..x.row.clone() } } else { d.row() }
+    let about = s.worded(g.about)
+    v.div { v =>
+        v.class(OVERLAY_SHEET)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "sheet-overlay")
+        v.on_click(.CloseSheet)
+    }
+    v.div { v =>
+        v.class(GEAR_SHEET)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", s.gear_name(g))
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "sheet-content")
+        v.attr("data-side", "right")
+        v.div { v =>
+            v.class("flex flex-col shrink-0 gap-2 border-b p-4 pr-12 sm:p-6 sm:pr-14")
+            v.attr("data-slot", "sheet-header")
+            v.h2 { v =>
+                v.class("text-foreground text-base font-medium flex min-w-0 items-start gap-3")
+                v.attr("data-slot", "sheet-title")
+                span(mut v, "shrink-0") { v =>
+                    own_logo(g, 32, mut v)
+                }
+                leaf(mut v, "span", "min-w-0 text-lg font-semibold break-words", s.gear_name(g))
+            }
+            box(mut v, "flex min-w-0 items-center gap-1") { v =>
+                leaf(mut v, "span", "text-muted-foreground min-w-0 font-mono text-xs break-all", g.key)
+                gear_copy(COPY_CODE, "Copy plugin key", g.key, mut v)
+                v.span { v =>
+                    v.class(GEAR_VERSION)
+                    v.attr("data-slot", "badge")
+                    v.attr("data-variant", "secondary")
+                    v.text(g.version)
+                }
+            }
+            if g.parts[1] || g.parts[2] || g.login {
+                box(mut v, "flex flex-wrap items-center gap-1.5") { v =>
+                    part_badges(g, 0, mut v)
+                }
+            }
+            v.p { v =>
+                v.class("text-muted-foreground max-h-24 overflow-y-auto text-xs leading-relaxed break-words")
+                v.attr("data-slot", "sheet-description")
+                v.text(if about.is_empty() { "Not declared" } else { about })
+            }
+        }
+        v.div { v =>
+            v.class("group/tabs flex data-horizontal:flex-col min-h-0 min-w-0 flex-1 gap-0")
+            v.attr("data-orientation", "horizontal")
+            if true { v.attr("data-horizontal", "") }
+            v.attr("data-slot", "tabs")
+            box(mut v, "shrink-0 overflow-x-auto border-b px-4 sm:px-6") { v =>
+                v.div { v =>
+                    v.class(GEAR_SHEET_TABS)
+                    v.attr("data-orientation", "horizontal")
+                    v.attr("role", "tablist")
+                    v.attr("data-slot", "tabs-list")
+                    v.attr("data-variant", "line")
+                    v.attr("aria-label", "Plugin details")
+                    for n in 0..GEAR_TABS.len() {
+                        if g.parts[0] || (n != 1 && n != 5) {
+                            gear_tab(GEAR_TABS[n], n == d.tab, .Gear(.Tab(n)), mut v)
+                        }
+                    }
+                }
+            }
+            v.div { v =>
+                v.class(if d.tab == 4 { GEAR_PANEL_APART } else { GEAR_PANEL })
+                v.attr("id", "gear-panel")
+                v.key("gear-tab-${d.tab}")
+                v.attr("role", "tabpanel")
+                v.attr("data-slot", "tabs-content")
+                let problem = if d.tab == 3 || (d.tab == 4 && d.detail_problem.is_empty()) { d.versions_problem } else { d.detail_problem }
+                if d.tab == 5 {
+                    gear_box(s, mut v)
+                } else if !problem.is_empty() {
+                    gear_trouble(problem, mut v)
+                } else if (d.detail is .None && d.tab != 3) || (!d.versions_ready && d.tab >= 3) {
+                    box(mut v, "flex min-h-[300px] items-center justify-center") { v =>
+                        icon(mut v, "loader-circle", "24", "text-muted-foreground h-6 w-6 animate-spin")
+                    }
+                } else if d.tab == 3 {
+                    gear_versions(s, mut v)
+                } else if d.detail is .Some(x) {
+                    if d.tab == 0 {
+                        gear_overview(s, x, mut v)
+                    } else if d.tab == 1 {
+                        gear_billing(s, x, mut v)
+                    } else if d.tab == 2 {
+                        gear_code(s, mut v)
+                    } else {
+                        gear_changes(s, mut v)
+                    }
+                }
+            }
+        }
+        sheet_x(mut v)
+    }
+}
+
+priv fn gear_copy(class: str, label: str, text: str, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(class)
+        v.attr("type", "button")
+        v.attr("data-slot", "button")
+        v.attr("data-bw-hook", "copy")
+        v.attr("data-copy", text)
+        v.attr("aria-label", label)
+        icon(mut v, "copy", "24", "size-3.5")
+    }
+}
+
+priv fn gear_empty(title: str, text: str, mut v: web.View<Msg>) {
+    box(mut v, "") { v =>
+        v.div { v =>
+            v.class(EMPTY_TALL)
+            v.attr("data-slot", "empty")
+            v.div { v =>
+                v.class("flex max-w-sm flex-col items-center gap-2")
+                v.attr("data-slot", "empty-header")
+                v.div { v =>
+                    v.class(EMPTY_ICON)
+                    v.attr("data-slot", "empty-icon")
+                    v.attr("data-variant", "icon")
+                    icon(mut v, "database", "24", "size-6")
+                }
+                v.div { v =>
+                    v.class("text-sm font-medium tracking-tight")
+                    v.attr("data-slot", "empty-title")
+                    v.text(title)
+                }
+                if !text.is_empty() {
+                    v.div { v =>
+                        v.class("text-muted-foreground text-sm")
+                        v.attr("data-slot", "empty-description")
+                        v.text(text)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn gear_trouble(problem: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(EMPTY_TALL)
+        v.attr("role", "alert")
+        v.attr("data-slot", "empty")
+        v.div { v =>
+            v.class("flex max-w-sm flex-col items-center gap-2")
+            v.attr("data-slot", "empty-header")
+            v.div { v =>
+                v.class(EMPTY_ICON)
+                v.attr("data-slot", "empty-icon")
+                v.attr("data-variant", "icon")
+                icon(mut v, "triangle-alert", "24", "size-6")
+            }
+            v.div { v =>
+                v.class("text-sm font-medium tracking-tight")
+                v.attr("data-slot", "empty-title")
+                v.text("Something went wrong")
+            }
+            v.div { v =>
+                v.class("text-muted-foreground text-sm")
+                v.attr("data-slot", "empty-description")
+                v.text(problem)
+            }
+        }
+        v.button { v =>
+            v.class(BTN_SMALL)
+            v.attr("type", "button")
+            v.attr("data-slot", "button")
+            v.on_click(.Gear(.Retry))
+            v.text("Retry")
+        }
+    }
+}
+
+priv fn gear_fact(wide: bool, label: str, text: str, mut v: web.View<Msg>) {
+    box(mut v, if wide { "min-w-0 space-y-1 sm:col-span-2" } else { "min-w-0 space-y-1" }) { v =>
+        leaf(mut v, "dt", "text-muted-foreground text-xs", label)
+        leaf(mut v, "dd", "text-sm break-words", text)
+    }
+}
+
+priv fn gear_overview(s: State, x: GearDetail, mut v: web.View<Msg>) {
+    let m = x.meta
+    let g = x.row
+    let base = m.text("baseUrl")
+    box(mut v, "min-w-0 space-y-4") { v =>
+        v.section { v =>
+            v.class("rounded-lg border p-4")
+            v.attr("aria-label", "Plugin metadata")
+            leaf(mut v, "h3", "mb-4 text-sm font-semibold", "Plugin metadata")
+            v.el("dl") { v =>
+                v.class("grid gap-x-6 gap-y-4 sm:grid-cols-2")
+                gear_fact(false, "Sort priority", "${m.num("sortPriority")}", mut v)
+                if g.parts[0] {
+                    gear_fact(false, "Fetch mode", if m.text("fetchMode").is_empty() { "Not declared" } else { m.text("fetchMode") }, mut v)
+                }
+                if g.parts[0] || g.parts[1] {
+                    gear_fact(false, "Channel types", if g.kinds.is_empty() { "Task Plugin" } else { gear_kinds(g.kinds) }, mut v)
+                }
+                box(mut v, "min-w-0 space-y-1") { v =>
+                    leaf(mut v, "dt", "text-muted-foreground text-xs", "Plugin website")
+                    v.el("dd") { v =>
+                        if web_address(g.website) {
+                            website_link(g.website, g.website, "external-link", mut v)
+                        } else {
+                            leaf(mut v, "span", "text-sm", "Not declared")
+                        }
+                    }
+                }
+                if g.parts[0] || g.parts[1] {
+                    box(mut v, "min-w-0 space-y-1 sm:col-span-2") { v =>
+                        leaf(mut v, "dt", "text-muted-foreground text-xs", "Default base URL")
+                        v.el("dd") { v =>
+                            v.class("flex items-start gap-2")
+                            leaf(mut v, "span", "min-w-0 flex-1 pt-1 font-mono text-xs break-all", if base.is_empty() { "Not declared" } else { base.clone() })
+                            if !base.is_empty() {
+                                gear_copy(COPY_CODE, "Copy default base URL", base, mut v)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if g.parts[2] {
+            gear_stages(s, x, mut v)
+        }
+        if g.parts[0] || g.parts[1] {
+            v.section { v =>
+                v.class("rounded-lg border p-4")
+                v.attr("aria-label", "Models")
+                box(mut v, "mb-3 flex items-center gap-2") { v =>
+                    leaf(mut v, "h3", "text-sm font-semibold", "Models")
+                    v.span { v =>
+                        v.class(CURRENT_BADGE)
+                        v.attr("data-slot", "badge")
+                        v.attr("data-variant", "secondary")
+                        v.text("${g.models.len()}")
+                    }
+                    if !g.models.is_empty() {
+                        gear_copy(ICON_END, "Copy all models", joined(g.models, ","), mut v)
+                    }
+                }
+                if g.models.is_empty() {
+                    leaf(mut v, "p", "text-muted-foreground text-sm", "Not declared")
+                } else {
+                    box(mut v, "min-w-0 space-y-2") { v =>
+                        box(mut v, "flex flex-wrap gap-1.5") { v =>
+                            for name in g.models {
+                                v.span { v =>
+                                    v.class(MODEL_LINE)
+                                    v.attr("data-slot", "badge")
+                                    v.attr("data-variant", "secondary")
+                                    v.text(name)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            v.section { v =>
+                v.class("rounded-lg border p-4")
+                v.attr("aria-label", "Endpoints")
+                gear_doors(s, m, g.key, x.skipped, "Endpoints", false, mut v)
+            }
+        }
+    }
+}
+
+priv fn gear_models(s: State, n: u64, models: Vec<str>, mut v: web.View<Msg>) {
+    let open = s.gears.models_open.contains(n)
+    let shown = std.num.min(models.len(), 6)
+    box(mut v, "min-w-0 space-y-2") { v =>
+        box(mut v, "flex flex-wrap gap-1.5") { v =>
+            for i in 0..shown {
+                v.span { v =>
+                    v.class(MODEL_LINE)
+                    v.attr("data-slot", "badge")
+                    v.attr("data-variant", "secondary")
+                    v.text(models[i])
+                }
+            }
+        }
+        if models.len() > shown {
+            v.div { v =>
+                v.attr("data-slot", "collapsible")
+                v.button { v =>
+                    v.class(MORE_OPENER)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "collapsible-trigger")
+                    v.attr("aria-expanded", if open { "true" } else { "false" })
+                    v.on_click(.Gear(.Models(n)))
+                    v.text(s.say("More models ({{count}})", [("count", "${models.len() - shown}")]))
+                    icon(mut v, "chevron-down", "24", "size-3 shrink-0")
+                }
+                if open {
+                    box(mut v, "flex flex-wrap gap-1.5 pt-2") { v =>
+                        for i in shown..models.len() {
+                            v.span { v =>
+                                v.class(MODEL_LINE)
+                                v.attr("data-slot", "badge")
+                                v.attr("data-variant", "secondary")
+                                v.text(models[i])
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn gear_reach(s: State, n: u64, models: Vec<str>, mut v: web.View<Msg>) {
+    let open = s.gears.models_open.contains(n)
+    v.button { v =>
+        v.class(SMALL_OPENER)
+        v.attr("type", "button")
+        v.attr("aria-expanded", if open { "true" } else { "false" })
+        v.attr("data-slot", "popover-trigger")
+        v.on_click(.Gear(.Models(n)))
+        v.text("Model scope")
+        icon(mut v, "chevron-down", "24", "size-3")
+    }
+    if open {
+        v.ul { v =>
+            v.class("w-full space-y-1 font-mono text-xs")
+            for name in models {
+                leaf(mut v, "li", "break-all", name)
+            }
+        }
+    }
+}
+
+priv fn gear_stages(s: State, x: GearDetail, mut v: web.View<Msg>) {
+    let fields = bag(bag(x.meta.raw("configSchema")).raw("properties")).fields
+    let scope = x.meta.raw("scope")
+    v.section { v =>
+        v.class("space-y-4 rounded-lg border p-4")
+        v.attr("aria-label", "Request processing")
+        leaf(mut v, "h3", "text-sm font-semibold", "Request processing")
+        box(mut v, "space-y-2") { v =>
+            leaf(mut v, "h4", "text-muted-foreground text-xs", "When it runs")
+            if x.row.stages.is_empty() {
+                leaf(mut v, "p", "text-sm", "Not declared")
+            } else {
+                v.ol { v =>
+                    v.class("list-decimal space-y-1 pl-5 text-sm")
+                    for stage in x.row.stages {
+                        leaf(mut v, "li", "", stage_name(stage))
+                    }
+                }
+            }
+        }
+        if !scope.is_empty() {
+            let sc = bag(scope)
+            let kinds = json_items(sc.raw("channel_types"))
+            let models = sc.texts("models")
+            box(mut v, "space-y-2") { v =>
+                leaf(mut v, "h4", "text-muted-foreground text-xs", "Where the plugin suggests")
+                box(mut v, "space-y-1.5 text-sm") { v =>
+                    box(mut v, "flex flex-wrap items-center gap-x-3 gap-y-1") { v =>
+                        leaf(mut v, "span", "text-muted-foreground shrink-0", "Channels")
+                        if kinds.is_empty() {
+                            leaf(mut v, "span", "", "All channels")
+                        }
+                        for one in kinds {
+                            span(mut v, "inline-flex items-center gap-1.5") { v =>
+                                icon(mut v, provider_icon(std.num.parse_i64(one) ?? 0), "16", "")
+                                v.text(provider_name(std.num.parse_i64(one) ?? 0))
+                            }
+                        }
+                    }
+                    box(mut v, "flex flex-wrap items-center gap-x-3 gap-y-1") { v =>
+                        leaf(mut v, "span", "text-muted-foreground shrink-0", "Models")
+                        if models.is_empty() {
+                            leaf(mut v, "span", "", "All models")
+                        }
+                        for one in models {
+                            if one.starts_with("re:") {
+                                span(mut v, "inline-flex min-w-0 items-center gap-1.5") { v =>
+                                    v.span { v =>
+                                        v.class(BADGE_OUTLINE)
+                                        v.attr("data-slot", "badge")
+                                        v.attr("data-variant", "outline")
+                                        v.text("Regex")
+                                    }
+                                    leaf(mut v, "code", "break-all whitespace-pre-wrap", one)
+                                }
+                            } else {
+                                leaf(mut v, "span", "inline-flex items-center gap-1.5", one)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        box(mut v, "space-y-2") { v =>
+            leaf(mut v, "h4", "text-muted-foreground text-xs", "Settings")
+            if fields.is_empty() {
+                leaf(mut v, "p", "text-sm", "This plugin has no settings.")
+            } else {
+                v.div { v =>
+                    v.class("relative w-full overflow-x-auto overflow-y-hidden")
+                    v.attr("data-slot", "table-container")
+                    v.table { v =>
+                        v.class(TABLE)
+                        v.attr("data-slot", "table")
+                        v.attr("aria-label", "Settings")
+                        v.thead { v =>
+                            v.class("[&_tr]:border-b")
+                            v.attr("data-slot", "table-header")
+                            v.tr { v =>
+                                v.class(HEAD_ROW)
+                                v.attr("data-slot", "table-row")
+                                for name in ["Name", "Type", "Default"] {
+                                    v.th { v =>
+                                        v.class(GEAR_TH)
+                                        v.attr("data-slot", "table-head")
+                                        v.text(name)
+                                    }
+                                }
+                            }
+                        }
+                        v.tbody { v =>
+                            v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+                            v.attr("data-slot", "table-body")
+                            for (name, raw) in fields {
+                                let f = bag(raw)
+                                let title = s.worded(f.raw("title"))
+                                let about = s.worded(f.raw("description"))
+                                v.tr { v =>
+                                    v.class(HEAD_ROW)
+                                    v.attr("data-slot", "table-row")
+                                    v.td { v =>
+                                        v.class("p-2 align-middle [&:has([role=checkbox])]:pr-0 max-w-72 break-words whitespace-normal")
+                                        v.attr("data-slot", "table-cell")
+                                        leaf(mut v, "div", "font-medium", if title.is_empty() { name.clone() } else { title })
+                                        if !about.is_empty() {
+                                            leaf(mut v, "div", "text-muted-foreground text-xs", about)
+                                        }
+                                    }
+                                    v.td { v =>
+                                        v.class(GEAR_TD)
+                                        v.attr("data-slot", "table-cell")
+                                        v.text(setting_kind(f.text("type")))
+                                    }
+                                    v.td { v =>
+                                        v.class("p-2 align-middle [&:has([role=checkbox])]:pr-0 max-w-48 font-mono text-xs break-all whitespace-normal")
+                                        v.attr("data-slot", "table-cell")
+                                        v.text(if f.raw("default").is_empty() { "—" } else { f.raw("default") })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn gear_kinds(kinds: Vec<i64>) -> str {
+    let out: Vec<str> = []
+    for kind in kinds { out.push("${provider_name(kind)} (#$kind)") }
+    joined(out, ", ")
+}
+
+priv fn setting_kind(kind: str) -> str {
+    match kind { "string" => "Text", "number" => "Number", "integer" => "Whole number", "boolean" => "On or off", "array" => "List", "object" => "JSON", _ => kind.clone() }
+}
+
+/// The addresses a plugin answers. `notes`: also says what is missing, as before an upload.
+priv fn gear_doors(s: State, m: Bag, key: str, skipped: Vec<str>, title: str, notes: bool, mut v: web.View<Msg>) {
+    let claims = gear_claims(m.raw("protocols"))
+    let routes = gear_routes(m.raw("routes"))
+    let own: Vec<GearDoor> = []
+    let old: Vec<GearDoor> = []
+    for r in routes {
+        if own_address(key, r.path).is_empty() {
+            old.push(r.clone())
+        } else {
+            own.push(r.clone())
+        }
+    }
+    let vendor = !own.is_empty()
+    if !vendor {
+        own = old.clone()
+        old = []
+    }
+    box(mut v, "space-y-3") { v =>
+        leaf(mut v, "h3", "text-sm font-semibold", title)
+        if notes && claims.is_empty() {
+            leaf(mut v, "p", "text-muted-foreground text-xs", "${s.tr("Standard protocol interfaces")}: ${s.tr("Not declared by this plugin")}")
+        } else if claims.is_empty() && routes.is_empty() {
+            leaf(mut v, "p", "text-muted-foreground text-sm", "Not declared")
+        }
+        if !claims.is_empty() {
+            leaf(mut v, "p", "text-xs font-medium", "Standard protocol interfaces")
+        }
+        for i in 0..claims.len() {
+            let c = claims[i]
+            box(mut v, "bg-muted/30 space-y-1.5 rounded-md p-3") { v =>
+                box(mut v, "flex flex-wrap items-center gap-x-2 gap-y-1") { v =>
+                    leaf(mut v, "span", "text-muted-foreground min-w-0 font-mono text-xs break-all", c.name)
+                    if !c.models.is_empty() {
+                        gear_reach(s, 1000 + i, c.models, mut v)
+                    }
+                    if c.doors.is_empty() {
+                        gear_modes(c.modes, mut v)
+                    }
+                }
+                v.ul { v =>
+                    v.class("divide-y")
+                    for one in c.doors {
+                        v.li { v =>
+                            v.class("grid grid-cols-[3.5rem_minmax(0,1fr)_auto] items-start gap-2 py-2")
+                            gear_door(one.method, one.path, false, mut v) { v =>
+                                leaf(mut v, "span", "text-muted-foreground text-xs", one.what)
+                                if one.make {
+                                    gear_modes(c.modes, mut v)
+                                }
+                            }
+                            gear_copy(COPY_CODE, "Copy endpoint path", one.path, mut v)
+                        }
+                    }
+                }
+            }
+        }
+        if notes && routes.is_empty() {
+            leaf(mut v, "p", "text-muted-foreground text-xs", "${s.tr("Plugin-defined interfaces")}: ${s.tr("Not declared by this plugin")}")
+        }
+        if !routes.is_empty() {
+            box(mut v, "bg-muted/30 space-y-1.5 rounded-md p-3") { v =>
+                box(mut v, "flex flex-wrap items-center justify-between gap-2") { v =>
+                    leaf(mut v, "p", "text-muted-foreground text-xs", "Plugin-defined interfaces")
+                    if vendor {
+                        v.div { v =>
+                            v.class("group/toggle-group flex w-fit flex-row items-center gap-[--spacing(var(--gap))] rounded-lg data-[size=sm]:rounded-md")
+                            v.attr("role", "group")
+                            v.attr("aria-label", "Address format")
+                            v.attr("data-slot", "toggle-group")
+                            v.attr("data-variant", "outline")
+                            v.attr("data-size", "sm")
+                            v.attr("data-spacing", "2")
+                            v.attr("style", "--gap: 2;")
+                            v.button { v =>
+                                v.class(PATH_ITEM)
+                                v.attr("type", "button")
+                                v.attr("aria-pressed", if s.gears.own_paths { "false" } else { "true" })
+                                v.attr("data-slot", "toggle-group-item")
+                                v.attr("style", "font-family: inherit;")
+                                v.on_click(.Gear(.OwnPaths(false)))
+                                v.text("Vendor path")
+                            }
+                            v.button { v =>
+                                v.class(PATH_ITEM)
+                                v.attr("type", "button")
+                                v.attr("aria-pressed", if s.gears.own_paths { "true" } else { "false" })
+                                v.attr("data-slot", "toggle-group-item")
+                                v.on_click(.Gear(.OwnPaths(true)))
+                                v.text("/$key")
+                            }
+                        }
+                    }
+                }
+                v.ul { v =>
+                    v.class("divide-y")
+                    for i in 0..own.len() {
+                        gear_route(s, 2000 + i, key, own[i], skipped, vendor && s.gears.own_paths, mut v)
+                    }
+                }
+                if !old.is_empty() {
+                    v.div { v =>
+                        v.attr("data-slot", "collapsible")
+                        v.button { v =>
+                            v.class(SMALL_OPENER)
+                            v.attr("type", "button")
+                            v.attr("aria-expanded", if s.gears.old_open { "true" } else { "false" })
+                            v.attr("data-slot", "collapsible-trigger")
+                            v.on_click(.Gear(.OldPaths))
+                            v.text(s.say("Legacy addresses ({{count}})", [("count", "${old.len()}")]))
+                            icon(mut v, "chevron-down", "24", "size-3 transition-transform group-aria-expanded:rotate-180")
+                        }
+                        if s.gears.old_open {
+                            v.ul { v =>
+                                v.class("divide-y")
+                                for i in 0..old.len() {
+                                    gear_route(s, 3000 + i, key, old[i], skipped, false, mut v)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn gear_modes(modes: Vec<str>, mut v: web.View<Msg>) {
+    for mode in modes {
+        v.span { v =>
+            v.class(VERSION_BADGE)
+            v.attr("data-slot", "badge")
+            v.attr("data-variant", "secondary")
+            leaf(mut v, "span", "", mode)
+            leaf(mut v, "span", "font-sans", match mode { "stream" => "Streaming", "sync" => "Synchronous", "background" => "Background", _ => "" })
+        }
+    }
+}
+
+priv fn gear_route(s: State, n: u64, key: str, r: GearDoor, skipped: Vec<str>, own: bool, mut v: web.View<Msg>) {
+    let pinned = own_address(key, r.path)
+    let path = if own && !pinned.is_empty() { pinned.clone() } else { r.path.clone() }
+    let faint = path == r.path && skipped.contains("${r.method} ${r.path}")
+    v.li { v =>
+        v.class("grid grid-cols-[3.5rem_minmax(0,1fr)_auto] items-start gap-2 py-2")
+        gear_door(r.method, path, faint, mut v) { v =>
+            leaf(mut v, "span", "text-muted-foreground text-xs", r.what)
+            if !r.models.is_empty() {
+                gear_reach(s, n, r.models, mut v)
+            }
+            if faint && !pinned.is_empty() {
+                leaf(mut v, "span", "text-muted-foreground text-xs", s.say("Only served at the /{{key}} address", [("key", key.clone())]))
+            }
+        }
+        gear_copy(COPY_CODE, "Copy endpoint path", path, mut v)
+    }
+}
+
+priv fn gear_table_head(names: [str], mut v: web.View<Msg>) {
+    v.thead { v =>
+        v.class("[&_tr]:border-b")
+        v.attr("data-slot", "table-header")
+        v.tr { v =>
+            v.class(HEAD_ROW)
+            v.attr("data-slot", "table-row")
+            for name in names {
+                v.th { v =>
+                    v.class(GEAR_TH)
+                    v.attr("data-slot", "table-head")
+                    v.text(name)
+                }
+            }
+        }
+    }
+}
+
+priv fn gear_billing(s: State, x: GearDetail, mut v: web.View<Msg>) {
+    let profiles = json_items(x.meta.raw("usageProfiles"))
+    let schema = x.meta.raw("usageSchema")
+    let covered: Vec<str> = []
+    for one in profiles {
+        for name in bag(one).texts("models") {
+            covered.push(name.clone())
+        }
+    }
+    let rest: Vec<str> = []
+    for name in x.row.models {
+        if !covered.contains(name) {
+            rest.push(name.clone())
+        }
+    }
+    let plain = !bag(schema).fields.is_empty() && (profiles.is_empty() || !rest.is_empty())
+    box(mut v, "space-y-6") { v =>
+        if plain {
+            v.section { v =>
+                v.class("space-y-3")
+                v.attr("aria-label", "Default")
+                if !profiles.is_empty() {
+                    leaf(mut v, "h3", "text-sm font-medium", "Default")
+                    gear_models(s, 0, rest, mut v)
+                }
+                usage_table(s, schema, mut v)
+            }
+        }
+        for i in 0..profiles.len() {
+            let p = bag(profiles[i])
+            v.section { v =>
+                v.class("space-y-3")
+                v.attr("aria-label", joined(p.texts("models"), ", "))
+                gear_models(s, i + 1, p.texts("models"), mut v)
+                usage_table(s, p.raw("schema"), mut v)
+            }
+        }
+        if !plain && profiles.is_empty() {
+            gear_empty("No billing parameters declared", "", mut v)
+        }
+    }
+}
+
+priv fn usage_table(s: State, schema: str, mut v: web.View<Msg>) {
+    let fields = bag(schema).fields
+    let _ = fields.sort_by { a, b => a.0.cmp(b.0) }
+    box(mut v, "overflow-x-auto rounded-md border") { v =>
+        v.div { v =>
+            v.class("relative w-full overflow-x-auto overflow-y-hidden")
+            v.attr("data-slot", "table-container")
+            v.table { v =>
+                v.class(TABLE)
+                v.attr("data-slot", "table")
+                gear_table_head(["Name", "Type", "Unit", "Enum values", "Description"], mut v)
+                v.tbody { v =>
+                    v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+                    v.attr("data-slot", "table-body")
+                    for (name, raw) in fields {
+                        let f = bag(raw)
+                        let about = s.worded(f.raw("description"))
+                        v.tr { v =>
+                            v.class(HEAD_ROW)
+                            v.attr("data-slot", "table-row")
+                            v.td { v =>
+                                v.class(GEAR_TD_CODE)
+                                v.attr("data-slot", "table-cell")
+                                v.text(name)
+                            }
+                            v.td { v =>
+                                v.class(GEAR_TD)
+                                v.attr("data-slot", "table-cell")
+                                v.text(match f.text("type") { "number" => "Number", "boolean" => "Boolean", _ => "Enum" })
+                            }
+                            v.td { v =>
+                                v.class(GEAR_TD)
+                                v.attr("data-slot", "table-cell")
+                                v.text(usage_unit(s, f))
+                            }
+                            v.td { v =>
+                                v.class(GEAR_TD_CODE)
+                                v.attr("data-slot", "table-cell")
+                                v.text(usage_values(s, f))
+                            }
+                            v.td { v =>
+                                v.class("p-2 align-middle [&:has([role=checkbox])]:pr-0 min-w-48 break-words whitespace-normal")
+                                v.attr("data-slot", "table-cell")
+                                v.text(if about.is_empty() { "—" } else { about })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn usage_unit(s: State, f: Bag) -> str {
+    let own = s.worded(f.raw("unitLabel"))
+    if !own.is_empty() { return own }
+    match f.text("unit") { "second" => "Second", "count" => "Count", "token" => "token (unit)", "credit" => "credit", _ => "—" }
+}
+
+priv fn usage_values(s: State, f: Bag) -> str {
+    let labels = bag(f.raw("enumLabels"))
+    let out: Vec<str> = []
+    for value in f.texts("enum") {
+        let label = s.worded(labels.raw(value))
+        out.push(if label.is_empty() || label == value { value.clone() } else { "$value → $label" })
+    }
+    if out.is_empty() { "—" } else { joined(out, ", ") }
+}
+
+priv fn code_class(kind: u8) -> str {
+    match kind {
+        JS_WORD => "tok-keyword",
+        JS_TEXT => "tok-string",
+        JS_NUMBER => "tok-number",
+        JS_NOTE => "tok-comment",
+        JS_NAME => "tok-variableName tok-definition",
+        JS_FIELD => "tok-propertyName tok-definition",
+        _ => "",
+    }
+}
+
+priv fn edit_colour(kind: u8) -> str {
+    match kind {
+        JS_WORD => "color: rgb(198, 120, 221)",
+        JS_NUMBER => "color: rgb(209, 154, 102)",
+        JS_TEXT => "color: rgb(152, 195, 121)",
+        JS_NOTE => "color: var(--muted-foreground)",
+        _ => "",
+    }
+}
+
+/// The method and address of one line; `more` says what it is for.
+priv fn gear_door(method: str, path: str, faint: bool, mut v: web.View<Msg>, more: (mut web.View<Msg>) -> ()) {
+    v.span { v =>
+        v.class(VERB_BADGE)
+        v.attr("data-slot", "badge")
+        v.attr("data-variant", "outline")
+        v.text(method)
+    }
+    v.div { v =>
+        v.class("min-w-0 space-y-1.5 pt-1")
+        v.span { v =>
+            v.class(if faint { "block font-mono text-xs break-all text-muted-foreground" } else { "block font-mono text-xs break-all" })
+            v.text(path)
+        }
+        v.div { v =>
+            v.class("flex flex-wrap items-center gap-1.5")
+            more(mut v)
+        }
+    }
+}
+
+priv fn gear_code(s: State, mut v: web.View<Msg>) {
+    let d = s.gears
+    if d.lines.is_empty() {
+        gear_empty("No source available", "", mut v)
+    } else {
+        let end = std.num.min(d.shown_lines, d.lines.len())
+        v.div { v =>
+            v.class("$CODE_LOOK font-mono text-sm")
+            v.attr("role", "textbox")
+            v.attr("aria-readonly", "true")
+            v.attr("aria-multiline", "true")
+            v.attr("aria-label", "Plugin source")
+            v.attr("tabindex", "0")
+            v.attr("style", "overflow: auto; line-height: 23.1px; tab-size: 4; padding: 12px 0; background-image: linear-gradient(var(--border), var(--border)); background-size: 1px 100%; background-position: 41.6px 0; background-repeat: no-repeat;")
+            for i in 0..end {
+                v.div { v =>
+                    v.class("flex")
+                    v.key("line-$i")
+                    v.span { v =>
+                        v.class("text-muted-foreground shrink-0 text-right select-none")
+                        v.attr("aria-hidden", "true")
+                        v.attr("style", "box-sizing: border-box; width: 42.6px; padding: 0 4px 0 5px;")
+                        v.text("${i + 1}")
+                    }
+                    v.span { v =>
+                        v.class("min-w-0 flex-1 break-words whitespace-pre-wrap")
+                        v.attr("style", "padding: 0 12px; overflow-wrap: anywhere;")
+                        for (kind, text) in d.lines[i] {
+                            if kind == JS_PLAIN {
+                                v.text(text)
+                            } else {
+                                leaf(mut v, "span", code_class(kind), text)
+                            }
+                        }
+                    }
+                }
+            }
+            if end < d.lines.len() {
+                v.div { v =>
+                    v.class("h-6")
+                    v.key("more-$end")
+                    v.attr("data-bw-hook", "more")
+                }
+            }
+        }
+    }
+}
+
+priv fn gear_versions(s: State, mut v: web.View<Msg>) {
+    let d = s.gears
+    if d.versions.is_empty() {
+        gear_empty("No version history", "", mut v)
+    } else {
+        v.div { v =>
+            v.class("relative w-full overflow-x-auto overflow-y-hidden")
+            v.attr("data-slot", "table-container")
+            v.table { v =>
+                v.class(TABLE)
+                v.attr("data-slot", "table")
+                v.thead { v =>
+                    v.class("[&_tr]:border-b")
+                    v.attr("data-slot", "table-header")
+                    v.tr { v =>
+                        v.class(HEAD_ROW)
+                        v.attr("data-slot", "table-row")
+                        v.th { v =>
+                            v.class(GEAR_TH)
+                            v.attr("data-slot", "table-head")
+                            v.text("Version")
+                        }
+                        v.th { v =>
+                            v.class(GEAR_TH)
+                            v.attr("data-slot", "table-head")
+                            v.text("Remark")
+                        }
+                        v.th { v =>
+                            v.class(GEAR_TH)
+                            v.attr("data-slot", "table-head")
+                            v.text("Status")
+                        }
+                        v.th { v =>
+                            v.class("text-foreground h-10 px-2 align-middle font-medium whitespace-nowrap [&:has([role=checkbox])]:pr-0 text-right")
+                            v.attr("data-slot", "table-head")
+                            v.text("Actions")
+                        }
+                    }
+                }
+                v.tbody { v =>
+                    v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+                    v.attr("data-slot", "table-body")
+                    for i in 0..d.versions.len() {
+                        let x = d.versions[i]
+                        v.tr { v =>
+                            v.class(HEAD_ROW)
+                            v.key("version-${x.version}")
+                            v.attr("data-slot", "table-row")
+                            v.td { v =>
+                                v.class(GEAR_TD)
+                                v.attr("data-slot", "table-cell")
+                                v.text(x.version)
+                            }
+                            v.td { v =>
+                                v.class("p-2 align-middle [&:has([role=checkbox])]:pr-0 max-w-64 break-words whitespace-normal")
+                                v.attr("data-slot", "table-cell")
+                                v.text(if x.remark.is_empty() { "—" } else { x.remark.clone() })
+                            }
+                            v.td { v =>
+                                v.class(GEAR_TD)
+                                v.attr("data-slot", "table-cell")
+                                if x.active {
+                                    v.span { v =>
+                                        v.class(SOLID_BADGE)
+                                        v.attr("data-slot", "badge")
+                                        v.attr("data-variant", "default")
+                                        v.text("Active")
+                                    }
+                                } else {
+                                    v.text("—")
+                                }
+                            }
+                            v.td { v =>
+                                v.class("p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0 text-right")
+                                v.attr("data-slot", "table-cell")
+                                let off = x.active || s.busy
+                                v.button { v =>
+                                    v.class(BTN_SMALL)
+                                    v.attr("type", "button")
+                                    v.attr("data-slot", "button")
+                                    v.disabled(off)
+                                    v.on_click(.Gear(.Activate(i)))
+                                    icon(mut v, "rotate-ccw", "24", "")
+                                    v.text("Activate / Roll back")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn gear_combo(id: str, label: str, value: str, hint: str, menu: Menu, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(PICK_BOX)
+        v.attr("id", id)
+        v.attr("data-slot", "input-group")
+        v.attr("role", "group")
+        v.on_click(.OpenMenu(menu))
+        v.input { v =>
+            v.class(PICK_INPUT)
+            v.attr("type", "text")
+            v.attr("role", "combobox")
+            v.attr("readonly", "")
+            v.attr("data-slot", "input-group-control")
+            v.attr("aria-label", label)
+            v.attr("placeholder", hint)
+            v.prop_str("value", value)
+        }
+        v.div { v =>
+            v.class(PICK_END)
+            v.attr("role", "group")
+            v.attr("data-slot", "input-group-addon")
+            v.attr("data-align", "inline-end")
+            v.button { v =>
+                v.class(PICK_BUTTON)
+                v.attr("type", "button")
+                v.attr("data-slot", "input-group-button")
+                v.attr("aria-label", label)
+                v.attr("data-size", "icon-xs")
+                icon(mut v, "svg-1687", "24", "text-muted-foreground pointer-events-none size-4")
+            }
+        }
+    }
+}
+
+priv fn gear_changes(s: State, mut v: web.View<Msg>) {
+    let d = s.gears
+    if d.versions.is_empty() {
+        gear_empty("No version history", "", mut v)
+    } else {
+        box(mut v, "min-w-0") { v =>
+            gear_combo("menu-gear-against", "Select a version to compare", d.against, "Select a version to compare", .GearAgainst, mut v)
+        }
+        if d.against.is_empty() {
+            gear_empty("Select a version to compare", "", mut v)
+        } else if d.too_long {
+            gear_empty("Source diff", "These versions are too long to compare here.", mut v)
+        } else if d.changes is .Some(lines) {
+            let same = true
+            for one in lines {
+                if one.mark != " " {
+                    same = false
+                }
+            }
+            if same {
+                leaf(mut v, "p", "text-muted-foreground text-sm", "No source changes")
+            } else {
+                v.div { v =>
+                    v.class("max-h-96 overflow-auto rounded-md border font-mono text-xs")
+                    v.attr("aria-label", "Source diff")
+                    for one in lines {
+                        leaf(mut v, "div", match one.mark { "+" => "px-3 whitespace-pre bg-green-500/10 text-green-700 dark:text-green-300", "-" => "px-3 whitespace-pre bg-red-500/10 text-red-700 dark:text-red-300", _ => "px-3 whitespace-pre" }, "${one.mark} ${one.text}")
+                    }
+                }
+            }
+        } else {
+            box(mut v, "flex min-h-[300px] items-center justify-center") { v =>
+                icon(mut v, "loader-circle", "24", "text-muted-foreground h-6 w-6 animate-spin")
+            }
+        }
+    }
+}
+
+/// Code that can be changed: numbers at the left, a clear field over the coloured text.
+priv fn gear_editor(id: str, title: str, hint: str, value: str, bytes: str, low: str, coloured: bool, class: str, field: GearField, mut v: web.View<Msg>) {
+    let count = value.split("\n").len()
+    box(mut v, class) { v =>
+        box(mut v, "bg-muted/35 border-border/70 flex min-h-10 items-center gap-2 border-b px-2 py-1.5") { v =>
+            box(mut v, "min-w-0 flex-1") { v =>
+                leaf(mut v, "div", "text-muted-foreground truncate font-mono text-[11px] font-medium tracking-wide uppercase", title)
+            }
+            if !bytes.is_empty() {
+                box(mut v, "flex shrink-0 items-center gap-1") { v =>
+                    leaf(mut v, "span", "text-muted-foreground font-mono text-[11px]", bytes)
+                }
+            }
+        }
+        box(mut v, "relative min-w-0") { v =>
+            box(mut v, "code-block-scroll max-w-full overflow-auto p-0") { v =>
+                v.div { v =>
+                    v.class("font-mono")
+                    v.attr("style", "display: flex; min-height: $low; width: max-content; min-width: 100%; font-size: 13px; line-height: 24px; tab-size: 2;")
+                    v.pre { v =>
+                        v.class("text-muted-foreground select-none")
+                        v.attr("aria-hidden", "true")
+                        v.attr("style", "box-sizing: border-box; position: sticky; left: 0; z-index: 2; min-width: 56px; margin: 0; padding: 16px 32px 16px 0; text-align: right; font: inherit; background: color-mix(in oklab, var(--muted) 20%, var(--background));")
+                        v.text(code_numbers(count))
+                    }
+                    box(mut v, "relative flex-1") { v =>
+                        v.pre { v =>
+                            v.attr("aria-hidden", "true")
+                            v.attr("style", "margin: 0; min-height: 100%; box-sizing: border-box; padding: 16px 16px 16px 0; font: inherit; white-space: pre; pointer-events: none;")
+                            if value.is_empty() {
+                                v.span { v =>
+                                    v.attr("style", "color: rgb(136, 136, 136);")
+                                    v.text(hint)
+                                }
+                            } else if coloured && value.len() <= GEAR_COLOURED {
+                                for line in js_lines(value) {
+                                    for (kind, text) in line {
+                                        if edit_colour(kind).is_empty() {
+                                            v.text(text)
+                                        } else {
+                                            v.span { v =>
+                                                v.attr("style", edit_colour(kind))
+                                                v.text(text)
+                                            }
+                                        }
+                                    }
+                                    v.text({"\n"})
+                                }
+                            } else {
+                                v.text({"$value\n"})
+                            }
+                        }
+                        v.textarea { v =>
+                            v.class("outline-none")
+                            v.attr("id", id)
+                            v.attr("aria-label", title)
+                            v.attr("spellcheck", "false")
+                            v.attr("autocapitalize", "off")
+                            v.attr("autocomplete", "off")
+                            v.attr("wrap", "off")
+                            v.attr("style", "position: absolute; inset: 0; width: 100%; height: 100%; box-sizing: border-box; resize: none; overflow: hidden; border: 0; margin: 0; padding: 16px 16px 16px 0; font: inherit; tab-size: inherit; white-space: pre; background: none; color: transparent; caret-color: var(--foreground);")
+                            v.prop_str("value", value)
+                            v.on_input(.Type(.Gear(field)))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn code_numbers(count: u64) -> str {
+    let out = ""
+    for i in 1..count + 1 { out.push(if i == 1 { "1" } else { "\n$i" }) }
+    out
+}
+
+priv fn gear_box(s: State, mut v: web.View<Msg>) {
+    let d = s.gears
+    box(mut v, "flex flex-col gap-4") { v =>
+        box(mut v, "min-w-0") { v =>
+            gear_combo("menu-gear-hook", "Hook", GEAR_HOOKS[d.hook], "Search...", .GearHook, mut v)
+        }
+        gear_editor("gear-args", "Arguments JSON", "", d.args, "", "20rem", false, CODE_BLOCK, .Args, mut v)
+        v.button { v =>
+            v.class(BTN_PRIMARY)
+            v.attr("type", "button")
+            v.attr("id", "gear-run")
+            v.attr("data-slot", "button")
+            v.disabled(s.busy)
+            v.on_click(.Gear(.Run))
+            if s.busy {
+                icon(mut v, "loader-circle", "24", "animate-spin")
+                v.text("Running dry run")
+            } else {
+                icon(mut v, "play", "24", "")
+                v.text("Run dry run")
+            }
+        }
+        if !d.result.is_empty() {
+            v.div { v =>
+                v.class(CODE_BLOCK)
+                v.attr("id", "gear-result")
+                box(mut v, "bg-muted/35 border-border/70 flex min-h-10 items-center gap-2 border-b px-2 py-1.5") { v =>
+                    box(mut v, "min-w-0 flex-1") { v =>
+                        leaf(mut v, "div", "text-muted-foreground truncate font-mono text-[11px] font-medium tracking-wide uppercase", "Dry run result")
+                    }
+                    gear_copy(COPY_CODE, "Copy", d.result, mut v)
+                }
+                leaf(mut v, "pre", "overflow-auto p-4 font-mono text-[13px] leading-6 whitespace-pre", d.result)
+            }
+        }
+    }
+}
+
+// ── A new version ────────────────────────────────────────────────────────────
+
+pub fn draw_gear_upload(s: State, mut v: web.View<Msg>) {
+    let d = s.gears
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    if d.saved is .Some(x) {
+        gear_saved(s, x, mut v)
+    } else {
+        gear_upload(s, mut v)
+    }
+}
+
+priv fn gear_head(title: str, text: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("flex flex-col gap-2 flex-shrink-0 text-start")
+        v.attr("data-slot", "dialog-header")
+        v.h2 { v =>
+            v.class("text-base leading-none font-medium")
+            v.attr("data-slot", "dialog-title")
+            v.text(title)
+        }
+        v.p { v =>
+            v.class("text-muted-foreground *:[a]:hover:text-foreground text-sm *:[a]:underline *:[a]:underline-offset-3")
+            v.attr("data-slot", "dialog-description")
+            v.text(text)
+        }
+    }
+}
+
+priv fn gear_x(mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(DIALOG_X)
+        v.attr("type", "button")
+        v.attr("data-slot", "dialog-close")
+        v.on_click(.CloseDialog)
+        icon(mut v, "close", "24", "")
+        leaf(mut v, "span", "sr-only", "Close")
+    }
+}
+
+priv fn gear_alert(bad: bool, title: str, text: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(if bad { ALERT_BAD } else { ALERT_PLAIN })
+        v.attr("data-slot", "alert")
+        v.attr("role", if bad { "alert" } else { "status" })
+        icon(mut v, "triangle-alert", "24", "")
+        v.div { v =>
+            v.class(ALERT_HEADING)
+            v.attr("data-slot", "alert-title")
+            v.text(title)
+        }
+        v.div { v =>
+            v.class("$ALERT_TEXT break-words whitespace-pre-wrap")
+            v.attr("data-slot", "alert-description")
+            v.text(text)
+        }
+    }
+}
+
+priv fn gear_saved(s: State, x: GearDetail, mut v: web.View<Msg>) {
+    let d = s.gears
+    v.div { v =>
+        v.class(DIALOG_STEPS)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Plugin uploaded successfully")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--dialog-content-height: auto;")
+        gear_head("Plugin uploaded successfully", "${s.gear_name(x.row)} (${x.row.key}) · v${x.row.version}", mut v)
+        box(mut v, GEAR_CONTENT) { v =>
+            box(mut v, DIALOG_BODY_WIDE) { v =>
+                if d.started {
+                    v.div { v =>
+                        v.class(ALERT_PLAIN)
+                        v.attr("data-slot", "alert")
+                        v.attr("role", "status")
+                        icon(mut v, "circle-check", "24", "")
+                        v.div { v =>
+                            v.class(ALERT_HEADING)
+                            v.attr("data-slot", "alert-title")
+                            v.text("Plugin version activated")
+                        }
+                    }
+                } else {
+                    gear_alert(false, "Plugin saved, activation required", "This version is saved but not active. Activate it to replace the current version, or activate it later from the Versions tab.", mut v)
+                }
+                if !d.refusal.is_empty() {
+                    gear_alert(true, "Plugin activation failed", d.refusal, mut v)
+                }
+            }
+        }
+        v.div { v =>
+            v.class(DIALOG_BAR)
+            v.attr("data-slot", "dialog-footer")
+            if d.started {
+                v.button { v =>
+                    v.class(BTN_PRIMARY)
+                    v.attr("type", "button")
+                    v.attr("id", "gear-next")
+                    v.attr("data-slot", "button")
+                    v.on_click(.CloseDialog)
+                    v.text("Close")
+                }
+            } else {
+                v.button { v =>
+                    v.class(BTN_OUTLINE)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.disabled(s.busy)
+                    v.on_click(.CloseDialog)
+                    v.text("Later")
+                }
+                v.button { v =>
+                    v.class(BTN_PRIMARY)
+                    v.attr("type", "button")
+                    v.attr("id", "gear-next")
+                    v.attr("data-slot", "button")
+                    v.disabled(s.busy)
+                    v.on_click(.Gear(.Start))
+                    if s.busy {
+                        icon(mut v, "loader-circle", "24", "animate-spin")
+                        v.text("Activating...")
+                    } else {
+                        icon(mut v, "power", "24", "")
+                        v.text("Activate now")
+                    }
+                }
+            }
+        }
+        gear_x(mut v)
+    }
+}
+
+priv fn gear_upload(s: State, mut v: web.View<Msg>) {
+    let d = s.gears
+    let title = if d.for_key.is_empty() { "Upload plugin" } else { "Upload new plugin version" }
+    let no_url = d.url.trim().is_empty() || d.fetching
+    let shut = d.source.trim().is_empty() || s.busy
+    v.div { v =>
+        v.class(PICTURE_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", title)
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--dialog-content-height: auto;")
+        gear_head(title, if d.for_key.is_empty() { "Upload a JavaScript plugin." } else { "${s.tr("Plugin key")}: ${d.for_key}" }, mut v)
+        box(mut v, GEAR_CONTENT) { v =>
+            box(mut v, DIALOG_BODY_WIDE) { v =>
+                gear_alert(true, "Third-party plugin risk", "A plugin can read channel keys and change what is sent upstream. Check its code and changes before activating it.", mut v)
+                v.div { v =>
+                    v.class(GEAR_FIELDS)
+                    v.attr("data-slot", "field-group")
+                    v.div { v =>
+                        v.class(DROP_ZONE)
+                        v.attr("id", "gear-drop")
+                        v.attr("data-bw-hook", "jsdrop")
+                        icon(mut v, "upload", "24", "text-muted-foreground size-5")
+                        box(mut v, "space-y-0.5") { v =>
+                            leaf(mut v, "p", "text-sm font-medium break-all", if d.file.is_empty() { "Drop a JavaScript plugin file here" } else { d.file.clone() })
+                            leaf(mut v, "p", "text-muted-foreground text-xs", "Single .js file, up to 8 MiB. Its source is shown below before upload.")
+                        }
+                        v.label { v =>
+                            v.class(BTN_SMALL)
+                            v.attr("data-slot", "button")
+                            v.attr("for", "task-plugin-file")
+                            icon(mut v, "folder-open", "24", "")
+                            v.text({if d.file.is_empty() { "Choose file" } else { "Choose another file" }})
+                        }
+                    }
+                    v.input { v =>
+                        v.class("sr-only")
+                        v.attr("type", "file")
+                        v.attr("id", "task-plugin-file")
+                        v.attr("accept", ".js,text/javascript")
+                        v.attr("aria-label", "JavaScript file")
+                        v.attr("data-bw-hook", "jsfile")
+                        v.attr("data-news", "gear-file")
+                    }
+                    v.div { v =>
+                        v.class(GEAR_FIELD)
+                        v.attr("role", "group")
+                        v.attr("data-slot", "field")
+                        v.attr("data-orientation", "vertical")
+                        v.attr("data-invalid", if d.url_problem.is_empty() { "false" } else { "true" })
+                        v.label { v =>
+                            v.class(FIELD_LABEL)
+                            v.attr("data-slot", "field-label")
+                            v.attr("for", "task-plugin-url")
+                            v.text("Import from URL")
+                        }
+                        v.div { v =>
+                            v.class(INPUT_BOX)
+                            v.attr("data-slot", "input-group")
+                            v.attr("role", "group")
+                            v.input { v =>
+                                v.class(PICK_INPUT)
+                                v.attr("type", "url")
+                                v.attr("id", "task-plugin-url")
+                                v.attr("data-slot", "input-group-control")
+                                v.attr("inputmode", "url")
+                                v.attr("placeholder", "https://github.com/owner/repo/blob/main/plugin.js")
+                                v.attr("aria-invalid", if d.url_problem.is_empty() { "false" } else { "true" })
+                                v.prop_str("value", d.url)
+                                v.on_input(.Type(.Gear(.Url)))
+                            }
+                            v.div { v =>
+                                v.class(PICK_END)
+                                v.attr("role", "group")
+                                v.attr("data-slot", "input-group-addon")
+                                v.attr("data-align", "inline-end")
+                                v.button { v =>
+                                    v.class(INPUT_ACTION)
+                                    v.attr("type", "button")
+                                    v.attr("id", "gear-fetch")
+                                    v.attr("data-slot", "button")
+                                    v.attr("data-size", "xs")
+                                    v.disabled(no_url)
+                                    v.on_click(.Gear(.Fetch))
+                                    if d.fetching {
+                                        icon(mut v, "loader-circle", "24", "size-3.5 animate-spin")
+                                        v.text("Fetching...")
+                                    } else {
+                                        icon(mut v, "download", "24", "")
+                                        v.text("Fetch")
+                                    }
+                                }
+                            }
+                        }
+                        v.p { v =>
+                            v.class(FIELD_HINT)
+                            v.attr("data-slot", "field-description")
+                            v.text("The file fills the code box below for review. GitHub and Gist page links also work.")
+                        }
+                        field_error(d.url_problem, mut v)
+                    }
+                    gear_editor("gear-source", "Plugin source", "Paste JavaScript source here...", d.source, s.say("{{bytes}} bytes", [("bytes", "${d.source.len()}")]), "23rem", true, CODE_FRAME, .Source, mut v)
+                    if !d.source.trim().is_empty() {
+                        gear_glance(s, mut v)
+                    }
+                    v.div { v =>
+                        v.class(GEAR_FIELD)
+                        v.attr("role", "group")
+                        v.attr("data-slot", "field")
+                        v.attr("data-orientation", "vertical")
+                        v.label { v =>
+                            v.class(FIELD_LABEL)
+                            v.attr("data-slot", "field-label")
+                            v.attr("for", "task-plugin-icon")
+                            v.text("Plugin icon")
+                        }
+                        box(mut v, "flex items-center gap-3") { v =>
+                            if !d.icon.is_empty() {
+                                v.span { v =>
+                                    v.class("bg-muted/40 inline-flex shrink-0 items-center justify-center overflow-hidden rounded-md")
+                                    v.attr("style", "width: 32px; height: 32px;")
+                                    v.el("img") { v =>
+                                        v.class("h-full w-full object-contain")
+                                        v.attr("alt", "")
+                                        v.attr("data-bw-hook", "icon")
+                                        v.attr("data-icon", d.icon)
+                                    }
+                                }
+                            }
+                            v.input { v =>
+                                v.class(INPUT)
+                                v.attr("type", "file")
+                                v.attr("id", "task-plugin-icon")
+                                v.attr("data-slot", "input")
+                                v.attr("accept", ".svg,.png,image/svg+xml,image/png")
+                                v.attr("data-bw-hook", "jsfile")
+                                v.attr("data-news", "gear-icon")
+                            }
+                            if !d.icon.is_empty() {
+                                v.button { v =>
+                                    v.class(BTN_SMALL_GHOST)
+                                    v.attr("type", "button")
+                                    v.attr("data-slot", "button")
+                                    v.on_click(.Gear(.DropIcon))
+                                    v.text("Remove")
+                                }
+                            }
+                        }
+                        v.p { v =>
+                            v.class(FIELD_HINT)
+                            v.attr("data-slot", "field-description")
+                            v.text(if d.icon_file.is_empty() { "Optional SVG or PNG icon, up to 512 KiB." } else { d.icon_file.clone() })
+                        }
+                        field_error(d.icon_problem, mut v)
+                    }
+                    v.div { v =>
+                        v.class(GEAR_FIELD)
+                        v.attr("role", "group")
+                        v.attr("data-slot", "field")
+                        v.attr("data-orientation", "vertical")
+                        v.label { v =>
+                            v.class(FIELD_LABEL)
+                            v.attr("data-slot", "field-label")
+                            v.attr("for", "task-plugin-remark")
+                            v.text("Remark")
+                        }
+                        v.input { v =>
+                            v.class(INPUT)
+                            v.attr("type", "text")
+                            v.attr("id", "task-plugin-remark")
+                            v.attr("data-slot", "input")
+                            v.attr("placeholder", "Optional note describing this version")
+                            v.prop_str("value", d.remark)
+                            v.on_input(.Type(.Gear(.Remark)))
+                        }
+                    }
+                }
+                if !d.refusal.is_empty() {
+                    v.div { v =>
+                        v.attr("id", "gear-refusal")
+                        gear_alert(true, "The gateway rejected this plugin", d.refusal, mut v)
+                    }
+                }
+            }
+        }
+        v.div { v =>
+            v.class(DIALOG_BAR)
+            v.attr("data-slot", "dialog-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.disabled(s.busy)
+                v.on_click(.CloseDialog)
+                v.text("Close")
+            }
+            v.button { v =>
+                v.class(BTN_PRIMARY)
+                v.attr("type", "button")
+                v.attr("id", "gear-send")
+                v.attr("data-slot", "button")
+                v.disabled(shut)
+                v.on_click(.Gear(.Send))
+                if s.busy {
+                    icon(mut v, "loader-circle", "24", "animate-spin")
+                    v.text("Uploading...")
+                } else {
+                    icon(mut v, "upload", "24", "")
+                    v.text("Upload")
+                }
+            }
+        }
+        gear_x(mut v)
+    }
+}
+
+priv fn gear_glance(s: State, mut v: web.View<Msg>) {
+    let d = s.gears
+    box(mut v, "min-w-0 space-y-5") { v =>
+        if d.glance is .Some(m) {
+            let models = m.texts("models")
+            v.section { v =>
+                v.class("min-w-0 space-y-3")
+                v.attr("aria-label", "Supported models")
+                leaf(mut v, "h3", "text-sm font-medium", "Supported models")
+                if models.is_empty() {
+                    leaf(mut v, "p", "text-muted-foreground text-xs", "Not declared by this plugin")
+                } else {
+                    gear_models(s, 0, models, mut v)
+                }
+            }
+            v.section { v =>
+                v.class("min-w-0 rounded-lg border p-4")
+                v.attr("aria-label", "Supported interfaces")
+                gear_doors(s, m, m.text("key"), [], "Supported interfaces", true, mut v)
+            }
+            v.section { v =>
+                v.class("space-y-3")
+                v.attr("aria-label", "Connection settings")
+                leaf(mut v, "h3", "text-sm font-medium", "Connection settings")
+                v.el("dl") { v =>
+                    v.class("bg-muted/20 grid gap-x-6 gap-y-4 rounded-lg border p-4 sm:grid-cols-2")
+                    glance_fact(false, "Applicable channels", glance_kinds(m), "Channel types you can use when binding this plugin.", mut v)
+                    glance_fact(false, "Upstream authentication", glance_auth(m), "How requests to the upstream are authenticated.", mut v)
+                    glance_fact(true, "Default API address", if m.text("baseUrl").is_empty() { "Not declared by this plugin" } else { m.text("baseUrl") }, "Used when the channel has no API address.", mut v)
+                    glance_fact(true, "Additional request domains", if m.texts("allowedHosts").is_empty() { "No extra domains declared" } else { joined(m.texts("allowedHosts"), ", ") }, "Addresses the plugin may call besides the channel API address.", mut v)
+                }
+            }
+        } else {
+            gear_alert(false, "Some plugin information could not be read", "Retry, or read the plugin code below.", mut v)
+        }
+    }
+}
+
+priv fn glance_fact(wide: bool, title: str, text: str, hint: str, mut v: web.View<Msg>) {
+    box(mut v, if wide { "min-w-0 space-y-1.5 sm:col-span-2" } else { "min-w-0 space-y-1.5" }) { v =>
+        leaf(mut v, "dt", "text-muted-foreground text-xs", title)
+        v.el("dd") { v =>
+            leaf(mut v, "p", "text-xs leading-relaxed break-all", text)
+            leaf(mut v, "p", "text-muted-foreground mt-1.5 text-xs leading-relaxed", hint)
+        }
+    }
+}
+
+priv fn glance_kinds(m: Bag) -> str {
+    let kinds: Vec<i64> = []
+    for one in json_items(m.raw("channelTypes")) { kinds.push(std.num.parse_i64(one) ?? 0) }
+    if kinds.is_empty() { "Task Plugin" } else { gear_kinds(kinds) }
+}
+
+priv fn glance_auth(m: Bag) -> str {
+    let raw = m.raw("auth")
+    match if raw.starts_with("{") { bag(raw).text("type") } else { json_string(raw) } {
+        "api_key" => "API Key",
+        "none" => "None",
+        "oauth2_jwt" | "vertex_oauth" => "OAuth 2.0 service account",
+        "" => "Not declared by this plugin",
+        other => other.clone(),
+    }
+}
+
+// ── The lists to install from ────────────────────────────────────────────────
+
+priv fn gear_market(s: State, mut v: web.View<Msg>) {
+    let d = s.gears
+    let kind = d.kind_now()
+    let counts: [i64; 3] = [0, 0, 0]
+    for o in d.offers {
+        for k in 0..3 {
+            if o.row.parts[k] {
+                counts[k] += 1
+            }
+        }
+    }
+    let places = s.gear_places()
+    let code_ok = d.code.trim().len() == 8 && (std.num.parse_i64(d.code.trim()) ?? -1) >= 0
+    box(mut v, "h-full space-y-4 overflow-y-auto") { v =>
+        box(mut v, "flex flex-wrap items-start justify-between gap-x-6 gap-y-2") { v =>
+            box(mut v, "flex min-w-0 flex-wrap items-center gap-2") { v =>
+                v.div { v =>
+                    v.class(KIND_BOX)
+                    v.attr("data-orientation", "horizontal")
+                    if true { v.attr("data-horizontal", "") }
+                    v.attr("role", "group")
+                    v.attr("data-slot", "toggle-group")
+                    v.attr("data-spacing", "1")
+                    v.attr("aria-label", "Marketplace")
+                    v.attr("style", "--gap: 1;")
+                    v.button { v =>
+                        v.class(KIND_ITEM)
+                        v.attr("type", "button")
+                        v.attr("aria-pressed", if d.community { "false" } else { "true" })
+                        v.attr("data-slot", "toggle-group-item")
+                        v.attr("data-spacing", "1")
+                        v.on_click(.Gear(.Community(false)))
+                        v.text("Official plugins")
+                    }
+                    v.button { v =>
+                        v.class(KIND_ITEM)
+                        v.attr("type", "button")
+                        v.attr("aria-pressed", if d.community { "true" } else { "false" })
+                        v.attr("data-slot", "toggle-group-item")
+                        v.attr("data-spacing", "1")
+                        v.on_click(.Gear(.Community(true)))
+                        v.text("Community plugins")
+                    }
+                }
+                kind_switch(kind, counts, mut v)
+            }
+            v.form { v =>
+                v.class("space-y-1.5")
+                v.on_submit(.Gear(.Find))
+                box(mut v, "flex items-center gap-2") { v =>
+                    v.label { v =>
+                        v.class(LABEL_KEEP)
+                        v.attr("data-slot", "label")
+                        v.attr("for", "community-plugin-code")
+                        v.text("Plugin code")
+                    }
+                    v.input { v =>
+                        v.class(CODE_FIELD)
+                        v.attr("type", "text")
+                        v.attr("id", "community-plugin-code")
+                        v.attr("data-slot", "input")
+                        v.attr("placeholder", "12345678")
+                        v.attr("inputmode", "numeric")
+                        v.attr("autocomplete", "off")
+                        v.attr("spellcheck", "false")
+                        v.attr("aria-invalid", if d.code_problem.is_empty() { "false" } else { "true" })
+                        v.prop_str("value", d.code)
+                        v.on_input(.Type(.Gear(.Code)))
+                    }
+                    v.button { v =>
+                        v.class(BTN_SMALL)
+                        v.attr("type", "submit")
+                        v.attr("data-slot", "button")
+                        v.disabled(!code_ok)
+                        icon(mut v, "search", "24", "")
+                        v.text("Find")
+                    }
+                }
+                if !d.code_problem.is_empty() {
+                    v.p { v =>
+                        v.class("text-destructive text-sm")
+                        v.attr("role", "alert")
+                        v.text(d.code_problem)
+                    }
+                }
+            }
+        }
+        if places.is_empty() {
+            if d.offers_ready {
+                v.div { v =>
+                    v.class(EMPTY_TALL)
+                    v.attr("data-slot", "empty")
+                    v.attr("style", "border-width: 1px;")
+                    v.div { v =>
+                        v.class("flex max-w-sm flex-col items-center gap-2")
+                        v.attr("data-slot", "empty-header")
+                        v.div { v =>
+                            v.class("text-sm font-medium tracking-tight")
+                            v.attr("data-slot", "empty-title")
+                            v.text("No marketplace sources configured.")
+                        }
+                        v.div { v =>
+                            v.class("text-muted-foreground text-sm")
+                            v.attr("data-slot", "empty-description")
+                            v.text("Add a source to browse its plugins.")
+                        }
+                    }
+                    v.button { v =>
+                        v.class(BTN_PRIMARY)
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.on_click(.Gear(.Sources))
+                        v.text("Manage sources")
+                    }
+                }
+            }
+        } else {
+            v.section { v =>
+                v.class("space-y-3")
+                box(mut v, "flex flex-wrap items-center justify-between gap-2") { v =>
+                    box(mut v, "flex min-w-0 flex-wrap items-center gap-2") { v =>
+                        leaf(mut v, "h3", "text-sm font-semibold", if d.offers.is_empty() || d.list_name.is_empty() { d.market_name(places) } else { d.list_name.clone() })
+                    }
+                    box(mut v, "flex max-w-full flex-wrap items-center gap-2") { v =>
+                        v.button { v =>
+                            v.class(SITE_BUTTON)
+                            v.attr("type", "button")
+                            v.attr("id", "menu-gear-site")
+                            v.attr("data-slot", "dropdown-menu-trigger")
+                            v.attr("aria-label", "Plugin download site")
+                            v.attr("aria-haspopup", "menu")
+                            v.on_click(.OpenMenu(.GearSite))
+                            icon(mut v, "globe", "24", "")
+                            leaf(mut v, "span", "truncate", if d.market < places.len() { places[d.market].label.clone() } else { "" })
+                            icon(mut v, "chevron-down", "24", "text-muted-foreground")
+                        }
+                        v.button { v =>
+                            v.class(BTN_SMALL)
+                            v.attr("type", "button")
+                            v.attr("id", "gear-reload")
+                            v.attr("data-slot", "button")
+                            v.disabled(!d.offers_ready)
+                            v.on_click(.Gear(.Reload))
+                            icon(mut v, "refresh-cw", "24", "")
+                            v.text("Refresh")
+                        }
+                    }
+                }
+                if d.community {
+                    v.p { v =>
+                        v.class("flex items-start gap-2 text-sm")
+                        icon(mut v, "triangle-alert", "24", "mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400")
+                        v.text("Community plugins are published and maintained by their authors. Check the source before you install.")
+                    }
+                }
+                if !d.offers_ready {
+                    box(mut v, "grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3") { v =>
+                        for _ in 0..3 {
+                            v.div { v =>
+                                v.class("bg-muted animate-pulse h-40 w-full rounded-lg")
+                                v.attr("data-slot", "skeleton")
+                            }
+                        }
+                    }
+                } else if !d.offers_problem.is_empty() {
+                    gear_alert(true, "Could not load this source", s.say("Check the source address and try again. Details: {{message}}", [("message", d.offers_problem.clone())]), mut v)
+                } else if d.offers.is_empty() {
+                    leaf(mut v, "p", "text-muted-foreground text-sm", "This source lists no plugins.")
+                } else if counts[kind] == 0 {
+                    leaf(mut v, "p", "text-muted-foreground text-sm", "This source lists no plugins of this kind.")
+                } else {
+                    box(mut v, "grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-3") { v =>
+                        for i in 0..d.offers.len() {
+                            let found = d.found.is_empty() || d.offers[i].row.key == d.found
+                            if found && (d.offers[i].row.parts[kind] || !d.found.is_empty()) {
+                                gear_offer(s, i, d.offers[i], kind, mut v)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn offer_state(s: State, o: GearOffer, mut v: web.View<Msg>) {
+    let (how, own) = s.gears.beside_own(o)
+    if how.is_empty() {
+        v.span { v =>
+            v.class(BADGE_OUTLINE)
+            v.attr("data-slot", "badge")
+            v.attr("data-variant", "outline")
+            v.text("Not installed")
+        }
+    } else if how == "same" {
+        v.span { v =>
+            v.class(CURRENT_BADGE)
+            v.attr("data-slot", "badge")
+            v.attr("data-variant", "secondary")
+            icon(mut v, "circle-check", "24", "")
+            v.text("Up to date")
+        }
+    } else if how == "newer" {
+        v.span { v =>
+            v.class(SOLID_BADGE)
+            v.attr("data-slot", "badge")
+            v.attr("aria-label", s.say("Upgrade available: v{{installed}} to v{{latest}}", [("installed", own.clone()), ("latest", o.latest.clone())]))
+            icon(mut v, "circle-arrow-up", "24", "")
+            leaf(mut v, "span", "font-mono", "v$own → v${o.latest}")
+        }
+    } else {
+        v.span { v =>
+            v.class(BADGE_SOLID_BAD)
+            v.attr("data-slot", "badge")
+            v.attr("data-variant", "destructive")
+            v.text(s.say("Installed v{{installed}} not listed", [("installed", own.clone())]))
+        }
+    }
+}
+
+priv fn offer_fact(label: str, text: str, code: bool, mut v: web.View<Msg>) {
+    box(mut v, "min-w-0") { v =>
+        leaf(mut v, "div", SMALL_NOTE, label)
+        leaf(mut v, "div", if code { "truncate font-mono text-xs" } else { "truncate text-xs" }, text)
+    }
+}
+
+priv fn gear_offer(s: State, i: u64, o: GearOffer, kind: u64, mut v: web.View<Msg>) {
+    let g = o.row
+    let about = s.worded(g.about)
+    let known = s.gears.beside_own(o).0 == "same"
+    let built = s.gears.builtin_of(g.key)
+    v.div { v =>
+        v.class("flex h-full flex-col gap-2.5 rounded-xl border p-3")
+        v.key("offer-${g.key}")
+        box(mut v, "flex items-start justify-between gap-2") { v =>
+            box(mut v, "flex min-w-0 flex-1 items-center gap-2.5") { v =>
+                span(mut v, "mt-0.5 shrink-0") { v =>
+                    gear_logo(g, 20, if o.picture.is_empty() { "" } else { beside(s.gear_index(), o.picture) }, o.picture_sha, mut v)
+                }
+                gear_title(s, g, g.name, mut v)
+            }
+            offer_state(s, o, mut v)
+        }
+        website_link(g.website, "Plugin website", "external-link", mut v)
+        if !o.login.is_empty() || !o.repo.is_empty() || o.installs >= 0 {
+            box(mut v, "flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs") { v =>
+                if web_address(o.home) {
+                    website_link(o.home, "@${o.login}", "user-round", mut v)
+                } else if !o.login.is_empty() {
+                    span(mut v, "inline-flex items-center gap-1") { v =>
+                        icon(mut v, "user-round", "24", "size-3.5")
+                        v.text({"@${o.login}"})
+                    }
+                }
+                website_link(o.repo, "Repository", "folder-git-2", mut v)
+                if o.installs >= 0 {
+                    span(mut v, "inline-flex items-center gap-1") { v =>
+                        icon(mut v, "download", "24", "size-3.5")
+                        v.text(s.say("{{installs}} installs in 30 days", [("installs", "${o.installs}")]))
+                    }
+                }
+            }
+        }
+        if g.parts[0] && g.parts[1] || g.parts[1] && g.parts[2] || g.parts[0] && g.parts[2] || g.login {
+            box(mut v, "flex min-w-0 flex-wrap items-center gap-1.5") { v =>
+                part_badges(g, kind.to_i64(), mut v)
+            }
+        }
+        if !about.is_empty() {
+            leaf(mut v, "p", "text-muted-foreground line-clamp-2 text-xs", about)
+        }
+        box(mut v, "grid grid-cols-3 gap-x-3 gap-y-1") { v =>
+            offer_fact("Latest version", o.latest, true, mut v)
+            if g.parts[0] || g.parts[1] {
+                offer_fact("Channel type", if !g.kinds.is_empty() { provider_name(g.kinds[0]) } else if g.parts[1] { "Plugin" } else { "Task Plugin" }, false, mut v)
+            }
+            if kind != 2 {
+                offer_fact("Models", "${g.models.len()}", false, mut v)
+            }
+        }
+        if !built.is_empty() {
+            box(mut v, "text-xs") { v =>
+                leaf(mut v, "span", SMALL_NOTE, "Versions")
+                v.text({" "})
+                leaf(mut v, "span", "font-mono", s.say("Built-in v{{factory}} / marketplace v{{market}}", [("factory", built.clone()), ("market", o.latest.clone())]))
+            }
+        }
+        if o.sha.is_empty() {
+            box(mut v, "text-destructive flex items-center gap-1 text-xs") { v =>
+                icon(mut v, "triangle-alert", "24", "size-3 shrink-0")
+                v.text("No integrity hash")
+            }
+        }
+        box(mut v, "mt-auto border-t pt-2") { v =>
+            v.button { v =>
+                v.class(if known { "$BTN_SMALL w-full" } else { "$BTN_SMALL_PRIMARY w-full" })
+                v.attr("type", "button")
+                v.attr("id", "install-${g.key}")
+                v.attr("data-slot", "button")
+                v.on_click(.Gear(.Install(i)))
+                icon(mut v, "download", "24", "")
+                v.text("Install")
+            }
+        }
+    }
+}
+
+pub fn draw_gear_sources(s: State, mut v: web.View<Msg>) {
+    let d = s.gears
+    let shut = s.busy
+    for m in d.drafts {
+        if m.name.trim().is_empty() || m.url.trim().is_empty() {
+            shut = true
+        }
+    }
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.form { v =>
+        v.class(DIALOG_STEPS)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Marketplace sources")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--dialog-content-height: auto;")
+        v.on_submit(.Gear(.KeepSources))
+        gear_head("Marketplace sources", "The marketplace lists the plugins these sources offer.", mut v)
+        box(mut v, GEAR_CONTENT) { v =>
+            box(mut v, DIALOG_BODY_WIDE) { v =>
+                box(mut v, "space-y-3") { v =>
+                    if d.drafts.is_empty() {
+                        leaf(mut v, "p", "text-muted-foreground text-sm", "No marketplace sources configured.")
+                    }
+                    for i in 0..d.drafts.len() {
+                        let m = d.drafts[i]
+                        box(mut v, "space-y-2 rounded-md border p-3") { v =>
+                            box(mut v, "flex items-center justify-between gap-2") { v =>
+                                v.label { v =>
+                                    v.class(LABEL)
+                                    v.attr("data-slot", "label")
+                                    v.attr("for", "gear-place-$i")
+                                    v.text("Source name")
+                                }
+                                box(mut v, "flex items-center gap-2") { v =>
+                                    let whose = place_kind(m.url)
+                                    if whose == 0 {
+                                        v.span { v =>
+                                            v.class(CURRENT_BADGE)
+                                            v.attr("data-slot", "badge")
+                                            v.attr("data-variant", "secondary")
+                                            v.text("Official")
+                                        }
+                                    } else if whose == 1 {
+                                        v.span { v =>
+                                            v.class(CURRENT_BADGE)
+                                            v.attr("data-slot", "badge")
+                                            v.attr("data-variant", "secondary")
+                                            v.text("Community")
+                                        }
+                                    } else {
+                                        v.span { v =>
+                                            v.class(BADGE_SOLID_BAD)
+                                            v.attr("data-slot", "badge")
+                                            v.attr("data-variant", "destructive")
+                                            v.text("Third-party — use at your own risk")
+                                        }
+                                    }
+                                    v.button { v =>
+                                        v.class(ROW_ICON)
+                                        v.attr("type", "button")
+                                        v.attr("data-slot", "button")
+                                        v.attr("aria-label", s.say("Remove source {{name}}", [("name", if m.name.is_empty() { m.url.clone() } else { m.name.clone() })]))
+                                        v.on_click(.Gear(.DropSource(i)))
+                                        icon(mut v, "trash2", "24", "")
+                                    }
+                                }
+                            }
+                            v.input { v =>
+                                v.class(INPUT)
+                                v.attr("type", "text")
+                                v.attr("id", "gear-place-$i")
+                                v.attr("data-slot", "input")
+                                v.prop_str("value", m.name)
+                                v.on_input(.Type(.Gear(.PlaceName(i.to_u32()))))
+                            }
+                            v.label { v =>
+                                v.class(LABEL)
+                                v.attr("data-slot", "label")
+                                v.attr("for", "gear-place-url-$i")
+                                v.text("Source address")
+                            }
+                            v.input { v =>
+                                v.class(INPUT)
+                                v.attr("type", "url")
+                                v.attr("id", "gear-place-url-$i")
+                                v.attr("inputmode", "url")
+                                v.attr("data-slot", "input")
+                                v.attr("placeholder", "https://example.com/index.json")
+                                v.prop_str("value", m.url)
+                                v.on_input(.Type(.Gear(.PlaceUrl(i.to_u32()))))
+                            }
+                        }
+                    }
+                    v.button { v =>
+                        v.class(BTN_OUTLINE)
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.on_click(.Gear(.NewSource))
+                        icon(mut v, "plus", "24", "")
+                        v.text("Add source")
+                    }
+                    v.div { v =>
+                        v.class(ALERT_PLAIN)
+                        v.attr("data-slot", "alert")
+                        v.attr("role", "alert")
+                        v.div { v =>
+                            v.class(ALERT_HEADING)
+                            v.attr("data-slot", "alert-title")
+                            v.text("Third-party source risk")
+                        }
+                        v.div { v =>
+                            v.class(ALERT_TEXT)
+                            v.attr("data-slot", "alert-description")
+                            v.text("Third-party sources are run by others. Read the plugin code before installing it.")
+                        }
+                    }
+                }
+            }
+        }
+        v.div { v =>
+            v.class(DIALOG_BAR)
+            v.attr("data-slot", "dialog-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.on_click(.CloseDialog)
+                v.text("Cancel")
+            }
+            v.button { v =>
+                v.class(BTN_PRIMARY)
+                v.attr("type", "submit")
+                v.attr("id", "keep-sources")
+                v.attr("data-slot", "button")
+                v.disabled(shut)
+                v.text(if s.busy { "Saving..." } else { "Save" })
+            }
+        }
+        gear_x(mut v)
+    }
+}

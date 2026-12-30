@@ -14,7 +14,7 @@ if (!defined('NV_IS_FILE_MODULES')) {
 $_t = $db_config['prefix'] . '_' . $module_data;
 
 $sql_drop_module = [];
-foreach (['upstreams', 'models', 'combos', 'combo_sessions', 'keys', 'logs', 'balance', 'transactions', 'topups', 'sticky', 'inflight', 'rate', 'config'] as $_name) {
+foreach (['upstreams', 'models', 'combos', 'combo_sessions', 'keys', 'logs', 'balance', 'transactions', 'topups', 'sticky', 'inflight', 'rate', 'config', 'options', 'members', 'sessions', 'flows'] as $_name) {
     $sql_drop_module[] = 'DROP TABLE IF EXISTS ' . $_t . '_' . $_name;
 }
 
@@ -297,3 +297,70 @@ $sql_create_module[] = 'INSERT INTO ' . $_t . "_models (model, title, vendor, pr
 ('gpt-5-mini', 'GPT-5 mini', 'openai', 0.25, 2, 0, 0.025, 400000, 1, 1, 5, " . NV_CURRENTTIME . "),
 ('gemini-2.5-pro', 'Gemini 2.5 Pro', 'google', 1.25, 10, 0, 0.31, 1000000, 1, 1, 6, " . NV_CURRENTTIME . "),
 ('gemini-2.5-flash', 'Gemini 2.5 Flash', 'google', 0.3, 2.5, 0, 0.075, 1000000, 1, 1, 7, " . NV_CURRENTTIME . ")";
+
+// Cài đặt của console, mỗi tên một dòng
+$sql_create_module[] = 'CREATE TABLE ' . $_t . "_options (
+ name varchar(100) NOT NULL,
+ value mediumtext NOT NULL,
+ PRIMARY KEY (name)
+) ENGINE=InnoDB";
+
+// Phần riêng của cổng cho mỗi tài khoản, phần chung nằm ở bảng users
+$sql_create_module[] = 'CREATE TABLE ' . $_t . "_members (
+ userid mediumint(8) unsigned NOT NULL,
+ display_name varchar(190) NOT NULL DEFAULT '',
+ grp varchar(64) NOT NULL DEFAULT 'default' COMMENT 'Nhóm giá',
+ setting text NOT NULL COMMENT 'Tùy chọn cá nhân, JSON',
+ remark varchar(255) NOT NULL DEFAULT '' COMMENT 'Ghi chú của quản trị',
+ aff_code varchar(32) NOT NULL DEFAULT '' COMMENT 'Mã giới thiệu',
+ aff_count int(11) unsigned NOT NULL DEFAULT '0',
+ aff_quota bigint(20) NOT NULL DEFAULT '0' COMMENT 'Thưởng giới thiệu chưa chuyển, 500000 là 1 USD',
+ aff_history bigint(20) NOT NULL DEFAULT '0',
+ inviter_id mediumint(8) unsigned NOT NULL DEFAULT '0',
+ add_time int(11) unsigned NOT NULL DEFAULT '0',
+ PRIMARY KEY (userid),
+ KEY aff_code (aff_code)
+) ENGINE=InnoDB";
+
+// Phiên console, gắn với phiên đăng nhập NukeViet
+$sql_create_module[] = 'CREATE TABLE ' . $_t . "_sessions (
+ sid char(32) NOT NULL,
+ userid mediumint(8) unsigned NOT NULL,
+ clid char(32) NOT NULL COMMENT 'Trình duyệt, như bảng users_login',
+ logtime int(11) unsigned NOT NULL DEFAULT '0' COMMENT 'Lần đăng nhập trong users_login, 0 là phiên quản trị',
+ is_admin tinyint(1) unsigned NOT NULL DEFAULT '0',
+ access_hash char(64) NOT NULL DEFAULT '',
+ access_expires_at int(11) unsigned NOT NULL DEFAULT '0',
+ expires_at int(11) unsigned NOT NULL DEFAULT '0',
+ login_method varchar(30) NOT NULL DEFAULT '',
+ ip varchar(64) NOT NULL DEFAULT '',
+ user_agent varchar(255) NOT NULL DEFAULT '',
+ created_at int(11) unsigned NOT NULL DEFAULT '0',
+ last_active_at int(11) unsigned NOT NULL DEFAULT '0',
+ PRIMARY KEY (sid),
+ KEY access_hash (access_hash),
+ KEY userid (userid, clid),
+ KEY expires_at (expires_at)
+) ENGINE=InnoDB";
+
+// Mã dùng một lần: bước 2 khi đăng nhập, xác nhận thao tác nhạy cảm, mã gửi qua email
+$sql_create_module[] = 'CREATE TABLE ' . $_t . "_flows (
+ hash char(64) NOT NULL,
+ kind varchar(30) NOT NULL DEFAULT '',
+ userid mediumint(8) unsigned NOT NULL DEFAULT '0',
+ sid varchar(32) NOT NULL DEFAULT '',
+ data text NOT NULL,
+ tries smallint(5) unsigned NOT NULL DEFAULT '0',
+ expires_at int(11) unsigned NOT NULL DEFAULT '0',
+ PRIMARY KEY (hash),
+ KEY kind (kind, userid),
+ KEY expires_at (expires_at)
+) ENGINE=InnoDB";
+
+// Mỗi cài đặt một dòng, vì trang cài đặt chỉ UPDATE. Thêm cài đặt mới thì thêm cả vào tệp SQL nâng cấp
+require_once NV_ROOTDIR . '/modules/aigateway/Console/OptionDefaults.php';
+$_values = [];
+foreach (\NukeViet\Module\aigateway\Console\OptionDefaults::ALL as $_name => $_value) {
+    $_values[] = '(' . $db->quote($_name) . ', ' . $db->quote($_value) . ')';
+}
+$sql_create_module[] = 'INSERT INTO ' . $_t . '_options (name, value) VALUES ' . implode(', ', $_values);

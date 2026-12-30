@@ -1,0 +1,484 @@
+/// What the audit log says about an entry: the server stores an action and its values, and the sentence is put
+/// together here, in the reader's language.
+///
+/// The wording and its rules follow New API (AGPL-3.0, by the New API contributors), rewritten in Blood.
+namespace console
+
+@derive(std.Json)
+pub struct AuditEntry {
+    pub event_id: str = ""
+    pub user_id: i64 = 0
+    pub username: str = ""
+    pub actor_role: i64 = 0
+    pub created_at: i64 = 0
+    pub category: str = ""
+    pub action: str = ""
+    pub token_ref: str = ""
+    pub auth_method: str = ""
+    pub ip: str = ""
+    pub user_agent: str = ""
+    pub method: str = ""
+    pub route: str = ""
+    pub status: i64 = 0
+    pub success: bool = false
+    pub request_id: str = ""
+    pub content: str = ""
+    @std.Json(raw)
+    pub other: str = "{}"
+}
+
+@derive(std.Json)
+pub struct AuditPage { pub total: i64 = 0, pub items: Vec<AuditEntry> = [] }
+
+@derive(std.Json)
+pub struct AuditPageReply { pub success: bool = false, pub message: str = "", pub data: Option<AuditPage> = .None }
+
+/// The audit log's filters, page and open entry.
+pub struct AuditBook {
+    pub rows: Vec<AuditEntry> = []
+    pub mine: bool = false
+    /// Places in `AUDIT_RESULTS` and `AUDIT_CATEGORIES`.
+    pub result: u64 = 0
+    pub category: u64 = 0
+    pub token: str = ""
+    pub request: str = ""
+    pub user: str = ""
+    pub expanded: bool = false
+    pub from: i64 = 0
+    pub until: i64 = 0
+}
+
+pub const AUDIT_RESULTS: [(str, str); 3] = [("", "All results"), ("true", "Success"), ("false", "Failed")]
+
+pub const AUDIT_CATEGORIES: [(str, str); 5] = [
+    ("", "All categories"), ("login", "Login"), ("security", "Account security"), ("operation", "Operation audit"), ("access_token", "Access Token"),
+]
+
+/// Filters behind "Expand" that are in use.
+pub fn AuditBook.hidden(a: AuditBook) -> i64 {
+    let n = 0
+    for text in [a.token.clone(), a.request.clone(), a.user.clone()] { if !text.is_empty() { n += 1 } }
+    n
+}
+
+pub fn AuditBook.picked(a: AuditBook) -> i64 { a.hidden() + if a.result > 0 { 1 } else { 0 } + if a.category > 0 { 1 } else { 0 } }
+
+pub fn AuditBook.is_default(a: AuditBook) -> bool { a.picked() == 0 && a.from == 0 && a.until == 0 }
+
+/// The filters as a query, without the page.
+pub fn AuditBook.query(a: AuditBook) -> str {
+    let out = ""
+    let texts = [
+        ("success", AUDIT_RESULTS[a.result].0.clone()), ("category", AUDIT_CATEGORIES[a.category].0.clone()), ("token_ref", a.token.clone()),
+        ("request_id", a.request.clone()), ("username", if a.mine { "" } else { a.user.clone() }),
+        ("start_timestamp", if a.from > 0 { "${a.from}" } else { "" }), ("end_timestamp", if a.until > 0 { "${a.until}" } else { "" }),
+    ]
+    for (name, value) in texts { if !value.is_empty() { out.push("&$name=${web.percent_encode(value)}") } }
+    out
+}
+
+/// One line of the details; `parts` when the value is itself a list or an object.
+pub struct AuditFact { pub label: str, pub value: str = "", pub copy: bool = false, pub parts: Vec<AuditFact> = [] }
+
+pub struct AuditStory {
+    pub summary: str = ""
+    /// The three parts of a key or balance change; `headline` is empty for anything else.
+    pub headline: str = ""
+    pub identifier: str = ""
+    pub description: str = ""
+    pub about_quota: bool = false
+    pub steps: Vec<AuditFact> = []
+    pub actor: str = ""
+    pub role: str = ""
+    pub target: str = ""
+    pub way: str = ""
+    pub facts: Vec<AuditFact> = []
+}
+
+/// A value stored with an action.
+priv struct AuditValue { name: str, kind: std.json.Kind, text: str, list: Vec<str> = [] }
+
+priv fn AuditValue.is_number(v: AuditValue) -> bool { v.kind is .Number }
+
+/// Values of the object at `at`, in the order they are written.
+priv fn audit_values(at: std.json.Cursor) -> Vec<AuditValue> fails { std.json.Bad } {
+    let out: Vec<AuditValue> = []
+    if at.kind()? is .Object {
+        let walk = at
+        while walk.next_field()? is .Some(f) {
+            let kind = f.value.kind()?
+            let list: Vec<str> = []
+            if kind is .Array {
+                let items = f.value
+                while items.next_elem()? is .Some(one) { list.push(audit_plain(one)?) }
+            }
+            out.push(AuditValue { name: f.key_str()?, kind, text: audit_plain(f.value)?, list })
+        }
+    }
+    out
+}
+
+priv fn audit_plain(v: std.json.Cursor) -> str fails { std.json.Bad } {
+    if v.kind()? is .Str { v.as_str()? } else { std.text.from_utf8_lossy(v.raw()?) }
+}
+
+priv fn audit_part(other: str, name: str) -> Vec<AuditValue> {
+    try {
+        let top = std.json.Cursor.new(std.bytes.of_str(other))
+        if top.kind()? is .Object { if top.get_field(name)? is .Some(at) { return audit_values(at)? } }
+        []
+    } catch { std.json.Bad { .. } => [] }
+}
+
+priv fn audit_text(list: [AuditValue], name: str) -> str {
+    for v in list { if v.name == name { return if v.kind is .Null { "" } else { v.text.clone() } } }
+    ""
+}
+
+/// Sentences by action.
+priv const AUDIT_TEXTS: [(str, str); 83] = [
+    ("token.delete_batch", "API token batch deletion"),
+    ("token.key_view_batch", "API token batch key access"),
+    ("access_token.generate", "Created an access token"),
+    ("access_token.revoke", "Revoked an access token"),
+    ("access_token.rename", "Renamed an access token"),
+    ("access_token.update", "Changed access token permissions"),
+    ("user.2fa_setup", "Started two-factor authentication setup"),
+    ("user.2fa_enable", "Enabled two-factor authentication"),
+    ("user.2fa_disable_self", "Disabled two-factor authentication"),
+    ("user.2fa_backup_codes", "Regenerated two-factor backup codes"),
+    ("user.security_verify", "Completed security verification"),
+    ("user.password_change", "Account password change"),
+    ("user.binding_start", "Account binding request"),
+    ("user.binding_bind", "Account binding"),
+    ("user.binding_unbind", "Account unlinking"),
+    ("user.email_binding_resend", "Email confirmation code resend"),
+    ("login", "Logged in successfully via {{method}}"),
+    ("user.create", "Created user {{username}} (role {{role}})"),
+    ("user.update", "Updated user {{username}} (ID: {{id}})"),
+    ("user.delete", "Deleted user {{username}} (ID: {{id}})"),
+    ("user.account_delete", "Account deletion"),
+    ("user.manage", "Performed {{action}} on user {{username}} (ID: {{id}})"),
+    ("user.binding_clear", "Cleared {{bindingType}} binding for user {{username}}"),
+    ("user.2fa_disable", "Force-disabled two-factor authentication for the user"),
+    ("user.passkey_register", "Registered a passkey"),
+    ("user.passkey_delete", "Deleted a passkey"),
+    ("user.topup_complete", "Completed top-up order for the user"),
+    ("user.reset_passkey", "Reset the user passkey"),
+    ("user.oauth_unbind", "Removed an OAuth binding for the user"),
+    ("option.update", "Updated system setting {{key}}"),
+    ("option.passkey_domains", "Updated Passkey domains: removed {{domains}}; affected {{known}}; unknown {{unknown}}"),
+    ("option.passkey_domains_confirmed", "Confirmed removal of Passkey domains: {{domains}}; affected {{known}}; unknown {{unknown}}"),
+    ("option.passkey_domains_blocked", "Passkey domain change blocked: {{domains}}; affected {{known}}; unknown {{unknown}}"),
+    ("option.passkey_domains_failed", "Passkey domain update failed"),
+    ("option.payment_compliance", "Confirmed payment compliance"),
+    ("option.reset_ratio", "Reset model ratios"),
+    ("option.clear_affinity_cache", "Cleared channel affinity cache"),
+    ("custom_oauth.create", "Created a custom OAuth provider"),
+    ("custom_oauth.update", "Updated a custom OAuth provider"),
+    ("custom_oauth.delete", "Deleted a custom OAuth provider"),
+    ("performance.clear_disk_cache", "Cleared disk cache"),
+    ("performance.gc", "Triggered garbage collection"),
+    ("performance.clear_logs", "Cleared log files"),
+    ("channel.create", "Created channel {{name}} (type {{type}}, count {{count}})"),
+    ("channel.update", "Updated channel {{name}} (ID: {{id}})"),
+    ("channel.status_update", "Updated channel status (ID: {{id}})"),
+    ("channel.status_update_batch", "Batch updated channel status ({{count}}/{{total}} changed)"),
+    ("channel.delete", "Deleted channel {{name}} (ID: {{id}})"),
+    ("channel.delete_batch", "Batch deleted {{count}} channels"),
+    ("channel.delete_disabled", "Deleted all disabled channels ({{count}})"),
+    ("channel.key_view", "Viewed channel key {{name}} (ID: {{id}})"),
+    ("channel.tag_disable", "Disabled channels with tag {{tag}}"),
+    ("channel.tag_enable", "Enabled channels with tag {{tag}}"),
+    ("channel.tag_edit", "Edited channels with tag {{tag}}"),
+    ("channel.tag_batch_set", "Batch set tag for {{count}} channels"),
+    ("channel.copy", "Copied channel (source ID: {{sourceId}}) to {{name}} (new ID: {{id}})"),
+    ("channel.multi_key_manage", "Multi-key management {{action}} on channel (ID: {{id}})"),
+    ("channel.upstream_apply", "Applied upstream model changes to channel (ID: {{id}})"),
+    ("channel.upstream_apply_all", "Applied upstream model changes to {{count}} channels"),
+    ("redemption.create", "Created {{count}} redemption codes named {{name}} ({{quota}} each)"),
+    ("redemption.update", "Updated a redemption code"),
+    ("redemption.delete", "Deleted a redemption code"),
+    ("redemption.delete_invalid", "Deleted invalid redemption codes"),
+    ("prefill_group.create", "Created a prefill group"),
+    ("prefill_group.update", "Updated a prefill group"),
+    ("prefill_group.delete", "Deleted a prefill group"),
+    ("vendor.create", "Created a vendor"),
+    ("vendor.update", "Updated a vendor"),
+    ("vendor.delete", "Deleted a vendor"),
+    ("model.create", "Created a model"),
+    ("model.update", "Updated a model"),
+    ("model.delete", "Deleted a model"),
+    ("model.sync_upstream", "Synced upstream models"),
+    ("deployment.create", "Created a deployment"),
+    ("deployment.update", "Updated a deployment"),
+    ("deployment.delete", "Deleted a deployment"),
+    ("subscription.plan_create", "Created a subscription plan"),
+    ("subscription.plan_update", "Updated a subscription plan"),
+    ("subscription.bind", "Bound a subscription"),
+    ("subscription.user_quota_reset", "Administrator reset the quota of subscription plan {{plan_title}} (ID: {{plan_id}})"),
+    ("log.clear", "Cleared historical logs"),
+    ("log.cleanup_start", "Log cleanup task started."),
+    ("generic", "{{method}} {{route}}"),
+]
+
+priv const AUDIT_KEY_STEPS: [(str, str, str); 5] = [
+    ("token.create", "Create API token", "Create API token “{{name}}”"),
+    ("token.update", "Update API token", "Update API token “{{name}}”"),
+    ("token.status_update", "Update API token", "Update API token “{{name}}”"),
+    ("token.delete", "Delete API token", "Delete API token “{{name}}”"),
+    ("token.key_view", "View API token key", "View key for API token “{{name}}”"),
+]
+
+priv const AUDIT_QUOTA_STEPS: [(str, str, str); 3] = [
+    ("user.quota_add", "Increase user quota", "Increase quota for user “{{name}}”"),
+    ("user.quota_subtract", "Decrease user quota", "Decrease quota for user “{{name}}”"),
+    ("user.quota_override", "Override user quota", "Override quota for user “{{name}}”"),
+]
+
+priv const AUDIT_LABELS: [(str, str); 51] = [
+    ("status", "Status"), ("role", "Role"), ("changed_fields", "Changed Fields"), ("changed", "State changed"), ("count", "Count"),
+    ("total", "Total"), ("requested_ids", "Requested token IDs"), ("expired_time", "Expiration Time"), ("remain_quota", "Remaining quota"),
+    ("unlimited_quota", "Unlimited Quota"), ("model_limits_enabled", "Model limits enabled"), ("model_limits", "Model Limits"),
+    ("allow_ips", "IP Whitelist (supports CIDR)"), ("allow_user_quota_query", "Allow querying user quota"), ("auto_groups", "Auto Group Chain"),
+    ("cross_group_retry", "Cross-group retry"), ("sourceId", "Source ID"), ("id", "ID"), ("name", "Name"), ("username", "Username"),
+    ("target_user_id", "User ID"), ("plan_id", "Plan ID"), ("plan_title", "Plan Title"), ("reset_count", "Reset Count"), ("user_count", "User Count"),
+    ("advance_reset_time", "Advance next reset time"), ("bindingType", "Binding Type"), ("from", "Previous value"), ("to", "New value"),
+    ("action", "Operation"), ("method", "Authentication Method"), ("key", "Key"), ("tag", "Tag"), ("group", "Group"), ("models", "Models"),
+    ("type", "Type"), ("base_url", "Base URL"), ("quota", "Quota"), ("token_id", "Token ID"), ("token_ref", "Token identifier"),
+    ("scopes", "Permissions"), ("previous_scopes", "Previous permissions"), ("expires_at", "Expiration"), ("required_scope", "Required permission"),
+    ("failure_reason", "Failure reason"), ("legacy", "Legacy token"), ("revoked_access_tokens", "Revoked access tokens"),
+    ("verification_method", "Verification method"), ("password_reset", "Reset password"), ("admin_permissions_updated", "Admin permissions updated"),
+    ("provider_id", "Provider ID"),
+]
+
+priv fn State.audit_label(s: State, key: str) -> str {
+    for (name, label) in AUDIT_LABELS { if name == key { return s.tr(label) } }
+    key.clone()
+}
+
+/// `template` in the reader's language, with the values in place of `{{name}}`.
+pub fn State.say(s: State, template: str, values: [(str, str)]) -> str {
+    let shape = ""
+    let names: Vec<str> = []
+    let rest = template.clone()
+    while true {
+        let at = rest.find("{{") ?? break
+        let end = rest.find("}}") ?? break
+        shape.push(rest[0..at])
+        shape.push("#")
+        names.push(rest[at + 2..end].clone())
+        rest = rest[end + 2..rest.len()].clone()
+    }
+    shape.push(rest)
+    let out = s.texts.get_cloned_str(shape) ?? ""
+    let numbered = !out.is_empty()
+    if !numbered { out = template.clone() }
+    for i in 0..names.len() {
+        let value = ""
+        for (name, text) in values { if name == names[i] { value = text.clone() } }
+        out = out.replace(if numbered { "{$i}" } else { "{{${names[i]}}}" }, value)
+    }
+    out
+}
+
+/// The name of a way to sign in.
+pub fn way_label(way: str) -> str {
+    let low = way.trim().lower()
+    match low {
+        "password" => "Password",
+        "2fa" => "Two-factor Authentication",
+        "passkey" => "Passkey",
+        "wechat" => "WeChat",
+        "telegram" => "Telegram",
+        "oauth" => "OAuth",
+        "" | "unknown" => "Unknown",
+        _ => {
+            if !low.starts_with("oauth:") { return way.clone() }
+            let slug = low[6..low.len()].clone()
+            for (name, shown) in SERVICES { if name == slug { return "OAuth · $shown" } }
+            "OAuth · $slug"
+        },
+    }
+}
+
+priv fn audit_role(n: str) -> str {
+    match n { "0" => "guest", "1" => "user", "10" => "admin", "100" => "root", _ => n.clone() }
+}
+
+priv fn State.audit_quota(s: State, list: [AuditValue], name: str) -> str {
+    for v in list {
+        if v.name == name && v.is_number() { return s.log_quota(std.num.parse_i64(v.text) ?? 0) }
+        if v.name == name && !v.text.trim().is_empty() && v.kind is .Str { return v.text.clone() }
+    }
+    s.tr("Not recorded")
+}
+
+priv fn State.key_story(s: State, mut a: AuditStory, step: (str, str, str), params: [AuditValue], success: bool) {
+    let name = audit_text(params, "name")
+    let id = audit_text(params, "id")
+    a.headline = s.tr(step.1)
+    if !name.trim().is_empty() {
+        a.headline = s.say(step.2, [("name", name.clone())])
+        a.steps.push(AuditFact { label: s.tr("Token Name"), value: name.clone() })
+    }
+    if !id.is_empty() {
+        a.identifier = "(ID: $id)"
+        a.steps.push(AuditFact { label: s.tr("Token ID"), value: id.clone(), copy: true })
+    }
+    if name.is_empty() && id.is_empty() {
+        a.headline = "${a.headline} · ${s.tr("Target not recorded")}"
+        a.steps.push(AuditFact { label: s.tr("Target"), value: s.tr("Target not recorded") })
+    }
+    a.summary = if id.is_empty() { a.headline.clone() } else { "${a.headline} (ID: $id)" }
+    if !success { return }
+    if step.0 == "token.update" {
+        let changes = s.tr("Field change details were not recorded")
+        a.description = changes.clone()
+        for v in params {
+            if v.name != "changed_fields" || !(v.kind is .Array) { continue }
+            changes = if v.list.is_empty() { s.tr("No changes") } else { s.audit_fields(v.list) }
+            a.description = if v.list.is_empty() { changes.clone() } else { s.say("Changed fields: {{fields}}", [("fields", changes.clone())]) }
+        }
+        a.steps.push(AuditFact { label: s.tr("Changed Fields"), value: changes })
+    }
+    if step.0 == "token.status_update" {
+        let from = s.key_state(audit_text(params, "from"))
+        let to = s.key_state(audit_text(params, "to"))
+        let none = s.tr("Not recorded")
+        a.description = if from.is_empty() && to.is_empty() { s.tr("Field change details were not recorded") } else if from == to {
+            s.say("State unchanged: {{status}}", [("status", from.clone())])
+        } else { "${if from.is_empty() { none } else { from }} → ${if to.is_empty() { none } else { to }}" }
+        a.steps.push(AuditFact { label: s.tr("Status change"), value: a.description.clone() })
+    }
+}
+
+priv fn State.key_state(s: State, n: str) -> str {
+    match n { "1" => s.tr("Enabled"), "2" => s.tr("Disabled"), "3" => s.tr("Expired"), "4" => s.tr("Exhausted"), _ => n.clone() }
+}
+
+priv fn State.audit_fields(s: State, names: [str]) -> str {
+    let out: Vec<str> = []
+    for name in names { out.push(s.audit_label(name)) }
+    std.text.join(out, ", ")
+}
+
+priv fn State.quota_story(s: State, mut a: AuditStory, step: (str, str, str), params: [AuditValue], success: bool) {
+    let name = audit_text(params, "target_username").trim().clone()
+    let id = audit_text(params, "target_user_id")
+    let none = s.tr("Not recorded")
+    a.about_quota = true
+    a.headline = if name.is_empty() { s.tr(step.1) } else { s.say(step.2, [("name", name.clone())]) }
+    if name.is_empty() && id.is_empty() { a.headline = "${a.headline} · ${s.tr("Target not recorded")}" }
+    if !id.is_empty() { a.identifier = "(ID: $id)" }
+    a.summary = if id.is_empty() { a.headline.clone() } else { "${a.headline} (ID: $id)" }
+    let asked = "requested_quota"
+    if audit_text(params, asked).is_empty() { asked = if !audit_text(params, "quota").is_empty() { "quota" } else if success && step.0 == "user.quota_override" { "to" } else { asked } }
+    let amount = s.audit_quota(params, asked)
+    a.description = s.say("Requested quota: {{quota}}", [("quota", amount.clone())])
+    a.steps.push(AuditFact { label: s.tr("Target username"), value: if name.is_empty() { none.clone() } else { name } })
+    a.steps.push(AuditFact { label: s.tr("User ID"), copy: !id.is_empty(), value: if id.is_empty() { none.clone() } else { id } })
+    a.steps.push(AuditFact { label: s.tr("Adjustment mode"), value: s.tr(step.1) })
+    a.steps.push(AuditFact { label: s.tr("Requested quota"), value: amount })
+    if !success {
+        a.steps.push(AuditFact { label: s.tr("Failure reason"), value: none })
+        return
+    }
+    let before = s.audit_quota(params, "from")
+    let after = s.audit_quota(params, "to")
+    let same = !audit_text(params, "from").is_empty() && audit_text(params, "from") == audit_text(params, "to")
+    a.description = "${a.description} · ${if same { "${s.tr("Quota unchanged")} · " } else { "" }}$before → $after"
+    a.steps.push(AuditFact { label: s.tr("Quota before adjustment"), value: before })
+    a.steps.push(AuditFact { label: s.tr("Quota after adjustment"), value: after })
+}
+
+/// Everything there is to tell about an entry.
+pub fn State.audit_story(s: State, e: AuditEntry) -> AuditStory {
+    let a = AuditStory {}
+    let params = audit_part(e.other, "params")
+    let action = e.action.clone()
+    try {
+        let top = std.json.Cursor.new(std.bytes.of_str(e.other))
+        if top.kind()? is .Object {
+            if top.get_field("op")? is .Some(op) {
+                action = op.str_or("action", action)?
+                if op.get_field("params")? is .Some(at) { params = audit_values(at)? }
+            }
+        }
+    } catch { std.json.Bad { .. } => {} }
+    let admin = audit_part(e.other, "admin_info")
+
+    for step in AUDIT_KEY_STEPS { if step.0 == action { s.key_story(mut a, step, params, e.success) } }
+    for step in AUDIT_QUOTA_STEPS { if step.0 == action { s.quota_story(mut a, step, params, e.success) } }
+    if a.headline.is_empty() { a.summary = s.audit_sentence(e, action, params) }
+
+    let actor = audit_text(admin, "admin_username")
+    if actor.is_empty() { actor = e.username.clone() }
+    let actor_id = audit_text(admin, "admin_id")
+    if actor_id.is_empty() && e.user_id > 0 { actor_id = "${e.user_id}" }
+    a.actor = named(actor, actor_id)
+    if e.actor_role == 1 || e.actor_role == 10 || e.actor_role == 100 { a.role = audit_role("${e.actor_role}") }
+    let way = if e.auth_method.is_empty() { audit_text(admin, "auth_method") } else { e.auth_method.clone() }
+    a.way = match way { "session" => s.tr("Session"), "access_token" => s.tr("Access Token"), "" => "", _ => s.tr(way_label(way)) }
+
+    let target = audit_text(params, "name")
+    if target.is_empty() { target = audit_text(params, "username") }
+    a.target = named(target, audit_text(params, "id"))
+    let has_way = false
+    for v in params {
+        let name = v.name.clone()
+        if !a.target.is_empty() && (name == "id" || name == "name" || name == "username") { continue }
+        if name == "method" { has_way = true }
+        let value = v.text.clone()
+        if name == "changed_fields" { value = if v.list.is_empty() { s.tr("Field change details were not recorded") } else { s.audit_fields(v.list) } } else if v.kind is .Array {
+            let parts: Vec<AuditFact> = []
+            for i in 0..v.list.len() { parts.push(AuditFact { label: "${i + 1}", value: v.list[i].clone() }) }
+            if !parts.is_empty() { a.facts.push(AuditFact { label: s.audit_label(name), parts }) }
+            continue
+        } else if v.kind is .Bool { value = s.tr(if v.text == "true" { "Yes" } else { "No" }) } else if v.kind is .Null { continue }
+        if name == "status" && action.starts_with("channel.") { value = match v.text { "1" => s.tr("Enabled"), "2" => s.tr("Disabled"), "3" => s.tr("Auto Disabled"), _ => value } }
+        if name == "role" { value = audit_role(v.text) }
+        if name == "method" || name == "verification_method" { value = s.tr(way_label(v.text)) }
+        if value.is_empty() { continue }
+        a.facts.push(AuditFact { label: s.audit_label(name), value })
+    }
+    let login = (std.json.decode<AuditLogin>(e.other) ?? AuditLogin {}).login_method.clone()
+    if !login.is_empty() && !has_way { a.facts.push(AuditFact { label: s.tr("Login Method"), value: s.tr(way_label(login)) }) }
+    a
+}
+
+@derive(std.Json)
+priv struct AuditLogin { login_method: str = "" }
+
+priv fn named(name: str, id: str) -> str {
+    if id.is_empty() { name.clone() } else if name.is_empty() { "ID: $id" } else { "$name (ID: $id)" }
+}
+
+priv fn State.audit_sentence(s: State, e: AuditEntry, action: str, params: [AuditValue]) -> str {
+    if action == "redemption.delete_batch" {
+        if !e.success { return s.tr("Failed to batch delete redemption codes") }
+        let count = audit_text(params, "count")
+        return if count.is_empty() { s.tr("Batch deleted redemption codes (count not recorded)") } else { s.say("Batch deleted {{count}} redemption codes", [("count", count.clone())]) }
+    }
+    let values: Vec<(str, str)> = []
+    for v in params {
+        values.push((v.name.clone(), match v.name { "method" => s.tr(way_label(v.text)), "role" => audit_role(v.text), _ => v.text.clone() }))
+    }
+    for (name, text) in AUDIT_TEXTS { if name == action { return s.say(text, values) } }
+    if !e.content.is_empty() && e.content != action { return e.content.clone() }
+    s.tr(match e.category { "login" => "Login", "security" => "Account security", "access_token" => "Access Token", _ => "Operation audit" })
+}
+
+test "audit sentences" {
+    let s = State {}
+    let e = AuditEntry { username: "root", user_id: 1, success: true, action: "user.quota_add", other: "{\"op\":{\"action\":\"user.quota_add\",\"params\":{\"from\":0,\"requested_quota\":5000000,\"target_user_id\":2,\"target_username\":\"alice\",\"to\":5000000}}}" }
+    let a = s.audit_story(e)
+    assert a.summary == "Increase quota for user “alice” (ID: 2)"
+    assert a.description == "Requested quota: $$10 · $$0 → $$10"
+    let b = s.audit_story(AuditEntry { other: "{\"op\":{\"action\":\"login\",\"params\":{\"method\":\"password\"}},\"login_method\":\"password\"}", success: true })
+    assert b.summary == "Logged in successfully via Password"
+    assert b.facts.len() == 1
+    let c = s.audit_story(AuditEntry { other: "{\"op\":{\"action\":\"token.update\",\"params\":{\"id\":3,\"name\":\"k\",\"changed_fields\":[\"name\",\"group\"]}}}", success: true })
+    assert c.description == "Changed fields: Name, Group"
+    assert way_label("oauth:github") == "OAuth · GitHub"
+}

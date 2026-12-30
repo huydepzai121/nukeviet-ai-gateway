@@ -1,0 +1,1453 @@
+/// The Group Pricing page of the system settings.
+namespace console
+
+pub fn State.option_place(s: State, key: str) -> u64 {
+    for i in 0..s.option_items.len() { if s.option_items[i].key == key && !(s.option_items[i].part is .When) { return i } }
+    0
+}
+
+priv const GROUP_TABS: [str; 4] = ["Pricing groups", "Special ratio rules", "Group visibility", "Auto group order"]
+
+pub fn draw_groups(s: State, mut v: web.View<Msg>) {
+    let d = s.gp
+    box(mut v, "space-y-6") { v =>
+        box(mut v, "flex flex-wrap items-center justify-between gap-3") { v =>
+            leaf(mut v, "p", "text-muted-foreground text-sm", if d.json { "Edit group settings as JSON. Changes are shared with the visual editor." } else { "Manage pricing, visibility and automatic routing for your groups." })
+            box(mut v, "flex shrink-0 gap-2") { v =>
+                v.button { v =>
+                    v.class(BTN_SMALL)
+                    v.attr("id", "gp-guide")
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.on_click(.Groups(.Guide))
+                    icon(mut v, "circle-question-mark", "24", "mr-2 h-4 w-4")
+                    v.text("Usage guide")
+                }
+                v.button { v =>
+                    v.class(BTN_SMALL)
+                    v.attr("id", "gp-json")
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.on_click(.Groups(.Json))
+                    if d.json {
+                        icon(mut v, "eye", "24", "mr-2 h-4 w-4")
+                        v.text("Switch to Visual")
+                    } else {
+                        icon(mut v, "code-xml", "24", "mr-2 h-4 w-4")
+                        v.text("Switch to JSON")
+                    }
+                }
+            }
+        }
+        if !d.json {
+            v.div { v =>
+                v.class("group/tabs flex data-horizontal:flex-col min-w-0 gap-5")
+                if true { v.attr("data-horizontal", "") }
+                v.attr("data-orientation", "horizontal")
+                v.attr("data-slot", "tabs")
+                box(mut v, "min-w-0 overflow-x-auto pb-1") { v =>
+                    v.div { v =>
+                        v.class(TABS_WIDE)
+                        v.attr("role", "tablist")
+                        v.attr("aria-label", "Group settings")
+                        v.attr("data-orientation", "horizontal")
+                        v.attr("data-slot", "tabs-list")
+                        v.attr("data-variant", "default")
+                        for i in 0u32..4u32 {
+                            v.button { v =>
+                                v.class(TAB_WIDE)
+                                v.attr("type", "button")
+                                v.attr("role", "tab")
+                                v.attr("aria-selected", if i == s.option_tab { "true" } else { "false" })
+                                if i == s.option_tab { v.attr("data-active", "") }
+                                v.attr("data-orientation", "horizontal")
+                                v.attr("data-slot", "tabs-trigger")
+                                v.on_click(.OptionTab(i))
+                                v.text(GROUP_TABS[i.to_u64()])
+                            }
+                        }
+                    }
+                }
+                v.div { v =>
+                    v.class("flex-1 text-sm outline-none")
+                    v.attr("role", "tabpanel")
+                    v.attr("data-orientation", "horizontal")
+                    v.attr("data-slot", "tabs-content")
+                    v.div { v =>
+                        v.class(SET_TABLE_CARD)
+                        v.attr("data-slot", "card")
+                        v.attr("data-size", "default")
+                        if s.option_tab == 0 {
+                            group_table(s, mut v)
+                        } else if s.option_tab == 1 {
+                            rate_part(s, mut v)
+                        } else if s.option_tab == 2 {
+                            sight_part(s, mut v)
+                        } else {
+                            auto_part(s, mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn group_head(title: str, text: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(SET_TABLE_HEAD)
+        v.attr("data-slot", "card-header")
+        v.div { v =>
+            v.class("text-base leading-snug font-medium group-data-[size=sm]/card:text-sm")
+            v.attr("data-slot", "card-title")
+            v.text(title)
+        }
+        v.div { v =>
+            v.class("text-muted-foreground text-sm")
+            v.attr("data-slot", "card-description")
+            v.text(text)
+        }
+    }
+}
+
+priv fn group_none(pictured: bool, title: str, text: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(EMPTY_BOX)
+        v.attr("data-slot", "empty")
+        v.div { v =>
+            v.class("flex max-w-sm flex-col items-center gap-2")
+            v.attr("data-slot", "empty-header")
+            if pictured {
+                v.div { v =>
+                    v.class(EMPTY_ICON)
+                    v.attr("data-slot", "empty-icon")
+                    v.attr("data-variant", "icon")
+                    icon(mut v, "database", "24", "size-6")
+                }
+            }
+            v.div { v =>
+                v.class("text-sm font-medium tracking-tight")
+                v.attr("data-slot", "empty-title")
+                v.text(title)
+            }
+            if !text.is_empty() {
+                v.div { v =>
+                    v.class("text-sm/relaxed text-muted-foreground [&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary")
+                    v.attr("data-slot", "empty-description")
+                    v.text(text)
+                }
+            }
+        }
+    }
+}
+
+priv fn stray_badge(mut v: web.View<Msg>) {
+    v.span { v =>
+        v.class(BADGE_DANGER)
+        v.attr("data-slot", "status-badge")
+        icon(mut v, "triangle-alert", "24", "mr-1 h-3 w-3")
+        v.text("Not in pricing table")
+    }
+}
+
+priv fn group_combo(id: str, label: str, value: str, menu: GroupMenu, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(PICK_BOX)
+        v.attr("id", id)
+        v.attr("data-slot", "input-group")
+        v.attr("role", "group")
+        v.on_click(.OpenMenu(.Group(menu)))
+        v.input { v =>
+            v.class(PICK_INPUT)
+            v.attr("type", "text")
+            v.attr("role", "combobox")
+            v.attr("readonly", "")
+            v.attr("data-slot", "input-group-control")
+            v.attr("aria-label", label)
+            v.attr("placeholder", label)
+            v.prop_str("value", value)
+        }
+        v.div { v =>
+            v.class(PICK_END)
+            v.attr("role", "group")
+            v.attr("data-slot", "input-group-addon")
+            v.attr("data-align", "inline-end")
+            v.button { v =>
+                v.class(PICK_BUTTON)
+                v.attr("type", "button")
+                v.attr("data-slot", "input-group-button")
+                v.attr("aria-label", label)
+                v.attr("data-size", "icon-xs")
+                icon(mut v, "svg-1687", "24", "text-muted-foreground pointer-events-none size-4")
+            }
+        }
+    }
+}
+
+// ── The groups ───────────────────────────────────────────────────────────────
+
+priv fn group_input(field: GroupField, value: str, kind: str, label: str, hint: str, bad: bool, mut v: web.View<Msg>) {
+    v.input { v =>
+        v.class(INPUT)
+        v.attr("type", kind)
+        v.attr("min", "0")
+        v.attr("step", "0.0001")
+        v.attr("autocomplete", "off")
+        v.attr("data-slot", "input")
+        v.attr("aria-label", label)
+        v.attr("placeholder", hint)
+        v.attr("aria-invalid", if bad { "true" } else { "false" })
+        v.prop_str("value", value)
+        v.on_input(.Type(.Group(field)))
+    }
+}
+
+priv fn group_table(s: State, mut v: web.View<Msg>) {
+    let d = s.gp
+    let twice = d.twice()
+    let seen = 0u64
+    for i in 0..d.lines.len() {
+        if d.found(i) { seen += 1 }
+    }
+    v.div { v =>
+        v.class(SET_TABLE_HEAD)
+        v.attr("data-slot", "card-header")
+        box(mut v, "flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between") { v =>
+            box(mut v, "") { v =>
+                v.div { v =>
+                    v.class("text-base leading-snug font-medium group-data-[size=sm]/card:text-sm")
+                    v.attr("data-slot", "card-title")
+                    v.text("Pricing groups")
+                }
+                v.div { v =>
+                    v.class("text-muted-foreground text-sm")
+                    v.attr("data-slot", "card-description")
+                    v.text("All group names live here. Ratio applies when calls are billed as this group; top-up ratio applies to users whose account is in this group.")
+                }
+            }
+            v.button { v =>
+                v.class(BTN_ADD_LINE)
+                v.attr("id", "gp-add")
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.on_click(.Groups(.Add))
+                icon(mut v, "plus", "24", "mr-2 h-4 w-4")
+                v.text("Add group")
+            }
+        }
+    }
+    v.div { v =>
+        v.class("px-4 group-data-[size=sm]/card:px-3")
+        v.attr("data-slot", "card-content")
+        box(mut v, "flex min-w-0 flex-col gap-4") { v =>
+            v.div { v =>
+                v.class(SEARCH_GROUP)
+                v.attr("data-slot", "input-group")
+                v.attr("role", "group")
+                v.div { v =>
+                    v.class(COMMAND_ICON)
+                    v.attr("role", "group")
+                    v.attr("data-slot", "input-group-addon")
+                    v.attr("data-align", "inline-start")
+                    icon(mut v, "search", "24", "")
+                }
+                v.input { v =>
+                    v.class(PICK_INPUT)
+                    v.attr("id", "gp-find")
+                    v.attr("type", "text")
+                    v.attr("autocomplete", "off")
+                    v.attr("data-slot", "input-group-control")
+                    v.attr("aria-label", "Search groups by name or description")
+                    v.attr("placeholder", "Search groups by name or description")
+                    v.prop_str("value", d.find)
+                    v.on_input(.Type(.Group(.Find)))
+                }
+                if !d.find.is_empty() {
+                    v.div { v =>
+                        v.class(PICK_END)
+                        v.attr("role", "group")
+                        v.attr("data-slot", "input-group-addon")
+                        v.attr("data-align", "inline-end")
+                        v.button { v =>
+                            v.class(GP_CLEAR)
+                            v.attr("type", "button")
+                            v.attr("data-slot", "button")
+                            v.attr("data-size", "icon-xs")
+                            v.attr("aria-label", "Clear search")
+                            v.on_click(.Groups(.ClearFind))
+                            icon(mut v, "x", "24", "")
+                        }
+                    }
+                }
+            }
+            box(mut v, "overflow-hidden rounded-md border") { v =>
+                v.div { v =>
+                    v.class("relative w-full overflow-x-auto overflow-y-hidden")
+                    v.attr("data-slot", "table-container")
+                    v.table { v =>
+                        v.class(GP_TABLE)
+                        v.attr("data-slot", "table")
+                        v.attr("aria-label", "Pricing groups")
+                        v.thead { v =>
+                            v.class("[&_tr]:border-b")
+                            v.attr("data-slot", "table-header")
+                            v.tr { v =>
+                                v.class(HEAD_ROW)
+                                v.attr("data-slot", "table-row")
+                                v.th { v =>
+                                    v.class(GP_TH_NAME)
+                                    v.attr("data-slot", "table-head")
+                                    v.text("Group name")
+                                }
+                                v.th { v =>
+                                    v.class(GP_TH_NUM)
+                                    v.attr("data-slot", "table-head")
+                                    v.text("Ratio")
+                                }
+                                v.th { v =>
+                                    v.class(GP_TH_NUM)
+                                    v.attr("data-slot", "table-head")
+                                    v.text("Top-up ratio")
+                                }
+                                v.th { v =>
+                                    v.class(GP_TH_PICK)
+                                    v.attr("data-slot", "table-head")
+                                    v.text("User selectable")
+                                }
+                                v.th { v =>
+                                    v.class(GP_TH_WORDS)
+                                    v.attr("data-slot", "table-head")
+                                    v.text("Description")
+                                }
+                                v.th { v =>
+                                    v.class("text-foreground h-10 px-2 align-middle font-medium whitespace-nowrap [&:has([role=checkbox])]:pr-0 text-right")
+                                    v.attr("data-slot", "table-head")
+                                    v.text("Actions")
+                                }
+                            }
+                        }
+                        v.tbody { v =>
+                            v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+                            v.attr("data-slot", "table-body")
+                            if seen == 0 {
+                                v.tr { v =>
+                                    v.class(HEAD_ROW)
+                                    v.attr("data-slot", "table-row")
+                                    v.td { v =>
+                                        v.class(GP_EMPTY_TD)
+                                        v.attr("data-slot", "table-cell")
+                                        v.attr("colspan", "6")
+                                        let none = d.find.trim().is_empty()
+                                        group_none(true, if none { "No groups yet. Add a group to get started." } else { "No results found" }, "", mut v)
+                                        if !none {
+                                            v.button { v =>
+                                                v.class(BTN_SMALL)
+                                                v.attr("type", "button")
+                                                v.attr("data-slot", "button")
+                                                v.on_click(.Groups(.ClearFind))
+                                                v.text("Clear search")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            for i in 0..d.lines.len() {
+                                if d.found(i) {
+                                    let g = d.lines[i]
+                                    v.tr { v =>
+                                        v.class(HEAD_ROW)
+                                        v.key("gp-$i")
+                                        v.attr("data-slot", "table-row")
+                                        v.td { v =>
+                                            v.class("p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0 max-w-full min-w-0 overflow-hidden")
+                                            v.attr("data-slot", "table-cell")
+                                            group_input(.Name(i), g.name, "text", "Group name", "", twice.contains(g.name.trim()), mut v)
+                                        }
+                                        v.td { v =>
+                                            v.class("p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0 max-w-full min-w-0 overflow-hidden")
+                                            v.attr("data-slot", "table-cell")
+                                            group_input(.Ratio(i), g.ratio, "number", "Ratio", "", false, mut v)
+                                        }
+                                        v.td { v =>
+                                            v.class("p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0 max-w-full min-w-0 overflow-hidden")
+                                            v.attr("data-slot", "table-cell")
+                                            group_input(.Topup(i), g.topup, "number", "Top-up ratio", "Not set", false, mut v)
+                                        }
+                                        v.td { v =>
+                                            v.class("p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0 max-w-full min-w-0 overflow-hidden")
+                                            v.attr("data-slot", "table-cell")
+                                            box(mut v, "flex justify-center") { v =>
+                                                v.button { v =>
+                                                    v.class(PICK_ALL)
+                                                    v.attr("type", "button")
+                                                    v.attr("role", "checkbox")
+                                                    v.attr("aria-checked", if g.open { "true" } else { "false" })
+                                                    v.attr("aria-label", "User selectable")
+                                                    v.attr("data-slot", "checkbox")
+                                                    if g.open { v.attr("data-checked", "") }
+                                                    if !g.open { v.attr("data-unchecked", "") }
+                                                    v.on_click(.Groups(.Open(i)))
+                                                    if g.open {
+                                                        v.span { v =>
+                                                            v.class("grid place-content-center text-current transition-none [&>svg]:size-3.5")
+                                                            v.attr("data-slot", "checkbox-indicator")
+                                                            icon(mut v, "tick", "24", "")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        v.td { v =>
+                                            v.class("p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0 max-w-full min-w-0 overflow-hidden")
+                                            v.attr("data-slot", "table-cell")
+                                            if g.open {
+                                                group_input(.Words(i), g.words, "text", "Group description", "Group description", false, mut v)
+                                            } else {
+                                                leaf(mut v, "span", "text-muted-foreground px-3 text-sm", "-")
+                                            }
+                                        }
+                                        v.td { v =>
+                                            v.class(TD_END)
+                                            v.attr("data-slot", "table-cell")
+                                            box(mut v, "flex justify-end gap-1") { v =>
+                                                v.button { v =>
+                                                    v.class(BTN_SMALL_GHOST)
+                                                    v.attr("type", "button")
+                                                    v.attr("data-slot", "button")
+                                                    v.attr("aria-label", "Details")
+                                                    v.disabled(g.name.trim().is_empty())
+                                                    v.on_click(.Groups(.Detail(i)))
+                                                    icon(mut v, "info", "24", "h-4 w-4")
+                                                }
+                                                v.button { v =>
+                                                    v.class(BTN_SMALL_GHOST)
+                                                    v.attr("type", "button")
+                                                    v.attr("data-slot", "button")
+                                                    v.attr("aria-label", "Delete")
+                                                    v.on_click(.Groups(.Drop(i)))
+                                                    icon(mut v, "trash2", "24", "h-4 w-4")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !twice.is_empty() {
+                v.p { v =>
+                    v.class("text-destructive text-sm")
+                    v.attr("role", "alert")
+                    v.text(s.say("Duplicate group names: {{names}}", [("names", joined(twice, ", "))]))
+                }
+            }
+        }
+    }
+}
+
+// ── Special ratios ───────────────────────────────────────────────────────────
+
+priv fn instead_of(s: State, base: str, mut v: web.View<Msg>) {
+    leaf(mut v, "span", "text-muted-foreground text-xs", s.say("(instead of {{ratio}})", [("ratio", base.clone())]))
+}
+
+priv fn rate_part(s: State, mut v: web.View<Msg>) {
+    let d = s.gp
+    group_head("Special ratio rules", "Each rule reads as a sentence: users of one group pay a special ratio when billed as another group. Without a rule, the billing group base ratio applies.", mut v)
+    v.div { v =>
+        v.class("px-4 group-data-[size=sm]/card:px-3")
+        v.attr("data-slot", "card-content")
+        box(mut v, "space-y-4") { v =>
+            v.button { v =>
+                v.class(BTN_SMALL_PRIMARY)
+                v.attr("id", "gp-new-set")
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.on_click(.Groups(.NewSet))
+                icon(mut v, "plus", "24", "mr-2 h-4 w-4")
+                v.text("Add user group")
+            }
+            if d.sets.is_empty() {
+                group_none(false, "No special ratios configured", "Base group ratios apply until you add an override.", mut v)
+            } else {
+                box(mut v, "space-y-3") { v =>
+                    for i in 0..d.sets.len() {
+                        rate_set(s, d.sets[i], i, mut v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn rate_set(s: State, set: RateSet, i: u64, mut v: web.View<Msg>) {
+    let d = s.gp
+    v.div { v =>
+        v.attr("data-slot", "collapsible")
+        if set.shown { v.attr("data-open", "") }
+        if !set.shown { v.attr("data-closed", "") }
+        box(mut v, "rounded-lg border") { v =>
+            box(mut v, "flex items-center justify-between gap-2 p-3") { v =>
+                v.button { v =>
+                    v.class(GP_FOLD)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "collapsible-trigger")
+                    v.attr("aria-expanded", if set.shown { "true" } else { "false" })
+                    v.attr("aria-label", s.say("Rules for {{group}}", [("group", set.group.clone())]))
+                    if set.shown { v.attr("data-panel-open", "") }
+                    v.on_click(.Groups(.ShowSet(i)))
+                    icon(mut v, "chevron-down", "24", "size-4 shrink-0")
+                    v.span { v =>
+                        v.class("min-w-0 truncate font-semibold")
+                        v.attr("translate", "no")
+                        v.text(set.group)
+                    }
+                    if !d.knows(set.group) {
+                        icon(mut v, "triangle-alert", "24", "text-destructive h-4 w-4")
+                    }
+                    leaf(mut v, "span", "text-muted-foreground text-sm", s.say("{{count}} override", [("count", "${set.lines.len()}")]))
+                }
+                box(mut v, "flex shrink-0 gap-1") { v =>
+                    v.button { v =>
+                        v.class(BTN_SMALL_GHOST)
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.attr("aria-label", "Add ratio override")
+                        v.on_click(.Groups(.NewRate(i)))
+                        icon(mut v, "plus", "24", "h-4 w-4")
+                    }
+                    v.button { v =>
+                        v.class(BTN_SMALL_GHOST)
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.attr("aria-label", s.say("Remove {{group}}", [("group", set.group.clone())]))
+                        v.on_click(.Groups(.DropSet(i)))
+                        icon(mut v, "trash2", "24", "h-4 w-4")
+                    }
+                }
+            }
+            if set.shown && !set.lines.is_empty() {
+                box(mut v, "border-t") { v =>
+                    box(mut v, "overflow-hidden rounded-none border-0") { v =>
+                        v.div { v =>
+                            v.class("relative w-full overflow-x-auto overflow-y-hidden")
+                            v.attr("data-slot", "table-container")
+                            v.table { v =>
+                                v.class(TABLE)
+                                v.attr("data-slot", "table")
+                                v.thead { v =>
+                                    v.class("[&_tr]:border-b")
+                                    v.attr("data-slot", "table-header")
+                                    v.tr { v =>
+                                        v.class(HEAD_ROW)
+                                        v.attr("data-slot", "table-row")
+                                        v.th { v =>
+                                            v.class("text-foreground h-10 px-2 text-left align-middle font-medium whitespace-nowrap [&:has([role=checkbox])]:pr-0")
+                                            v.attr("data-slot", "table-head")
+                                            v.text("Billing group")
+                                        }
+                                        v.th { v =>
+                                            v.class("text-foreground h-10 px-2 text-left align-middle font-medium whitespace-nowrap [&:has([role=checkbox])]:pr-0")
+                                            v.attr("data-slot", "table-head")
+                                            v.text("Ratio")
+                                        }
+                                        v.th { v =>
+                                            v.class("text-foreground h-10 px-2 align-middle font-medium whitespace-nowrap [&:has([role=checkbox])]:pr-0 text-right")
+                                            v.attr("data-slot", "table-head")
+                                            v.text("Actions")
+                                        }
+                                    }
+                                }
+                                v.tbody { v =>
+                                    v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+                                    v.attr("data-slot", "table-body")
+                                    for j in 0..set.lines.len() {
+                                        let r = set.lines[j]
+                                        let base = d.base(r.target)
+                                        v.tr { v =>
+                                            v.class(HEAD_ROW)
+                                            v.attr("data-slot", "table-row")
+                                            v.td { v =>
+                                                v.class(GP_TD_BOLD)
+                                                v.attr("data-slot", "table-cell")
+                                                span(mut v, "inline-flex max-w-48 items-center gap-1.5") { v =>
+                                                    v.span { v =>
+                                                        v.class("truncate")
+                                                        v.attr("title", r.target)
+                                                        v.attr("translate", "no")
+                                                        v.text(r.target)
+                                                    }
+                                                    if base.is_empty() {
+                                                        icon(mut v, "triangle-alert", "24", "text-destructive h-3.5 w-3.5")
+                                                    }
+                                                }
+                                            }
+                                            v.td { v =>
+                                                v.class("p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0 max-w-full min-w-0 overflow-hidden")
+                                                v.attr("data-slot", "table-cell")
+                                                span(mut v, "inline-flex items-center gap-1.5") { v =>
+                                                    v.text(r.ratio)
+                                                    if !base.is_empty() && base != r.ratio {
+                                                        instead_of(s, base, mut v)
+                                                    }
+                                                }
+                                            }
+                                            v.td { v =>
+                                                v.class(TD_END)
+                                                v.attr("data-slot", "table-cell")
+                                                box(mut v, "flex justify-end gap-1") { v =>
+                                                    v.button { v =>
+                                                        v.class(ROW_ICON)
+                                                        v.attr("type", "button")
+                                                        v.attr("data-slot", "button")
+                                                        v.attr("aria-label", "Edit")
+                                                        v.on_click(.Groups(.EditRate(i, j)))
+                                                        icon(mut v, "pencil", "24", "")
+                                                    }
+                                                    v.button { v =>
+                                                        v.class(KEY_MENU)
+                                                        v.attr("id", "menu-gp-rate-$i-$j")
+                                                        v.attr("type", "button")
+                                                        v.attr("data-slot", "dropdown-menu-trigger")
+                                                        v.attr("aria-label", "Open menu")
+                                                        v.on_click(.OpenMenu(.Group(.Rate(i, j))))
+                                                        icon(mut v, "ellipsis", "24", "")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── Who sees which group ─────────────────────────────────────────────────────
+
+priv fn sight_part(s: State, mut v: web.View<Msg>) {
+    let d = s.gp
+    let groups = d.ruled()
+    group_head("Special usable group rules", "Make extra groups visible to, or hide default groups from, users of a specific group.", mut v)
+    v.div { v =>
+        v.class("px-4 group-data-[size=sm]/card:px-3")
+        v.attr("data-slot", "card-content")
+        box(mut v, "space-y-3") { v =>
+            if groups.is_empty() {
+                group_none(false, "No rules yet. Add a group below to get started.", "", mut v)
+            }
+            for g in 0..groups.len() {
+                sight_set(s, groups[g], g, mut v)
+            }
+            box(mut v, "flex items-center justify-center pt-2") { v =>
+                box(mut v, "min-w-0 w-full sm:w-72") { v =>
+                    group_combo("menu-gp-new-rules", "Add rules for a user group", "", .NewRules, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn sight_set(s: State, group: str, g: u64, mut v: web.View<Msg>) {
+    let d = s.gp
+    let open = !d.folded.contains(group)
+    let count = 0u64
+    for r in d.rules {
+        if r.group == group { count += 1 }
+    }
+    v.div { v =>
+        v.attr("data-slot", "collapsible")
+        if open { v.attr("data-open", "") }
+        if !open { v.attr("data-closed", "") }
+        box(mut v, "rounded-lg border") { v =>
+            box(mut v, "flex items-center justify-between gap-2 p-3") { v =>
+                v.button { v =>
+                    v.class(GP_FOLD)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "collapsible-trigger")
+                    v.attr("aria-expanded", if open { "true" } else { "false" })
+                    v.attr("aria-label", s.say("Rules for {{group}}", [("group", group.clone())]))
+                    if open { v.attr("data-panel-open", "") }
+                    v.on_click(.Groups(.Fold(g)))
+                    icon(mut v, if open { "chevron-up" } else { "chevron-down" }, "24", "h-4 w-4")
+                    v.span { v =>
+                        v.class("min-w-0 truncate font-semibold")
+                        v.attr("translate", "no")
+                        v.text(group)
+                    }
+                    if !d.knows(group) {
+                        stray_badge(mut v)
+                    }
+                    v.span { v =>
+                        v.class(CARD_BADGE_OFF)
+                        v.attr("data-slot", "status-badge")
+                        v.text("$count ${s.tr("rules")}")
+                    }
+                }
+                box(mut v, "flex shrink-0 items-center gap-1") { v =>
+                    v.button { v =>
+                        v.class(GP_ADD)
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.attr("aria-label", "Add rule")
+                        v.on_click(.Groups(.AddRule(g)))
+                        icon(mut v, "plus", "24", "h-4 w-4")
+                    }
+                    v.button { v =>
+                        v.class(GP_DROP)
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.attr("aria-label", s.say("Remove {{group}}", [("group", group.clone())]))
+                        v.on_click(.Groups(.DropRules(g)))
+                        icon(mut v, "trash2", "24", "h-4 w-4")
+                    }
+                }
+            }
+            if open {
+                box(mut v, "space-y-2 border-t p-3") { v =>
+                    for i in 0..d.rules.len() {
+                        if d.rules[i].group == group {
+                            sight_rule(s, d.rules[i], i, mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn sight_rule(s: State, r: SeeRule, i: u64, mut v: web.View<Msg>) {
+    box(mut v, GP_RULE) { v =>
+        v.button { v =>
+            v.class(GP_KIND)
+            v.attr("id", "menu-gp-kind-$i")
+            v.attr("type", "button")
+            v.attr("role", "combobox")
+            v.attr("data-slot", "select-trigger")
+            v.attr("data-size", "default")
+            v.attr("aria-label", "Group visibility")
+            v.on_click(.OpenMenu(.Group(.Kind(i))))
+            v.span { v =>
+                v.class("flex flex-1 text-left")
+                v.attr("data-slot", "select-value")
+                sight_badge(r.seen, mut v)
+            }
+            icon(mut v, "caret", "24", "text-muted-foreground pointer-events-none size-4")
+        }
+        box(mut v, "col-start-1 row-start-2 flex min-w-0 items-center gap-1.5 sm:col-start-auto sm:row-start-auto") { v =>
+            box(mut v, "min-w-0 flex-1") { v =>
+                group_combo("menu-gp-rule-$i", "Group name", r.target, .Rule(i), mut v)
+            }
+            if !r.target.is_empty() && !s.gp.knows(r.target) {
+                icon(mut v, "triangle-alert", "24", "text-destructive h-4 w-4 shrink-0")
+            }
+        }
+        if r.seen {
+            v.input { v =>
+                v.class(GP_RULE_WORDS)
+                v.attr("type", "text")
+                v.attr("autocomplete", "off")
+                v.attr("data-slot", "input")
+                v.attr("aria-label", "Description")
+                v.attr("placeholder", "Description")
+                v.prop_str("value", r.words)
+                v.on_input(.Type(.Group(.RuleWords(i))))
+            }
+        } else {
+            leaf(mut v, "div", "text-muted-foreground hidden px-3 text-sm sm:block", "-")
+        }
+        v.button { v =>
+            v.class(GP_RULE_DROP)
+            v.attr("type", "button")
+            v.attr("data-slot", "button")
+            v.attr("aria-label", "Delete rule")
+            v.on_click(.Groups(.DropRule(i)))
+            icon(mut v, "trash2", "24", "h-4 w-4")
+        }
+    }
+}
+
+priv fn sight_badge(seen: bool, mut v: web.View<Msg>) {
+    badge(if seen { BADGE_INFO } else { BADGE_DANGER }, if seen { "Extra visible" } else { "Hidden" }, mut v)
+}
+
+// ── The auto group ───────────────────────────────────────────────────────────
+
+priv fn auto_part(s: State, mut v: web.View<Msg>) {
+    let d = s.gp
+    group_head("Auto group order", "Priority order for tokens in the auto group. The system tries groups from top to bottom.", mut v)
+    v.div { v =>
+        v.class("px-4 group-data-[size=sm]/card:px-3 grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(16rem,0.7fr)]")
+        v.attr("data-slot", "card-content")
+        box(mut v, "flex min-w-0 flex-col gap-3") { v =>
+            box(mut v, "min-w-0 w-full") { v =>
+                group_combo("menu-gp-new-auto", "Add group", "", .NewAuto, mut v)
+            }
+            if d.auto.is_empty() {
+                group_none(false, "No auto groups configured", "Add groups in the order they should be tried.", mut v)
+            } else {
+                v.ol { v =>
+                    v.class("flex flex-col gap-2")
+                    v.attr("aria-label", "Auto group order")
+                    v.attr("style", "overflow-anchor: none;")
+                    v.on_pointer_up(.Order(false, .LetGo))
+                    v.on_pointer_leave(.Order(false, .LetGo))
+                    for i in 0..d.auto.len() {
+                        order_line(s, d.auto[i], i, d.auto.len(), false, mut v)
+                    }
+                }
+            }
+        }
+        box(mut v, "bg-muted/20 flex min-w-0 flex-col gap-4 self-start rounded-lg border p-4") { v =>
+            let at = s.option_place("DefaultUseAutoGroup")
+            toggle_line(s.option_items[at], at, s.option_text(at) == "true", "flex min-w-0 flex-row items-center justify-between gap-4 py-2.5", mut v)
+            v.div { v =>
+                v.class("bg-border shrink-0 h-px w-full")
+                v.attr("role", "separator")
+            }
+            let most = s.option_place("MaxTokenAutoGroups")
+            option_input(s, s.option_items[most], most, s.option_text(most), "number", "", mut v)
+        }
+    }
+}
+
+/// A line of an order: that of the settings, or with `own` that of the key in the form.
+pub fn order_line(s: State, group: str, i: u64, n: u64, own: bool, mut v: web.View<Msg>) {
+    v.li { v =>
+        v.class("bg-background relative flex min-w-0 items-center gap-2 rounded-lg border p-2")
+        v.on_pointer_enter(.Order(own, .Over(i)))
+        v.button { v =>
+            v.class(GP_GRIP)
+            v.attr("type", "button")
+            v.attr("data-slot", "button")
+            v.attr("aria-label", s.say("Drag {{group}} to reorder", [("group", group.clone())]))
+            v.attr("title", s.say("Drag {{group}} to reorder", [("group", group.clone())]))
+            v.on_pointer_down(.Order(own, .Hold(i)))
+            icon(mut v, "svg-6b38", "24", "")
+        }
+        if !own {
+            leaf(mut v, "span", "text-muted-foreground w-5 shrink-0 text-center text-sm tabular-nums", "${i + 1}")
+        }
+        box(mut v, "flex min-w-0 flex-1 flex-wrap items-center gap-2") { v =>
+            v.span { v =>
+                v.class("min-w-0 truncate text-sm font-medium")
+                v.attr("title", group)
+                v.attr("translate", "no")
+                v.text(group)
+            }
+            if !own && !s.gp.knows(group) {
+                stray_badge(mut v)
+            }
+        }
+        box(mut v, "flex shrink-0 gap-1") { v =>
+            v.button { v =>
+                v.class(ROW_ICON)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.attr("aria-label", s.say("Move {{group}} up", [("group", group.clone())]))
+                v.disabled(i == 0)
+                v.on_click(.Order(own, .Move(i, true)))
+                icon(mut v, "svg-6c20", "24", "")
+            }
+            v.button { v =>
+                v.class(ROW_ICON)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.attr("aria-label", s.say("Move {{group}} down", [("group", group.clone())]))
+                v.disabled(i + 1 == n)
+                v.on_click(.Order(own, .Move(i, false)))
+                icon(mut v, "svg-1687", "24", "")
+            }
+            v.button { v =>
+                v.class(ROW_ICON)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.attr("aria-label", s.say("Remove {{group}}", [("group", group.clone())]))
+                v.on_click(.Order(own, .Drop(i)))
+                icon(mut v, "close", "24", "")
+            }
+        }
+    }
+}
+
+// ── Menus and dialogs ────────────────────────────────────────────────────────
+
+pub fn draw_group_menu(s: State, menu: GroupMenu, mut v: web.View<Msg>) {
+    match menu {
+        .Rate(i, j) => {
+            v.div { v =>
+                v.class("isolate z-50")
+                v.attr("style", s.popup_style(true, false))
+                v.div { v =>
+                    v.class(MENU_192)
+                    if true { v.attr("data-open", "") }
+                    v.attr("role", "menu")
+                    v.attr("data-slot", "dropdown-menu-content")
+                    v.attr("data-side", "bottom")
+                    v.attr("data-align", "end")
+                    menu_item(.Groups(.DropRate(i, j)), "Delete", "trash2", MENU_DANGER, mut v)
+                }
+            }
+        }
+        .Kind(i) => {
+            let seen = s.gp.rules[i].seen
+            v.div { v =>
+                v.class("isolate z-50")
+                v.attr("style", s.popup_style(false, false))
+                v.div { v =>
+                    v.class(SELECT_POPUP)
+                    if true { v.attr("data-open", "") }
+                    v.attr("role", "presentation")
+                    v.attr("data-slot", "select-content")
+                    v.attr("data-side", "bottom")
+                    v.div { v =>
+                        v.class("scroll-my-1 p-1")
+                        v.attr("role", "listbox")
+                        for pick in [true, false] {
+                            v.div { v =>
+                                v.class(SELECT_ITEM)
+                                if pick == seen { v.attr("data-selected", "") }
+                                v.attr("role", "option")
+                                v.attr("aria-selected", if pick == seen { "true" } else { "false" })
+                                v.attr("data-slot", "select-item")
+                                v.on_click(.Groups(.See(i, pick)))
+                                v.div { v =>
+                                    v.class("flex flex-1 shrink-0 gap-2 whitespace-nowrap")
+                                    v.attr("data-slot", "select-item-text")
+                                    sight_badge(pick, mut v)
+                                }
+                                if pick == seen {
+                                    v.span { v =>
+                                        v.class(SELECT_TICK)
+                                        v.attr("aria-hidden", "true")
+                                        icon(mut v, "tick", "24", "pointer-events-none")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => {
+            let now = match menu { .Whose => s.gp.whose.clone(), .Target => s.gp.target.clone(), .Rule(i) => s.gp.rules[i].target.clone(), _ => "" }
+            let all = s.gp.offers(menu)
+            v.div { v =>
+                v.class("isolate z-50")
+                v.attr("style", s.popup_style(false, false))
+                v.div { v =>
+                    v.class(COMBO_POPUP)
+                    if true { v.attr("data-open", "") }
+                    v.attr("data-side", "bottom")
+                    v.attr("data-align", "start")
+                    v.attr("role", "presentation")
+                    v.attr("data-slot", "combobox-content")
+                    v.attr("data-chips", "true")
+                    if all.is_empty() {
+                        v.div { v =>
+                            v.class("text-muted-foreground flex w-full justify-center py-2 text-center text-sm")
+                            v.attr("role", "status")
+                            v.text("No results found")
+                        }
+                    }
+                    v.div { v =>
+                        v.class(COMBO_LIST)
+                        v.attr("role", "listbox")
+                        v.attr("data-slot", "combobox-list")
+                        for n in 0..all.len() {
+                            v.div { v =>
+                                v.class(COMBO_ITEM)
+                                v.attr("role", "option")
+                                v.attr("aria-selected", if all[n] == now { "true" } else { "false" })
+                                v.attr("data-slot", "combobox-item")
+                                v.on_click(.Groups(.Pick(n)))
+                                v.span { v =>
+                                    v.class("min-w-0 break-words")
+                                    v.attr("translate", "no")
+                                    v.text(all[n])
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The dialog that starts the special ratios of one more group.
+pub fn draw_rate_set(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(DIALOG_QUOTA)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Add user group")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--dialog-content-height: auto;")
+        dialog_head("", "Add user group", "Create a new user group to configure ratio overrides for.", mut v)
+        box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+            box(mut v, DIALOG_BODY_WIDE) { v =>
+                box(mut v, "space-y-4 pt-4 pb-6") { v =>
+                    box(mut v, "space-y-2") { v =>
+                        v.label { v =>
+                            v.class(LABEL_LINE)
+                            v.attr("data-slot", "label")
+                            v.text("User group name")
+                        }
+                        box(mut v, "min-w-0 w-full") { v =>
+                            group_combo("menu-gp-whose", "Select a group", s.gp.whose, .Whose, mut v)
+                        }
+                    }
+                }
+            }
+        }
+        v.div { v =>
+            v.class(DIALOG_BAR)
+            v.attr("data-slot", "dialog-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.on_click(.CloseDialog)
+                v.text("Cancel")
+            }
+            v.button { v =>
+                v.class(BTN_PRIMARY)
+                v.attr("id", "gp-save-set")
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.disabled(s.gp.whose.is_empty())
+                v.on_click(.Groups(.SaveSet))
+                v.text("Add")
+            }
+        }
+        dialog_cross(.CloseDialog, mut v)
+    }
+}
+
+pub fn draw_rate(s: State, mut v: web.View<Msg>) {
+    let d = s.gp
+    let base = if d.target.is_empty() { "" } else { d.base(d.target) }
+    let title = if d.old.is_empty() { "Add ratio override" } else { "Edit ratio override" }
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(DIALOG_QUOTA)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", title)
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--dialog-content-height: auto;")
+        dialog_head("", title, s.say("Configure a custom ratio for \"{{userGroup}}\" users when using a specific token group.", [("userGroup", d.whose.clone())]), mut v)
+        box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+            box(mut v, DIALOG_BODY_WIDE) { v =>
+                box(mut v, "space-y-4 py-4") { v =>
+                    box(mut v, "space-y-2") { v =>
+                        v.label { v =>
+                            v.class(LABEL_LINE)
+                            v.attr("data-slot", "label")
+                            v.text("Billing group")
+                        }
+                        box(mut v, "min-w-0 w-full") { v =>
+                            group_combo("menu-gp-target", "Select a group", d.target, .Target, mut v)
+                        }
+                        leaf(mut v, "p", "text-muted-foreground text-xs", "The token group that will have a custom ratio")
+                    }
+                    box(mut v, "space-y-2") { v =>
+                        v.label { v =>
+                            v.class(LABEL_LINE)
+                            v.attr("data-slot", "label")
+                            v.attr("for", "gp-rate")
+                            v.text("Ratio")
+                        }
+                        v.input { v =>
+                            v.class(INPUT)
+                            v.attr("id", "gp-rate")
+                            v.attr("type", "text")
+                            v.attr("autocomplete", "off")
+                            v.attr("data-slot", "input")
+                            v.attr("placeholder", if base.is_empty() { "0.9" } else { base.clone() })
+                            v.prop_str("value", d.ratio)
+                            v.on_input(.Type(.Group(.Rate)))
+                        }
+                        leaf(mut v, "p", "text-muted-foreground text-xs", if !base.is_empty() { s.say("(instead of {{ratio}})", [("ratio", base.clone())]) } else { s.say("Multiplier applied when {{userGroup}} uses {{targetGroup}}", [("userGroup", d.whose.clone()), ("targetGroup", if d.target.is_empty() { s.tr("this token group") } else { d.target.clone() })]) })
+                    }
+                }
+            }
+        }
+        v.div { v =>
+            v.class(DIALOG_BAR)
+            v.attr("data-slot", "dialog-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.on_click(.CloseDialog)
+                v.text("Cancel")
+            }
+            v.button { v =>
+                v.class(BTN_PRIMARY)
+                v.attr("id", "gp-save-rate")
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.on_click(.Groups(.SaveRate))
+                v.text(if d.old.is_empty() { "Add" } else { "Update" })
+            }
+        }
+        dialog_cross(.CloseDialog, mut v)
+    }
+}
+
+// ── Drawers ──────────────────────────────────────────────────────────────────
+
+priv fn fact_line(label: str, value: str, own: bool, mut v: web.View<Msg>) {
+    box(mut v, "flex justify-between gap-4") { v =>
+        leaf(mut v, "dt", "text-muted-foreground", label)
+        if own {
+            v.el("dd") { v =>
+                v.class("text-right font-medium")
+                v.attr("translate", "no")
+                v.text(value)
+            }
+        } else {
+            leaf(mut v, "dd", "font-medium", value)
+        }
+    }
+}
+
+priv fn rate_list(title: str, lines: Vec<(str, str)>, mut v: web.View<Msg>) {
+    v.section { v =>
+        v.class("space-y-2")
+        leaf(mut v, "h3", "text-sm font-semibold", title)
+        if lines.is_empty() {
+            leaf(mut v, "p", "text-muted-foreground text-sm", "None")
+        } else {
+            v.ul { v =>
+                v.class("space-y-1 text-sm")
+                for (label, ratio) in lines {
+                    v.li { v =>
+                        v.class("flex justify-between rounded-md border px-3 py-1.5")
+                        leaf(mut v, "span", "", label)
+                        leaf(mut v, "span", "font-medium", ratio)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_group_detail(s: State, mut v: web.View<Msg>) {
+    let d = s.gp
+    let name = d.detail
+    let ratio = "-"
+    let topup = "Not set"
+    let open = false
+    let words = ""
+    for g in d.lines {
+        if g.name.trim() == name { ratio = as_number(g.ratio); open = g.open; words = g.words.clone(); if !g.topup.trim().is_empty() { topup = g.topup.clone() } }
+    }
+    let place = (try d.auto.index_of(name)).ok()
+    let into: Vec<(str, str)> = []
+    let out: Vec<(str, str)> = []
+    for set in d.sets {
+        for r in set.lines {
+            if r.target == name { into.push((s.say("Users in {{group}}", [("group", set.group.clone())]), r.ratio.clone())) }
+            if set.group == name { out.push((s.say("When billed as {{group}}", [("group", r.target.clone())]), r.ratio.clone())) }
+        }
+    }
+    v.div { v =>
+        v.class(OVERLAY_SHEET)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "sheet-overlay")
+        v.on_click(.CloseSheet)
+    }
+    v.div { v =>
+        v.class(SHEET_512)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Group details")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "sheet-content")
+        v.attr("data-side", "right")
+        v.div { v =>
+            v.class(SHEET_HEAD)
+            v.attr("data-slot", "sheet-header")
+            v.h2 { v =>
+                v.class("text-foreground text-base font-medium")
+                v.attr("data-slot", "sheet-title")
+                v.text("${s.tr("Group details")}: $name")
+            }
+            v.p { v =>
+                v.class("text-muted-foreground text-sm")
+                v.attr("data-slot", "sheet-description")
+                v.text("Everything configured for this group, in one place.")
+            }
+        }
+        box(mut v, SHEET_FORM) { v =>
+            v.section { v =>
+                v.class("space-y-2")
+                leaf(mut v, "h3", "text-sm font-semibold", "Overview")
+                v.el("dl") { v =>
+                    v.class("space-y-1.5 text-sm")
+                    fact_line("Ratio", ratio, false, mut v)
+                    fact_line("Top-up ratio", topup, false, mut v)
+                    fact_line("User selectable", if open { "Yes" } else { "No" }, false, mut v)
+                    if open && !words.is_empty() {
+                        fact_line("Description", words, true, mut v)
+                    }
+                    fact_line("Auto group order", if place is .Some(i) { s.say("Position {{position}}", [("position", "${i + 1}")]) } else { "Not included" }, false, mut v)
+                }
+            }
+            rate_list("Ratio overrides when billed as this group", into, mut v)
+            rate_list("Ratio overrides for users of this group", out, mut v)
+            v.section { v =>
+                v.class("space-y-2")
+                leaf(mut v, "h3", "text-sm font-semibold", "Special visibility rules")
+                let some = false
+                for r in d.rules {
+                    if r.target == name { some = true }
+                }
+                if !some {
+                    leaf(mut v, "p", "text-muted-foreground text-sm", "None")
+                } else {
+                    v.ul { v =>
+                        v.class("space-y-1 text-sm")
+                        for r in d.rules {
+                            if r.target == name {
+                                v.li { v =>
+                                    v.class("flex items-center justify-between rounded-md border px-3 py-1.5")
+                                    leaf(mut v, "span", "", s.say(if r.seen { "Extra visible to {{group}}" } else { "Hidden from {{group}}" }, [("group", r.group.clone())]))
+                                    badge(if r.seen { BADGE_INFO } else { BADGE_DANGER }, if r.seen { "Visible" } else { "Hidden" }, mut v)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        sheet_x(mut v)
+    }
+}
+
+priv fn guide_step(chip: str, text: str, strong: bool, mut v: web.View<Msg>) {
+    box(mut v, "flex items-start gap-2.5 text-sm leading-6") { v =>
+        leaf(mut v, "span", GP_CHIP, chip)
+        span(mut v, "text-muted-foreground min-w-0") { v =>
+            if strong {
+                leaf(mut v, "span", "text-foreground font-medium", text)
+            } else {
+                v.text(text)
+            }
+        }
+    }
+}
+
+priv fn guide_call(title: str, one: str, two: str, cost: str, mut v: web.View<Msg>) {
+    box(mut v, "overflow-hidden rounded-lg border") { v =>
+        leaf(mut v, "div", "bg-muted/40 border-b px-3 py-2 text-sm font-medium", title)
+        box(mut v, "space-y-2 p-3") { v =>
+            guide_step("1", one, false, mut v)
+            guide_step("2", two, false, mut v)
+            guide_step("=", cost, true, mut v)
+        }
+    }
+}
+
+priv fn guide_price(name: str, ratio: str, line: bool, mut v: web.View<Msg>) {
+    v.tr { v =>
+        v.class(if line { "border-b" } else { "" })
+        leaf(mut v, "td", "px-3 py-1.5", name)
+        leaf(mut v, "td", "px-3 py-1.5 text-right", ratio)
+    }
+}
+
+priv fn guide_term(title: str, text: str, mut v: web.View<Msg>) {
+    leaf(mut v, "span", "text-foreground font-medium", title)
+    v.text(text)
+}
+
+priv fn guide_more(s: State, n: i64, title: str, before: str, code: str, after: str, mut v: web.View<Msg>) {
+    let open = s.gp.help == n
+    v.div { v =>
+        v.class("not-last:border-b")
+        v.attr("data-orientation", "vertical")
+        v.attr("data-slot", "accordion-item")
+        if open { v.attr("data-open", "") }
+        if !open { v.attr("data-closed", "") }
+        v.h3 { v =>
+            v.class("flex")
+            v.attr("data-orientation", "vertical")
+            v.button { v =>
+                v.class(GP_ACCORDION)
+                v.attr("type", "button")
+                v.attr("data-orientation", "vertical")
+                v.attr("aria-expanded", if open { "true" } else { "false" })
+                v.attr("data-slot", "accordion-trigger")
+                if open { v.attr("data-panel-open", "") }
+                v.on_click(.Groups(.Help(n)))
+                v.text(title)
+                if open {
+                    icon(mut v, "svg-6c20", "24", "pointer-events-none shrink-0")
+                } else {
+                    icon(mut v, "svg-1687", "24", "pointer-events-none shrink-0")
+                }
+            }
+        }
+        if open {
+            v.div { v =>
+                v.class("overflow-hidden text-sm")
+                v.attr("role", "region")
+                v.attr("data-orientation", "vertical")
+                v.attr("data-slot", "accordion-content")
+                if true { v.attr("data-open", "") }
+                v.div { v =>
+                    v.class(GP_ACCORDION_BODY)
+                    v.attr("style", "--accordion-panel-height: auto;")
+                    leaf(mut v, "p", "text-muted-foreground text-sm leading-6", before)
+                    leaf(mut v, "pre", "bg-muted/60 overflow-x-auto rounded-lg border px-3 py-2 text-xs leading-6 whitespace-pre-wrap", code)
+                    leaf(mut v, "p", "text-muted-foreground text-sm leading-6", after)
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_group_guide(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(OVERLAY_SHEET)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "sheet-overlay")
+        v.on_click(.CloseSheet)
+    }
+    v.div { v =>
+        v.class(SHEET_672)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Group pricing usage guide")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "sheet-content")
+        v.attr("data-side", "right")
+        v.div { v =>
+            v.class(SHEET_HEAD)
+            v.attr("data-slot", "sheet-header")
+            v.h2 { v =>
+                v.class("text-foreground text-base font-medium")
+                v.attr("data-slot", "sheet-title")
+                v.text("Group pricing usage guide")
+            }
+            v.p { v =>
+                v.class("text-muted-foreground text-sm")
+                v.attr("data-slot", "sheet-description")
+                v.text("Understand how user groups, token groups, ratios, and special rules work together.")
+            }
+        }
+        box(mut v, SHEET_FORM) { v =>
+            v.section { v =>
+                v.class("space-y-2")
+                leaf(mut v, "h3", "text-sm font-semibold", "The two roles of a group")
+                box(mut v, "text-muted-foreground space-y-2 text-sm leading-6") { v =>
+                    leaf(mut v, "p", "", "Every group name in the pricing table can be used in two places: on a user (the user group, assigned by admins) and on a token (the token group, chosen when creating the token). Same name pool, two different jobs.")
+                    v.p { v =>
+                        guide_term("Token group", ": ${s.tr("decides which channels are used and which base ratio applies.")}", mut v)
+                    }
+                    v.p { v =>
+                        guide_term("User group", ": ${s.tr("decides the top-up ratio, which groups the user can pick for tokens, and whether an override ratio applies.")}", mut v)
+                    }
+                }
+            }
+            v.section { v =>
+                v.class("space-y-2")
+                leaf(mut v, "h3", "text-sm font-semibold", "How a call is priced")
+                v.ol { v =>
+                    v.class("text-muted-foreground list-decimal space-y-2 pl-5 text-sm leading-6")
+                    v.li { v =>
+                        guide_term("Find the billing group.", " ${s.tr("Use the group set on the token. If the token has no group, use the user group. The auto group tries the configured groups from top to bottom.")}", mut v)
+                    }
+                    v.li { v =>
+                        guide_term("Find the ratio.", " ${s.tr("Look for a special ratio rule matching this user group and this billing group. If one exists, use its ratio. Otherwise use the billing group base ratio from the pricing table.")}", mut v)
+                    }
+                    v.li { v =>
+                        guide_term("Charge.", " ${s.tr("Cost = model price × that one ratio. Nothing else from the group settings enters the formula.")}", mut v)
+                    }
+                }
+                leaf(mut v, "p", "text-muted-foreground text-sm leading-6", "Common pitfall: the user group base ratio is NOT a personal discount. It only applies when the user group itself is the billing group.")
+            }
+            v.section { v =>
+                v.class("space-y-3")
+                leaf(mut v, "h3", "text-sm font-semibold", "Worked example")
+                leaf(mut v, "p", "text-muted-foreground text-sm leading-6", "The admin configured three groups and one special ratio rule:")
+                box(mut v, "overflow-hidden rounded-lg border") { v =>
+                    leaf(mut v, "div", "bg-muted/40 border-b px-3 py-1.5 text-xs font-medium", "Pricing groups")
+                    v.table { v =>
+                        v.class("w-full text-sm")
+                        v.thead { v =>
+                            v.tr { v =>
+                                v.class("text-muted-foreground border-b text-xs")
+                                leaf(mut v, "th", "px-3 py-1.5 text-left font-medium", "Group name")
+                                leaf(mut v, "th", "px-3 py-1.5 text-right font-medium", "Ratio")
+                            }
+                        }
+                        v.tbody { v =>
+                            guide_price("default", "1.0", true, mut v)
+                            guide_price("premium", "0.5", true, mut v)
+                            guide_price("vip", "0.8", false, mut v)
+                        }
+                    }
+                }
+                box(mut v, "overflow-hidden rounded-lg border") { v =>
+                    leaf(mut v, "div", "bg-muted/40 border-b px-3 py-1.5 text-xs font-medium", "Special ratio rules")
+                    box(mut v, "p-3 text-sm leading-6") { v =>
+                        v.text({"${s.tr("Users of vip, when billed as premium, pay ratio")} "})
+                        leaf(mut v, "span", "bg-primary/10 ring-primary/40 rounded px-1.5 py-0.5 font-semibold ring-1", "0.3")
+                        v.text(" ")
+                        instead_of(s, "0.5", mut v)
+                    }
+                }
+                leaf(mut v, "p", "text-muted-foreground text-sm leading-6", "Three calls made by the same vip user. Assume the base price of one call is 10.")
+                box(mut v, "space-y-3") { v =>
+                    guide_call("Call 1: the token group is premium", "Billing group = premium (the token has a group, so use it)", "There is a rule for vip billed as premium → use its ratio 0.3", "Cost = 10 × 0.3 = 3", mut v)
+                    guide_call("Call 2: the token group is default", "Billing group = default (the token has a group, so use it)", "No rule for vip billed as default → use the base ratio of default, 1.0 (the 0.8 of vip is not used)", "Cost = 10 × 1.0 = 10", mut v)
+                    guide_call("Call 3: the token has no group", "Billing group = vip (the token has no group, so use the user group)", "No rule for vip billed as vip → use the base ratio of vip, 0.8", "Cost = 10 × 0.8 = 8", mut v)
+                }
+            }
+            v.div { v =>
+                v.class("flex w-full flex-col rounded-lg border px-3")
+                v.attr("data-orientation", "vertical")
+                v.attr("data-slot", "accordion")
+                let yes = s.tr("Yes")
+                let half = s.tr("Premium plan, half price")
+                guide_more(s, 0, "Pricing group example", "Use the pricing group table to manage the ratio and whether the group appears in the token creation dropdown.", "${s.tr("Group name")}   ${s.tr("Ratio")}   ${s.tr("User selectable")}   ${s.tr("Description")}\nstandard     1.0     $yes               ${s.tr("Standard price")}\npremium      0.5     $yes               $half\nvip          0.5     ${s.tr("No")}                ${s.tr("Assigned by administrator only")}", "Users only see groups marked as user selectable. Non-selectable groups can still be assigned by administrators.", mut v)
+                guide_more(s, 1, "Auto group behavior", "When a token uses the auto group, the system tries groups from top to bottom until it finds an available group.", "[\"default\", \"vip\"]", "If default auto group is enabled, newly created tokens start with auto instead of an empty group.", mut v)
+                guide_more(s, 2, "Special ratio rules", "In JSON, the user group is the outer key and the billing group is the inner key. The example below means: vip users pay 0.8 when billed as standard, and 0.3 when billed as premium.", "{\n  \"vip\": {\n    \"standard\": 0.8,\n    \"premium\": 0.3\n  }\n}", "Only configured combinations are overridden. All other calls keep the billing group base ratio.", mut v)
+                guide_more(s, 3, "Special usable group rules", "Special usable group rules make extra token groups visible to, or hide default ones from, users of a specific user group.", "{\n  \"vip\": {\n    \"+:premium\": \"$half\",\n    \"-:default\": \"remove\",\n    \"special\": \"${s.tr("Special group")}\"\n  }\n}", "In the visual editor these appear as Extra visible and Hidden. In JSON, +: (or no prefix) adds a group and -: removes one.", mut v)
+            }
+        }
+        sheet_x(mut v)
+    }
+}

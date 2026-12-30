@@ -1,0 +1,886 @@
+/// What the machine brings along: the methods of lists and texts, `Object`, `Math`, `JSON` and the host's own `utils`.
+namespace js
+
+priv fn family_of(c: Class) -> Family {
+    match c { .Array => .Array, .Func | .Bound | .Native => .Func, .Regex => .Regex, .Map => .Map, .Set => .Set, .Bytes => .Array, .Encoder => .Encoder, _ => .Object }
+}
+
+/// Where the functions live that hang on a built-in name, as `Object.keys` does.
+priv fn static_family(name: str) -> Option<Family> { match name { "Object" => .Some(.OfObject), "Array" => .Some(.OfArray), "Number" => .Some(.OfNumber), "String" => .Some(.OfText), "Date" => .Some(.OfDate), _ => .None } }
+
+priv fn words_of(f: Family) -> str {
+    match f {
+        .Array => " at concat every fill filter find findIndex findLast findLastIndex flat flatMap forEach includes indexOf join keys lastIndexOf map pop push reduce reduceRight reverse shift slice some sort splice toSorted toReversed toString unshift values entries ",
+        .Text => " at charAt charCodeAt codePointAt concat endsWith includes indexOf lastIndexOf localeCompare match matchAll normalize padEnd padStart repeat replace replaceAll search slice split startsWith substr substring toLowerCase toString toUpperCase trim trimEnd trimStart valueOf ",
+        .Number => " toFixed toPrecision toString valueOf ",
+        .Bool => " toString valueOf ",
+        .Object => " hasOwnProperty toString valueOf propertyIsEnumerable isPrototypeOf ",
+        .Func => " call apply bind toString ",
+        .Regex => " test exec toString ",
+        .Map => " get set has delete clear forEach keys values entries ",
+        .Set => " add has delete clear forEach keys values entries ",
+        .Encoder => " encode ",
+        .OfObject => " keys values entries assign fromEntries freeze isFrozen create getPrototypeOf hasOwn is getOwnPropertyNames ",
+        .OfArray => " isArray from of ",
+        .OfNumber => " isFinite isInteger isNaN isSafeInteger parseFloat parseInt ",
+        .OfText => " fromCharCode fromCodePoint ",
+        .OfMath => " abs ceil floor round trunc sign min max pow sqrt cbrt log log2 log10 exp hypot ",
+        .OfJson => " parse stringify ",
+        .OfDate => " now ",
+        .Console => " log ",
+        .Utils => " base64 base64URL base64URLDecode hmacSHA256 jwtSignHS256 sha256 unixNow uuid volcSignV4 hasCapability fetch paramOverride attachments media mediaRead mediaText keywords signRS256 ",
+        .UtilsJson => " clone ",
+        .Global => " Object Array String Number Boolean RegExp Map Set Error TypeError RangeError SyntaxError ReferenceError Date Uint8Array TextEncoder parseInt parseFloat isNaN isFinite encodeURIComponent decodeURIComponent encodeURI decodeURI ",
+        .Bytes => "",
+    }
+}
+
+priv fn has_native(f: Family, name: str) -> bool { words_of(f).contains(" $name ") }
+
+priv fn constant(f: Family, name: str) -> Option<f64> {
+    if f == .OfNumber { return match name { "MAX_SAFE_INTEGER" => .Some(9_007_199_254_740_991.0), "MIN_SAFE_INTEGER" => .Some(-9_007_199_254_740_991.0), "NaN" => .Some(std.f64.NAN), "POSITIVE_INFINITY" => .Some(std.f64.INFINITY), "NEGATIVE_INFINITY" => .Some(std.f64.NEG_INFINITY), "EPSILON" => .Some(std.f64.EPSILON), "MAX_VALUE" => .Some(std.f64.MAX), _ => .None } }
+    if f == .OfMath { return match name { "PI" => .Some(std.f64.PI), "E" => .Some(std.f64.E), "LN2" => .Some(0.6931471805599453), "LN10" => .Some(2.302585092994046), "SQRT2" => .Some(1.4142135623730951), _ => .None } }
+    .None
+}
+
+pub fn Machine.fill_globals(mut m: Machine) {
+    for name in words_of(.Global).trim().split(" ") { let a = m.texts.atom(name); let v = m.native(.Global, a); m.globals.insert(a, v) }
+    let spaces: Vec<(str, Family)> = [("Math", .OfMath), ("JSON", .OfJson), ("console", .Console), ("utils", .Utils)]
+    for (name, family) in spaces { let a = m.texts.atom(name); let v = m.make(Object { class: .Space, family }); m.globals.insert(a, v) }
+    let a = m.texts.atom("utils")
+    let b = m.texts.atom("json")
+    let v = m.make(Object { class: .Space, family: .UtilsJson })
+    let utils = m.globals.lookup(a) ?? .Undef
+    if utils is .Obj(id) { m.put(id, b, v) }
+    m.globals.insert(m.texts.atom("NaN"), .Num(std.f64.NAN))
+    m.globals.insert(m.texts.atom("Infinity"), .Num(std.f64.INFINITY))
+}
+
+priv fn arg(args: Vec<Val>, i: u64) -> Val { if i < args.len() { args[i] } else { .Undef } }
+pub fn Machine.arg_text(mut m: Machine, args: Vec<Val>, i: u64) -> str fails { Halt } { let t = m.to_str(arg(args, i))?; m.word(t) }
+priv fn missing(v: Val) -> bool { v is .Undef || v is .Unset }
+
+/// A place in something of length `n`, where a negative number counts from its end.
+pub fn Machine.spot(mut m: Machine, v: Val, n: u64, fallback: u64) -> u64 fails { Halt } {
+    if missing(v) { return fallback }
+    let x = m.to_num(v)?
+    if x.is_nan() { return 0 }
+    let x = x.trunc()
+    if x < 0.0 { x = x + n.to_f64() }
+    if x <= 0.0 { 0 } else if x >= n.to_f64() { n } else { x.to_u64() }
+}
+
+pub fn Machine.run_native(mut m: Machine, p: Program, family: Family, name: str, this: Val, move args: Vec<Val>) -> Val fails { Halt } {
+    m.tick(5)?
+    match family {
+        .Array => m.array_method(p, name, this, move args)?,
+        .Text => m.text_method(p, name, this, move args)?,
+        .Number | .Bool => m.number_method(name, this, args)?,
+        .Object => match name {
+            "hasOwnProperty" | "propertyIsEnumerable" => { let k = m.key(arg(args, 0))?; .Bool(if this is .Obj(id) { m.has(id, k) } else { false }) }
+            "toString" => { let t = "[object ${match this { .Undef | .Unset => "Undefined", .Null => "Null", .Bool(_) => "Boolean", .Num(_) => "Number", .Str(_) => "String", .Obj(id) => match m.objects[id].class { .Array => "Array", .Func | .Native | .Bound => "Function", .Error => "Error", .Regex => "RegExp", .Map => "Map", .Set => "Set", _ => "Object" } }}]"; if this is .Obj(id) { if m.objects[id].class == .Error { let s = m.shown(this)?; return m.str(s) } }; m.str(t) }
+            "isPrototypeOf" => .Bool(false),
+            _ => this,
+        },
+        .Func => match name {
+            "call" => { let own = arg(args, 0); if !args.is_empty() { let _ = try args.remove(0) }; m.call(p, this, own, move args)? }
+            "apply" => { let list = arg(args, 1); let all: Vec<Val> = if list is .Undef || list is .Null { [] } else { m.listed(list)? }; m.call(p, this, arg(args, 0), move all)? }
+            "bind" => { let items: Vec<Val> = [this, arg(args, 0)]; for i in 1..std.num.max(args.len(), 1) { items.push(args[i]) }; m.make(Object { class: .Bound, items }) }
+            _ => .Str(m.to_str(this)?),
+        },
+        .Regex => m.regex_method(name, this, args)?,
+        .Map | .Set => m.map_method(p, name, this, args)?,
+        .Encoder => { let t = if missing(arg(args, 0)) { "" } else { m.arg_text(args, 0)? }; let items: Vec<Val> = []; for b in std.bytes.of_str(t) { items.push(.Num(b.to_f64())) }; m.used += items.len() * 16; m.check_size()?; m.make(Object { class: .Bytes, items }) }
+        .Global | .OfText => m.global(p, name, args)?,
+        .OfNumber => match name {
+            "isFinite" => .Bool(if arg(args, 0) is .Num(n) { n.is_finite() } else { false }),
+            "isNaN" => .Bool(if arg(args, 0) is .Num(n) { n.is_nan() } else { false }),
+            "isInteger" => .Bool(if arg(args, 0) is .Num(n) { n.is_finite() && n.floor() == n } else { false }),
+            "isSafeInteger" => .Bool(if arg(args, 0) is .Num(n) { n.is_finite() && n.floor() == n && n.abs() <= 9_007_199_254_740_991.0 } else { false }),
+            _ => m.global(p, name, args)?,
+        },
+        .OfObject => m.object_function(p, name, args)?,
+        .OfArray => match name {
+            "isArray" => .Bool(if arg(args, 0) is .Obj(id) { m.objects[id].class == .Array } else { false }),
+            "of" => m.array(move args),
+            _ => {
+                let from = arg(args, 0)
+                let items: Vec<Val> = []
+                let whole = match from { .Obj(id) => m.objects[id].class == .Plain, _ => false }
+                if whole {
+                    let n = m.get(from, A_LENGTH)?
+                    let n = m.to_num(n)?
+                    if n > 1_000_000.0 { fail m.throw("RangeError", "Invalid array length") }
+                    for i in 0..(if n > 0.0 { n.to_u64() } else { 0 }) { items.push(m.get_at(from, .Num(i.to_f64()))?) }
+                } else { items = m.listed(from)? }
+                let f = arg(args, 1)
+                if !missing(f) { for i in 0..items.len() { items[i] = m.call(p, f, .Undef, [items[i], .Num(i.to_f64())])? } }
+                m.array(move items)
+            }
+        },
+        .OfMath => m.math(name, args)?,
+        .OfJson => if name == "parse" {
+            let t = m.arg_text(args, 0)?
+            m.parse_json(t)?
+        } else {
+            match m.write_json(arg(args, 0), arg(args, 1), arg(args, 2), p)? { .Some(t) => m.str(t), .None => .Undef }
+        },
+        .OfDate => .Num((m.now * 1000).to_f64()),
+        .Console => { let parts: Vec<str> = []; for i in 0..args.len() { parts.push(m.arg_text(args, i)?) }; if m.log.len() < 100 { m.log.push(std.text.join(parts, " ")) }; .Undef }
+        .Utils | .UtilsJson => m.host_tool(p, name, args)?,
+        .Bytes => .Undef,
+    }
+}
+
+// ── Lists ────────────────────────────────────────────────────────────────────
+
+pub fn Machine.array_method(mut m: Machine, p: Program, name: str, this: Val, move args: Vec<Val>) -> Val fails { Halt } {
+    let .Obj(id) = this else {
+        // `Array.prototype.slice.call("text")` and its kin.
+        let items = m.listed(this)?
+        let list = m.array(move items)
+        return m.array_method(p, name, list, move args)?
+    }
+    let n = m.objects[id].items.len()
+    m.tick(n / 8 + 1)?
+    let f = arg(args, 0)
+    match name {
+        "push" => { if m.objects[id].frozen { fail m.wrong("Cannot add property $n, object is not extensible") }; for a in args { m.objects[id].items.push(a) }; m.used += args.len() * 16; m.check_size()?; .Num(m.objects[id].items.len().to_f64()) }
+        "pop" => if n == 0 { .Undef } else { let v = m.item(id, n - 1); m.objects[id].items.truncate(n - 1); v },
+        "shift" => if n == 0 { .Undef } else { let v = m.item(id, 0); let _ = try m.objects[id].items.remove(0); v },
+        "unshift" => { let all: Vec<Val> = args.clone(); for i in 0..n { all.push(m.objects[id].items[i]) }; m.objects[id].items = all; .Num((n + args.len()).to_f64()) }
+        "at" => { let i = m.to_num(f)?.trunc(); let i = if i < 0.0 { i + n.to_f64() } else { i }; if i >= 0.0 && i < n.to_f64() { m.item(id, i.to_u64()) } else { .Undef } }
+        "concat" => {
+            let out: Vec<Val> = m.objects[id].items.clone()
+            for a in args {
+                let list = match a { .Obj(x) => m.objects[x].class == .Array, _ => false }
+                if list { if a is .Obj(x) { for i in 0..m.objects[x].items.len() { out.push(m.objects[x].items[i]) } } } else { out.push(a) }
+            }
+            m.array(move out)
+        }
+        "slice" => {
+            let from = m.spot(f, n, 0)?
+            let to = m.spot(arg(args, 1), n, n)?
+            let out: Vec<Val> = []
+            for i in from..std.num.max(from, to) { out.push(m.objects[id].items[i]) }
+            m.array(move out)
+        }
+        "splice" => {
+            let from = m.spot(f, n, 0)?
+            let count = if args.len() < 2 { n - from } else { let c = m.to_num(args[1])?; if c > 0.0 { std.num.min(c.to_u64(), n - from) } else { 0 } }
+            let gone: Vec<Val> = []
+            let all: Vec<Val> = []
+            for i in 0..from { all.push(m.objects[id].items[i]) }
+            for i in 2..std.num.max(args.len(), 2) { all.push(args[i]) }
+            for i in from..from + count { gone.push(m.objects[id].items[i]) }
+            for i in from + count..n { all.push(m.objects[id].items[i]) }
+            m.objects[id].items = all
+            m.array(move gone)
+        }
+        "join" => { let by = if missing(f) { "," } else { m.arg_text(args, 0)? }; let t = m.joined(id, by)?; m.str(t) }
+        "toString" => .Str(m.to_str(this)?),
+        "includes" | "indexOf" => {
+            let from = m.spot(arg(args, 1), n, 0)?
+            for i in from..n {
+                let v = m.objects[id].items[i]
+                if m.same(v, f) { return if name == "includes" { .Bool(true) } else { .Num(i.to_f64()) } }
+                if name == "includes" { if v is .Num(a) { if f is .Num(b) { if a.is_nan() && b.is_nan() { return .Bool(true) } } } }
+            }
+            if name == "includes" { .Bool(false) } else { .Num(-1.0) }
+        }
+        "lastIndexOf" => { let i = n; while i > 0 { i -= 1; if m.same(m.objects[id].items[i], f) { return .Num(i.to_f64()) } }; .Num(-1.0) }
+        "reverse" | "toReversed" => { let out: Vec<Val> = []; let i = n; while i > 0 { i -= 1; out.push(m.objects[id].items[i]) }; if name == "reverse" { m.objects[id].items = out; this } else { m.array(move out) } }
+        "fill" => { let from = m.spot(arg(args, 1), n, 0)?; let to = m.spot(arg(args, 2), n, n)?; for i in from..std.num.max(from, to) { m.objects[id].items[i] = f }; this }
+        "keys" => { let out: Vec<Val> = []; for i in 0..n { out.push(.Num(i.to_f64())) }; m.array(move out) }
+        "values" => { let out = m.objects[id].items.clone(); m.array(move out) }
+        "entries" => { let out: Vec<Val> = []; for i in 0..n { let pair: Vec<Val> = [.Num(i.to_f64()), m.item(id, i)]; out.push(m.array(move pair)) }; m.array(move out) }
+        "flat" => { let deep = if missing(f) { 1.0 } else { m.to_num(f)? }; let out: Vec<Val> = []; m.flatten(id, deep, mut out)?; m.array(move out) }
+        "sort" | "toSorted" => {
+            let items: Vec<Val> = []
+            let holes: u64 = 0
+            for i in 0..n { let v = m.item(id, i); if v is .Undef { holes += 1 } else { items.push(v) } }
+            let sorted = m.sorted(p, move items, f)?
+            for i in 0..holes { sorted.push(.Undef) }
+            if name == "sort" { m.objects[id].items = sorted; this } else { m.array(move sorted) }
+        }
+        "reduce" | "reduceRight" => {
+            let i: u64 = 0
+            let sum = arg(args, 1)
+            let back = name == "reduceRight"
+            if args.len() < 2 { if n == 0 { fail m.wrong("Reduce of empty array with no initial value") }; sum = m.item(id, if back { n - 1 } else { 0 }); i = 1 }
+            while i < m.objects[id].items.len() {
+                let at = if back { n - 1 - i } else { i }
+                sum = m.call(p, f, .Undef, [sum, m.item(id, at), .Num(at.to_f64()), this])?
+                i += 1
+            }
+            sum
+        }
+        _ => {
+            // The methods that ask a function about each item.
+            let own = arg(args, 1)
+            let out: Vec<Val> = []
+            let back = name == "findLast" || name == "findLastIndex"
+            let i: u64 = 0
+            while i < n && i < m.objects[id].items.len() {
+                let at = if back { n - 1 - i } else { i }
+                let v = m.objects[id].items[at]
+                i += 1
+                if v is .Unset { if name == "map" { out.push(v) }; if !name.starts_with("find") { continue }; v = .Undef }
+                let got = m.call(p, f, own, [v, .Num(at.to_f64()), this])?
+                match name {
+                    "map" => out.push(got),
+                    "flatMap" => { let list = match got { .Obj(x) => m.objects[x].class == .Array, _ => false }; if list { if got is .Obj(x) { for j in 0..m.objects[x].items.len() { out.push(m.objects[x].items[j]) } } } else { out.push(got) } }
+                    "filter" => { if m.truth(got) { out.push(v) } }
+                    "some" => { if m.truth(got) { return .Bool(true) } }
+                    "every" => { if !m.truth(got) { return .Bool(false) } }
+                    "find" | "findLast" => { if m.truth(got) { return v } }
+                    "findIndex" | "findLastIndex" => { if m.truth(got) { return .Num(at.to_f64()) } }
+                    _ => {}
+                }
+            }
+            match name { "map" | "flatMap" | "filter" => m.array(move out), "some" => .Bool(false), "every" => .Bool(true), "findIndex" | "findLastIndex" => .Num(-1.0), _ => .Undef }
+        }
+    }
+}
+
+pub fn Machine.flatten(mut m: Machine, id: u64, deep: f64, mut out: Vec<Val>) fails { Halt } {
+    m.deep += 1
+    if m.deep > 150 { fail Halt { why: .TooDeep } }
+    for i in 0..m.objects[id].items.len() {
+        let v = m.objects[id].items[i]
+        let list = match v { .Obj(x) => m.objects[x].class == .Array && deep >= 1.0, _ => false }
+        if list { if v is .Obj(x) { m.flatten(x, deep - 1.0, mut out)? } } else if !(v is .Unset) { out.push(v) }
+    }
+    m.deep -= 1
+}
+
+pub fn Machine.sorted(mut m: Machine, p: Program, move items: Vec<Val>, f: Val) -> Vec<Val> fails { Halt } {
+    let n = items.len()
+    if n < 2 { return items }
+    let half = n / 2
+    let left: Vec<Val> = []
+    let right: Vec<Val> = []
+    for i in 0..n { if i < half { left.push(items[i]) } else { right.push(items[i]) } }
+    let left = m.sorted(p, move left, f)?
+    let right = m.sorted(p, move right, f)?
+    let out: Vec<Val> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < left.len() && j < right.len() {
+        let after = if missing(f) {
+            let a = m.to_str(left[i])?
+            let b = m.to_str(right[j])?
+            m.text(a).cmp(m.text(b)) is .Greater
+        } else { let c = m.call(p, f, .Undef, [left[i], right[j]])?; m.to_num(c)? > 0.0 }
+        if after { out.push(right[j]); j += 1 } else { out.push(left[i]); i += 1 }
+    }
+    while i < left.len() { out.push(left[i]); i += 1 }
+    while j < right.len() { out.push(right[j]); j += 1 }
+    out
+}
+
+// ── Texts ────────────────────────────────────────────────────────────────────
+
+/// Where a unit of a text begins among its bytes.
+pub fn Machine.byte_of(m: Machine, s: u64, unit: u64) -> u64 {
+    let t: view Text = m.texts.all[s]
+    if t.units == t.text.len() { return std.num.min(unit, t.units) }
+    let bytes = std.bytes.of_str(t.text)
+    let n: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] >= 0x80 && bytes[i] < 0xc0 { continue }
+        if n >= unit { return i }
+        n += if bytes[i] >= 0xf0 { 2 } else { 1 }
+    }
+    bytes.len()
+}
+
+/// Which unit the byte at a place belongs to.
+pub fn Machine.unit_of(m: Machine, s: u64, byte: u64) -> u64 {
+    let t: view Text = m.texts.all[s]
+    if t.units == t.text.len() { return byte }
+    units_of(t.text[0..byte])
+}
+
+pub fn Machine.part(mut m: Machine, s: u64, from: u64, to: u64) -> Val fails { Halt } {
+    if from >= to { return .Str(A_EMPTY) }
+    if from == 0 && to >= m.texts.all[s].units { return .Str(s) }
+    let a = m.byte_of(s, from)
+    let b = m.byte_of(s, to)
+    m.check_size()?
+    m.tick((b - a) / 64)?
+    let t = m.text(s)[a..b].clone()
+    m.str(t)
+}
+
+pub fn Machine.letter(mut m: Machine, s: u64, i: u64) -> Val {
+    if i >= m.texts.all[s].units { return .Undef }
+    let a = m.byte_of(s, i)
+    let bytes = std.bytes.of_str(m.text(s))
+    let (c, _) = char_at(bytes, a)
+    .Str(m.texts.atom(char_text(c)))
+}
+
+priv fn find_from(t: str, w: str, from: u64) -> Option<u64> { if from > t.len() { .None } else { (try t.find_from(w, from)).ok() } }
+
+pub fn Machine.text_method(mut m: Machine, p: Program, name: str, this: Val, move args: Vec<Val>) -> Val fails { Halt } {
+    if missing(this) || this is .Null { fail m.wrong("String.prototype.$name called on null or undefined") }
+    let s = m.to_str(this)?
+    let n = m.texts.all[s].units
+    let a = arg(args, 0)
+    m.tick(m.text(s).len() / 64 + 1)?
+    match name {
+        "trim" => { let t = blank_free(m.text(s), true, true); if t.len() == m.text(s).len() { return .Str(s) }; m.str(t) }
+        "trimStart" => { let t = blank_free(m.text(s), true, false); m.str(t) }
+        "trimEnd" => { let t = blank_free(m.text(s), false, true); m.str(t) }
+        "toLowerCase" => { let t = lower(m.text(s)); m.str(t) }
+        "toUpperCase" => { let t = upper(m.text(s)); m.str(t) }
+        "toString" | "valueOf" | "normalize" => .Str(s),
+        "includes" | "startsWith" | "endsWith" => {
+            if a is .Obj(id) { if m.objects[id].class == .Regex { fail m.wrong("First argument to String.prototype.$name must not be a regular expression") } }
+            let w = m.arg_text(args, 0)?
+            let at = arg(args, 1)
+            if missing(at) { return .Bool(match name { "includes" => m.text(s).contains(w), "startsWith" => m.text(s).starts_with(w), _ => m.text(s).ends_with(w) }) }
+            let i = m.spot(at, n, 0)?
+            let v = if name == "endsWith" { m.part(s, 0, i)? } else { m.part(s, i, n)? }
+            let .Str(r) = v else { return .Bool(false) }
+            .Bool(match name { "includes" => m.text(r).contains(w), "startsWith" => m.text(r).starts_with(w), _ => m.text(r).ends_with(w) })
+        }
+        "indexOf" => {
+            let w = m.arg_text(args, 0)?
+            let from = m.spot(arg(args, 1), n, 0)?
+            let b = m.byte_of(s, from)
+            match find_from(m.text(s), w, b) { .Some(i) => .Num(m.unit_of(s, i).to_f64()), .None => .Num(-1.0) }
+        }
+        "lastIndexOf" => {
+            let w = m.arg_text(args, 0)?
+            let best: Option<u64> = .None
+            let i: u64 = 0
+            while find_from(m.text(s), w, i) is .Some(k) { best = .Some(k); i = k + 1; while i < m.text(s).len() && !m.text(s).is_char_boundary(i) { i += 1 } }
+            match best { .Some(k) => .Num(m.unit_of(s, k).to_f64()), .None => .Num(-1.0) }
+        }
+        "slice" => { let from = m.spot(a, n, 0)?; let to = m.spot(arg(args, 1), n, n)?; m.part(s, from, to)? }
+        "substring" => {
+            let x = if missing(a) { 0.0 } else { m.to_num(a)? }
+            let y = if missing(arg(args, 1)) { n.to_f64() } else { m.to_num(args[1])? }
+            let from = if x > 0.0 { std.num.min(x.to_u64(), n) } else { 0 }
+            let to = if y > 0.0 { std.num.min(y.to_u64(), n) } else { 0 }
+            m.part(s, std.num.min(from, to), std.num.max(from, to))?
+        }
+        "substr" => { let from = m.spot(a, n, 0)?; let c = if missing(arg(args, 1)) { n.to_f64() } else { m.to_num(args[1])? }; m.part(s, from, if c > 0.0 { std.num.min(from + c.to_u64(), n) } else { from })? }
+        "charAt" => { let i = m.to_num(a)?; if i < 0.0 { return .Str(A_EMPTY) }; let v = m.letter(s, if i.is_nan() { 0 } else { i.to_u64() }); if v is .Undef { .Str(A_EMPTY) } else { v } }
+        "at" => { let i = m.to_num(a)?; let i = if i < 0.0 { i + n.to_f64() } else { i }; if i < 0.0 { .Undef } else { m.letter(s, if i.is_nan() { 0 } else { i.to_u64() }) } }
+        "charCodeAt" | "codePointAt" => {
+            let i = m.to_num(a)?
+            let i: u64 = if i > 0.0 { i.to_u64() } else { 0 }
+            if i >= n { return if name == "charCodeAt" { .Num(std.f64.NAN) } else { .Undef } }
+            let b = m.byte_of(s, i)
+            let second = m.unit_of(s, b) < i || (i > 0 && m.byte_of(s, i - 1) != b && m.unit_of(s, b) > i)
+            let (c, _) = char_at(std.bytes.of_str(m.text(s)), if second && b >= 4 { b - 4 } else { b })
+            if c < 0x10000 { return .Num(c.to_f64()) }
+            if second { return .Num((0xdc00 + (c - 0x10000) % 0x400).to_f64()) }
+            .Num((if name == "codePointAt" { c } else { 0xd800 + (c - 0x10000) / 0x400 }).to_f64())
+        }
+        "concat" => { let t = m.word(s); for i in 0..args.len() { t.push(m.arg_text(args, i)?) }; m.str(t) }
+        "repeat" => {
+            let c = m.to_num(a)?
+            if c < 0.0 || !c.is_finite() { fail m.throw("RangeError", "Invalid count value: ${number_text(c)}") }
+            let t = m.word(s)
+            if c * t.len().to_f64() > 64_000_000.0 { fail m.throw("RangeError", "Invalid string length") }
+            let out = ""
+            for i in 0..c.to_u64() { out.push(t) }
+            m.str(out)
+        }
+        "padStart" | "padEnd" => {
+            let want = m.to_num(a)?
+            let by = if missing(arg(args, 1)) { " " } else { m.arg_text(args, 1)? }
+            if !(want > n.to_f64()) || by.is_empty() || want > 1_000_000.0 { return .Str(s) }
+            let fill = ""
+            let left = want.to_u64() - n
+            while left > 0 { for c in by.chars() { if left > 0 { std.text.push_scalar(mut fill, c); left -= 1 } } }
+            let t = if name == "padStart" { "$fill${m.text(s)}" } else { "${m.text(s)}$fill" }
+            m.str(t)
+        }
+        "localeCompare" => { let w = m.arg_text(args, 0)?; .Num(match m.text(s).cmp(w) { .Less => -1.0, .Greater => 1.0, _ => 0.0 }) }
+        "split" => m.split(s, a, arg(args, 1))?,
+        "replace" | "replaceAll" => m.replace(p, s, a, arg(args, 1), name == "replaceAll")?,
+        _ => {
+            // match, matchAll and search
+            let r = a
+            let ready = match a { .Obj(id) => m.objects[id].class == .Regex, _ => false }
+            if !ready { let t = if missing(a) { "(?:)" } else { m.arg_text(args, 0)? }; r = m.pattern(t, if name == "matchAll" { "g" } else { "" })? }
+            let .Obj(id) = r else { return .Null }
+            let which = m.objects[id].scope
+            if name == "search" { return match m.seek_pattern(which, s, 0)? { .Some(slots) => .Num(m.unit_of(s, slots[0].to_u64()).to_f64()), .None => .Num(-1.0) } }
+            if name == "match" && !m.patterns[which].global { return m.regex_method("exec", r, [.Str(s)])? }
+            let out: Vec<Val> = []
+            let at: u64 = 0
+            while m.seek_pattern(which, s, at)? is .Some(slots) {
+                if name == "match" { let t = m.text(s)[slots[0].to_u64()..slots[1].to_u64()].clone(); out.push(m.str(t)) } else { out.push(m.found(which, s, slots)?) }
+                at = m.after(s, slots)
+                if at > m.text(s).len() { break }
+            }
+            if name == "match" && out.is_empty() { .Null } else { m.array(move out) }
+        }
+    }
+}
+
+/// Where to look for the next match; past the end when there can be none.
+pub fn Machine.after(m: Machine, s: u64, slots: Vec<i64>) -> u64 {
+    let to = slots[1].to_u64()
+    if slots[1] > slots[0] { return to }
+    to += 1
+    while to < m.text(s).len() && !m.text(s).is_char_boundary(to) { to += 1 }
+    to
+}
+
+pub fn Machine.seek_pattern(mut m: Machine, which: u64, s: u64, from: u64) -> Option<Vec<i64>> fails { Halt } {
+    let budget = m.steps
+    let found = try m.patterns[which].find(std.bytes.of_str(m.texts.all[s].text), from, mut budget)
+    m.steps = budget
+    match move found { .Ok(x) => x, .Err(_) => fail Halt { why: .TooLong } }
+}
+
+pub fn Machine.piece(mut m: Machine, s: u64, slots: Vec<i64>, g: u64) -> Val {
+    if g * 2 + 1 >= slots.len() || slots[g * 2] < 0 || slots[g * 2 + 1] < 0 { return .Undef }
+    let t = m.text(s)[slots[g * 2].to_u64()..slots[g * 2 + 1].to_u64()].clone()
+    m.str(t)
+}
+
+/// The list that `exec` answers with.
+pub fn Machine.found(mut m: Machine, which: u64, s: u64, slots: Vec<i64>) -> Val fails { Halt } {
+    let items: Vec<Val> = []
+    for g in 0..slots.len() / 2 { items.push(m.piece(s, slots, g)) }
+    let out = m.array(move items)
+    let at = m.unit_of(s, slots[0].to_u64())
+    let groups: Val = .Undef
+    let names = m.patterns[which].names.clone()
+    if !names.is_empty() {
+        groups = m.plain()
+        for (name, g) in names { let v = m.piece(s, slots, g); m.put_named(groups, name, v) }
+    }
+    if out is .Obj(id) { m.put(id, A_INDEX, .Num(at.to_f64())); m.put(id, A_INPUT, .Str(s)); m.put(id, A_GROUPS, groups) }
+    m.check_size()?
+    out
+}
+
+pub fn Machine.regex_method(mut m: Machine, name: str, this: Val, args: Vec<Val>) -> Val fails { Halt } {
+    let .Obj(id) = this else { fail m.wrong("Receiver is not a RegExp") }
+    if m.objects[id].class != .Regex { fail m.wrong("Receiver is not a RegExp") }
+    if name == "toString" { return .Str(m.to_str(this)?) }
+    let s = m.to_str(arg(args, 0))?
+    let which = m.objects[id].scope
+    let keeps = m.patterns[which].global || m.patterns[which].sticky
+    let from: u64 = 0
+    if keeps {
+        let last = m.to_num(m.objects[id].items[1])?
+        if last > m.texts.all[s].units.to_f64() { m.objects[id].items[1] = .Num(0.0); return if name == "test" { .Bool(false) } else { .Null } }
+        from = m.byte_of(s, if last > 0.0 { last.to_u64() } else { 0 })
+    }
+    let got = m.seek_pattern(which, s, from)?
+    let .Some(slots) = got else { if keeps { m.objects[id].items[1] = .Num(0.0) }; return if name == "test" { .Bool(false) } else { .Null } }
+    if keeps { let at = m.unit_of(s, slots[1].to_u64()); m.objects[id].items[1] = .Num(at.to_f64()) }
+    if name == "test" { .Bool(true) } else { m.found(which, s, slots)? }
+}
+
+pub fn Machine.split(mut m: Machine, s: u64, by: Val, limit: Val) -> Val fails { Halt } {
+    let out: Vec<Val> = []
+    let most: u64 = if missing(limit) { NONE } else { let x = m.to_num(limit)?; if x > 0.0 { x.to_u64() } else { 0 } }
+    if missing(by) { return m.array([.Str(s)]) }
+    if by is .Obj(id) { if m.objects[id].class == .Regex {
+        let which = m.objects[id].scope
+        let last: u64 = 0
+        let at: u64 = 0
+        while m.seek_pattern(which, s, at)? is .Some(slots) {
+            let from = slots[0].to_u64()
+            let to = slots[1].to_u64()
+            if from >= m.text(s).len() { break }
+            if to == from && from == last { at = m.after(s, slots); if at > m.text(s).len() { break }; if from == 0 || last == from { if at >= m.text(s).len() { break }; let t = m.text(s)[last..at].clone(); if to == from { out.push(m.str(t)); last = at }; continue } }
+            let t = m.text(s)[last..from].clone()
+            out.push(m.str(t))
+            for g in 1..slots.len() / 2 { out.push(m.piece(s, slots, g)) }
+            last = to
+            at = if to > from { to } else { m.after(s, slots) }
+            if at > m.text(s).len() { break }
+        }
+        let t = m.text(s)[last..m.text(s).len()].clone()
+        out.push(m.str(t))
+        out.truncate(most)
+        return m.array(move out)
+    } }
+    let w = m.to_str(by)?
+    let w = m.word(w)
+    if w.is_empty() { let all = m.listed(.Str(s))?; all.truncate(most); return m.array(move all) }
+    let text = m.word(s)
+    let from: u64 = 0
+    while find_from(text, w, from) is .Some(k) { out.push(m.str(text[from..k].clone())); from = k + w.len() }
+    out.push(m.str(text[from..text.len()].clone()))
+    m.tick(out.len())?
+    m.check_size()?
+    out.truncate(most)
+    m.array(move out)
+}
+
+pub fn Machine.replace(mut m: Machine, p: Program, s: u64, what: Val, with: Val, all: bool) -> Val fails { Halt } {
+    let called = m.type_of(with) == "function"
+    let plan = if called { "" } else { let t = m.to_str(with)?; m.word(t) }
+    let out = ""
+    let last: u64 = 0
+    let pattern: Option<u64> = match what { .Obj(id) => if m.objects[id].class == .Regex { .Some(m.objects[id].scope) } else { .None }, _ => .None }
+    let word = if pattern is .None { let t = m.to_str(what)?; m.word(t) } else { "" }
+    let many = match pattern { .Some(w) => m.patterns[w].global, .None => all }
+    let at: u64 = 0
+    loop {
+        let got: Option<Vec<i64>> = .None
+        match pattern {
+            .Some(w) => { got = m.seek_pattern(w, s, at)? }
+            .None => { if find_from(m.text(s), word, at) is .Some(k) { got = .Some([k.to_i64(), (k + word.len()).to_i64()]) } }
+        }
+        let .Some(slots) = got else { break }
+        let from = slots[0].to_u64()
+        out.push(m.text(s)[last..from])
+        if called {
+            let list: Vec<Val> = []
+            for g in 0..slots.len() / 2 { list.push(m.piece(s, slots, g)) }
+            list.push(.Num(m.unit_of(s, from).to_f64()))
+            list.push(.Str(s))
+            let v = m.call(p, with, .Undef, move list)?
+            let t = m.to_str(v)?
+            out.push(m.text(t))
+        } else if plan.contains("$$") { m.expand(plan, s, slots, mut out) } else { out.push(plan) }
+        last = slots[1].to_u64()
+        if !many { break }
+        at = m.after(s, slots)
+        if at > m.text(s).len() { break }
+        m.tick(4)?
+        if out.len() > 64_000_000 { fail m.throw("RangeError", "Invalid string length") }
+    }
+    if last == 0 && out.is_empty() { return .Str(s) }
+    out.push(m.text(s)[last..m.text(s).len()])
+    m.str(out)
+}
+
+/// Fills in what `$1`, `$&` and their kin stand for.
+pub fn Machine.expand(mut m: Machine, plan: str, s: u64, slots: Vec<i64>, mut out: str) {
+    let i: u64 = 0
+    while i < plan.len() {
+        let k = find_from(plan, "$$", i) ?? plan.len()
+        out.push(plan[i..k])
+        if k + 1 >= plan.len() { out.push(plan[k..plan.len()]); return }
+        let c = plan.byte(k + 1)
+        i = k + 2
+        if c == '$' { out.push("$$") }
+        else if c == '&' { out.push(m.text(s)[slots[0].to_u64()..slots[1].to_u64()]) }
+        else if c >= '0' && c <= '9' && (c - '0').to_u64() * 2 < slots.len() && c != '0' { if m.piece(s, slots, (c - '0').to_u64()) is .Str(t) { out.push(m.text(t)) } }
+        else { out.push("$$"); i = k + 1 }
+    }
+}
+
+priv fn blank_free(t: str, front: bool, back: bool) -> str {
+    let bytes = std.bytes.of_str(t)
+    let from: u64 = 0
+    let to = bytes.len()
+    while front && from < to { let (c, n) = char_at(bytes, from); if is_blank(c) { from += n } else { break } }
+    while back && to > from {
+        let k = to - 1
+        while k > from && bytes[k] >= 0x80 && bytes[k] < 0xc0 { k -= 1 }
+        let (c, _) = char_at(bytes, k)
+        if is_blank(c) { to = k } else { break }
+    }
+    t[from..to].clone()
+}
+
+priv fn is_blank(c: u32) -> bool { c == 32 || (c >= 9 && c <= 13) || (c >= 0xa0 && (c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff)) }
+
+priv fn lower(t: str) -> str { let out = ""; for c in t.chars() { out.push(char_text(folded(c))) }; out }
+
+priv fn upper(t: str) -> str {
+    let out = ""
+    for c in t.chars() {
+        let u: u32 = c + 0
+        if u >= 'a' && u <= 'z' || u >= 0xe0 && u <= 0xfe && u != 0xf7 || u >= 0x3b1 && u <= 0x3c9 && u != 0x3c2 || u >= 0x430 && u <= 0x44f { out.push(char_text(u - 32)) } else if u == 0xdf { out.push("SS") } else { out.push(char_text(u)) }
+    }
+    out
+}
+
+// ── Numbers and maths ────────────────────────────────────────────────────────
+
+/// A number with a fixed count of digits after its point.
+pub fn fixed_text(x: f64, digits: u64) -> str {
+    if !x.is_finite() || x.abs() >= 1e21 { return number_text(x) }
+    // The exact value in binary, scaled by ten and rounded half away from zero, as JavaScript asks.
+    let minus = x < 0.0
+    let v = x.abs()
+    let whole = v.floor()
+    let rest = v - whole
+    let out = ""
+    let row: Vec<u8> = []
+    for i in 0..digits {
+        // The product is split so that nothing is lost.
+        let ten = rest * 10.0
+        let d = ten.floor()
+        let lost = std.f64.fma(rest, 10.0, -ten)
+        rest = (ten - d) + lost
+        if rest < 0.0 { rest += 1.0; d -= 1.0 }
+        row.push(d.to_u8())
+    }
+    let up = rest >= 0.5
+    let i = row.len()
+    while up && i > 0 { i -= 1; if row[i] == 9 { row[i] = 0 } else { row[i] += 1; up = false } }
+    if up { whole += 1.0 }
+    out.push(number_text(whole))
+    if digits > 0 { out.push("."); for d in row { out.push("$d") } }
+    let zero = true
+    for b in std.bytes.of_str(out) { if b != '0' && b != '.' { zero = false } }
+    if minus && !zero { "-$out" } else { out }
+}
+
+pub fn Machine.number_method(mut m: Machine, name: str, this: Val, args: Vec<Val>) -> Val fails { Halt } {
+    if name == "valueOf" { return this }
+    let .Num(x) = this else { return .Str(m.to_str(this)?) }
+    let a = if missing(arg(args, 0)) { 0.0 } else { m.to_num(args[0])? }
+    if name == "toFixed" {
+        if !(a >= 0.0 && a <= 100.0) { fail m.throw("RangeError", "toFixed() digits argument must be between 0 and 100") }
+        let t = fixed_text(x, a.to_u64())
+        return m.str(t)
+    }
+    if name == "toPrecision" && a >= 1.0 && x != 0.0 && x.is_finite() {
+        let e = x.abs().log10().floor()
+        if e >= -6.0 && e < a { let t = fixed_text(x, (a - 1.0 - e).to_u64()); return m.str(t) }
+        return .Str(m.to_str(this)?)
+    }
+    if name == "toString" && a >= 2.0 && a <= 36.0 && a != 10.0 && x.is_finite() {
+        let base = a.to_u64()
+        let n = x.abs().trunc()
+        let digits: Vec<u8> = []
+        while n >= 1.0 { let d = remainder(n, a).to_u8(); digits.push(if d < 10 { d + '0' } else { d - 10 + 'a' }); n = (n / a).floor() }
+        if digits.is_empty() { digits.push('0') }
+        digits.reverse()
+        let t = std.text.from_utf8_lossy(digits)
+        let rest = x.abs() - x.abs().trunc()
+        if rest > 0.0 { t.push("."); let left: u64 = 52; while rest > 0.0 && left > 0 { rest *= a; let d = rest.floor().to_u8(); std.text.push_scalar(mut t, (if d < 10 { d + '0' } else { d - 10 + 'a' }).to_u32()); rest -= rest.floor(); left -= 1 } }
+        let _ = base
+        return m.str(if x < 0.0 { "-$t" } else { t })
+    }
+    .Str(m.to_str(this)?)
+}
+
+pub fn Machine.math(mut m: Machine, name: str, args: Vec<Val>) -> Val fails { Halt } {
+    let nums: Vec<f64> = []
+    for a in args { nums.push(m.to_num(a)?) }
+    if name == "min" || name == "max" || name == "hypot" {
+        let out = if name == "min" { std.f64.INFINITY } else if name == "max" { std.f64.NEG_INFINITY } else { 0.0 }
+        for x in nums {
+            if x.is_nan() { return .Num(x) }
+            if name == "hypot" { out += x * x } else if name == "min" { if x < out { out = x } } else if x > out { out = x }
+        }
+        return .Num(if name == "hypot" { out.sqrt() } else { out })
+    }
+    let x = if nums.is_empty() { std.f64.NAN } else { nums[0] }
+    .Num(match name {
+        "abs" => x.abs(), "ceil" => x.ceil(), "floor" => x.floor(), "trunc" => x.trunc(), "sqrt" => x.sqrt(), "cbrt" => x.cbrt(), "log" => x.ln(), "log2" => x.log2(), "log10" => x.log10(), "exp" => x.exp(),
+        "round" => if x.is_finite() && x.abs() < 4503599627370496.0 { let f = x.floor(); if x - f >= 0.5 { f + 1.0 } else { f } } else { x },
+        "sign" => if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { x },
+        _ => x.pow(if nums.len() > 1 { nums[1] } else { std.f64.NAN }),
+    })
+}
+
+// ── Objects, maps and the names everyone knows ───────────────────────────────
+
+pub fn Machine.object_function(mut m: Machine, p: Program, name: str, args: Vec<Val>) -> Val fails { Halt } {
+    let v = arg(args, 0)
+    if name != "is" && name != "freeze" && name != "isFrozen" && name != "create" && name != "fromEntries" && (missing(v) || v is .Null) { fail m.wrong("Cannot convert undefined or null to object") }
+    match name {
+        "keys" | "getOwnPropertyNames" => { let out: Vec<Val> = []; for a in m.names(v) { out.push(.Str(a)) }; m.array(move out) }
+        "values" => { let out: Vec<Val> = []; for a in m.names(v) { out.push(m.get(v, a)?) }; m.array(move out) }
+        "entries" => { let out: Vec<Val> = []; for a in m.names(v) { let w = m.get(v, a)?; out.push(m.array([.Str(a), w])) }; m.array(move out) }
+        "assign" => {
+            for i in 1..std.num.max(args.len(), 1) { let from = args[i]; if missing(from) || from is .Null { continue }; for a in m.names(from) { let w = m.get(from, a)?; m.set(v, a, w)? } }
+            v
+        }
+        "fromEntries" => {
+            let out = m.plain()
+            for pair in m.listed(v)? { let k = m.get_at(pair, .Num(0.0))?; let w = m.get_at(pair, .Num(1.0))?; m.set_at(out, k, w)? }
+            out
+        }
+        "freeze" => { if v is .Obj(id) { m.objects[id].frozen = true }; v }
+        "isFrozen" => .Bool(if v is .Obj(id) { m.objects[id].frozen } else { true }),
+        "create" => m.make(Object { class: .Plain, proto: match v { .Obj(id) => id, _ => NONE } }),
+        "getPrototypeOf" => match v { .Obj(id) => if m.objects[id].proto != NONE { .Obj(m.objects[id].proto) } else if m.objects[id].class == .Plain { m.prototype(m.texts.atom("Object")) } else { .Null }, _ => .Null },
+        "hasOwn" => { let k = m.key(arg(args, 1))?; .Bool(if v is .Obj(id) { m.has(id, k) } else { false }) }
+        "is" => { let w = arg(args, 1); if v is .Num(a) { if w is .Num(b) { return .Bool(a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())) } }; .Bool(m.same(v, w)) }
+        _ => { let _ = p.top; .Undef }
+    }
+}
+
+pub fn Machine.where_in(m: Machine, id: u64, v: Val, step: u64) -> u64 {
+    let i: u64 = 0
+    while i < m.objects[id].items.len() {
+        let w = m.objects[id].items[i]
+        if m.same(w, v) { return i }
+        if v is .Num(a) { if w is .Num(b) { if a.is_nan() && b.is_nan() { return i } } }
+        i += step
+    }
+    NONE
+}
+
+pub fn Machine.map_method(mut m: Machine, p: Program, name: str, this: Val, args: Vec<Val>) -> Val fails { Halt } {
+    let .Obj(id) = this else { fail m.wrong("Method $name called on an incompatible receiver") }
+    let map = m.objects[id].class == .Map
+    if !map && m.objects[id].class != .Set { fail m.wrong("Method $name called on an incompatible receiver") }
+    let step: u64 = if map { 2 } else { 1 }
+    let n = m.objects[id].items.len()
+    m.tick(n / 4 + 1)?
+    let k = arg(args, 0)
+    match name {
+        "has" => .Bool(m.where_in(id, k, step) != NONE),
+        "get" => { let i = m.where_in(id, k, step); if i == NONE { .Undef } else { m.objects[id].items[i + 1] } }
+        "set" => { let i = m.where_in(id, k, step); if i == NONE { m.objects[id].items.push(k); m.objects[id].items.push(arg(args, 1)); m.used += 32 } else { m.objects[id].items[i + 1] = arg(args, 1) }; this }
+        "add" => { if m.where_in(id, k, step) == NONE { m.objects[id].items.push(k); m.used += 16 }; this }
+        "delete" => { let i = m.where_in(id, k, step); if i == NONE { return .Bool(false) }; for j in 0..step { let _ = try m.objects[id].items.remove(i) }; .Bool(true) }
+        "clear" => { m.objects[id].items = []; .Undef }
+        "forEach" => { let i: u64 = 0; while i < m.objects[id].items.len() { let a = m.objects[id].items[i]; let b = m.objects[id].items[i + step - 1]; let _ = m.call(p, k, .Undef, [b, a, this])?; i += step }; .Undef }
+        "entries" => { if map { let all = m.listed(this)?; return m.array(move all) }; let out: Vec<Val> = []; for v in m.listed(this)? { out.push(m.array([v, v])) }; m.array(move out) }
+        _ => { let out: Vec<Val> = []; for i in 0..n / step { out.push(m.objects[id].items[i * step + (if map && name == "values" { 1 } else { 0 })]) }; m.array(move out) }
+    }
+}
+
+pub fn Machine.construct(mut m: Machine, p: Program, name: str, move args: Vec<Val>) -> Option<Val> fails { Halt } {
+    let a = arg(args, 0)
+    match name {
+        "Error" | "TypeError" | "RangeError" | "SyntaxError" | "ReferenceError" => {
+            let t = if missing(a) { "" } else { m.arg_text(args, 0)? }
+            let e = m.error(name, t)
+            if arg(args, 1) is .Obj(_) { let c = m.texts.atom("cause"); let v = m.get(args[1], c)?; if e is .Obj(id) { m.put(id, c, v) } }
+            .Some(e)
+        }
+        "Object" => .Some(if a is .Obj(_) { a } else { m.plain() }),
+        "Array" => {
+            if args.len() == 1 { if a is .Num(n) {
+                if n < 0.0 || n > 1_000_000.0 || n.floor() != n { fail m.throw("RangeError", "Invalid array length") }
+                return .Some(m.array(Vec.filled<Val>(n.to_u64(), .Unset)))
+            } }
+            .Some(m.array(move args))
+        }
+        "Map" | "Set" => {
+            let out = m.make(Object { class: if name == "Map" { .Map } else { .Set } })
+            if !missing(a) && !(a is .Null) { for v in m.listed(a)? {
+                if name == "Set" { let _ = m.map_method(p, "add", out, [v])? } else { let k = m.get_at(v, .Num(0.0))?; let w = m.get_at(v, .Num(1.0))?; let _ = m.map_method(p, "set", out, [k, w])? }
+            } }
+            .Some(out)
+        }
+        "RegExp" => {
+            let source = ""
+            let flags = ""
+            let ready = match a { .Obj(id) => m.objects[id].class == .Regex, _ => false }
+            if ready { let s = m.get(a, A_SOURCE)?; let f = m.get(a, A_FLAGS)?; source = m.arg_text([s], 0)?; flags = m.arg_text([f], 0)? } else { source = if missing(a) { "(?:)" } else { m.arg_text(args, 0)? } }
+            if !missing(arg(args, 1)) { flags = m.arg_text(args, 1)? }
+            .Some(m.pattern(source, flags)?)
+        }
+        "Uint8Array" => {
+            let items: Vec<Val> = []
+            if a is .Num(n) {
+                if n < 0.0 || n > 16_000_000.0 { fail m.throw("RangeError", "Invalid typed array length") }
+                m.used += n.to_u64() * 16
+                m.check_size()?
+                items = Vec.filled<Val>(n.to_u64(), .Num(0.0))
+            } else if !missing(a) { for v in m.listed(a)? { let x = m.to_num(v)?; items.push(.Num((int32(x) & 255).to_f64())) } }
+            .Some(m.make(Object { class: .Bytes, items }))
+        }
+        "TextEncoder" => .Some(m.make(Object { class: .Encoder })),
+        _ => .None,
+    }
+}
+
+pub fn Machine.global(mut m: Machine, p: Program, name: str, args: Vec<Val>) -> Val fails { Halt } {
+    let a = arg(args, 0)
+    match name {
+        "String" => if args.is_empty() { .Str(A_EMPTY) } else { .Str(m.to_str(a)?) },
+        "Number" => if args.is_empty() { .Num(0.0) } else { .Num(m.to_num(a)?) },
+        "Boolean" => .Bool(m.truth(a)),
+        "isNaN" => .Bool(m.to_num(a)?.is_nan()),
+        "isFinite" => .Bool(m.to_num(a)?.is_finite()),
+        "parseFloat" => {
+            let t = blank_free(m.arg_text(args, 0)?, true, true)
+            for word in ["Infinity", "+Infinity"] { if t.starts_with(word) { return .Num(std.f64.INFINITY) } }
+            if t.starts_with("-Infinity") { return .Num(std.f64.NEG_INFINITY) }
+            let end: u64 = 0
+            let best: u64 = 0
+            let point = false
+            let power = false
+            while end < t.len() {
+                let b = t.byte(end)
+                if is_digit(b) { best = end + 1 }
+                else if (b == '-' || b == '+') && (end == 0 || (t.byte(end - 1) | 32) == 'e') {}
+                else if b == '.' && !point && !power { point = true; if best > 0 { best = end + 1 } }
+                else if (b | 32) == 'e' && !power && best > 0 { power = true }
+                else { break }
+                end += 1
+            }
+            if best == 0 { return .Num(std.f64.NAN) }
+            .Num(number_of(t[0..best]))
+        }
+        "parseInt" => {
+            let t = blank_free(m.arg_text(args, 0)?, true, true)
+            let base = int32(m.to_num(arg(args, 1))?)
+            let minus = t.starts_with("-")
+            let i: u64 = if minus || t.starts_with("+") { 1 } else { 0 }
+            if (base == 0 || base == 16) && i + 1 < t.len() && t.byte(i) == '0' && (t.byte(i + 1) | 32) == 'x' { base = 16; i += 2 }
+            if base == 0 { base = 10 }
+            let v: f64 = 0.0
+            let any = false
+            while i < t.len() {
+                let b = t.byte(i) | 32
+                let d: i64 = if is_digit(t.byte(i)) { (t.byte(i) - '0').to_i64() } else if b >= 'a' && b <= 'z' { (b - 'a').to_i64() + 10 } else { 99 }
+                if d >= base { break }
+                v = v * base.to_f64() + d.to_f64()
+                any = true
+                i += 1
+            }
+            if !any { return .Num(std.f64.NAN) }
+            .Num(if minus { -v } else { v })
+        }
+        "fromCharCode" | "fromCodePoint" => {
+            let out = ""
+            let high: u32 = 0
+            for x in args {
+                let n = m.to_num(x)?
+                let c = (int32(n) & 0x1fffff).to_u32()
+                if name == "fromCharCode" { c = c & 0xffff }
+                if c >= 0xd800 && c < 0xdc00 { high = c; continue }
+                if high != 0 && c >= 0xdc00 && c < 0xe000 { out.push(char_text(0x10000 + (high - 0xd800) * 0x400 + (c - 0xdc00))) } else { out.push(char_text(c)) }
+                high = 0
+            }
+            m.str(out)
+        }
+        "encodeURIComponent" | "encodeURI" => {
+            let t = m.arg_text(args, 0)?
+            let out = ""
+            let kept = if name == "encodeURI" { "-_.!~*'();/?:@&=+$$,#" } else { "-_.!~*'()" }
+            for b in std.bytes.of_str(t) {
+                if is_word(b) || (b < 0x80 && kept.contains(char_text(b.to_u32()))) { std.text.push_scalar(mut out, b.to_u32()) } else { out.push("%"); out.push(HEX[(b / 16).to_u64()]); out.push(HEX[(b % 16).to_u64()]) }
+            }
+            m.str(out)
+        }
+        "decodeURIComponent" | "decodeURI" => {
+            let t = std.bytes.of_str(m.arg_text(args, 0)?)
+            let out: Vec<u8> = []
+            let i: u64 = 0
+            while i < t.len() {
+                if t[i] == '%' {
+                    let h = if i + 2 < t.len() { hex_of(t[i + 1].to_u32()) } else { 99 }
+                    let l = if i + 2 < t.len() { hex_of(t[i + 2].to_u32()) } else { 99 }
+                    if h == 99 || l == 99 { fail m.throw("URIError", "URI malformed") }
+                    out.push((h * 16 + l).to_u8())
+                    i += 3
+                } else { out.push(t[i]); i += 1 }
+            }
+            let text = match try std.text.from_utf8(out) { .Ok(x) => x, .Err(_) => fail m.throw("URIError", "URI malformed") }
+            m.str(text)
+        }
+        "Date" => fail m.wrong("Date is not supported here; use utils.unixNow()"),
+        _ => match m.construct(p, name, args.clone())? { .Some(v) => v, .None => fail m.wrong("$name is not a function") },
+    }
+}
+
+const HEX: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"]

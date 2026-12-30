@@ -1,0 +1,1256 @@
+/// Users: the list, row menus, the create and edit drawer, and the questions asked before a change.
+namespace console
+
+pub fn draw_users(s: State, mut v: web.View<Msg>) {
+    page_title("Users", mut v) { v =>
+        v.button { v =>
+            v.class(BTN_SMALL_PRIMARY)
+            v.attr("type", "button")
+            v.attr("id", "create-user")
+            v.attr("data-slot", "button")
+            v.on_click(.OpenSheet(.User(0)))
+            icon(mut v, "plus", "24", "h-4 w-4")
+            v.text("Add User")
+        }
+    }
+    box(mut v, PAGE_BODY) { v =>
+        box(mut v, "flex h-full min-h-0 flex-col gap-2.5 sm:gap-3") { v =>
+            box(mut v, "flex flex-wrap items-center gap-2 sm:gap-3") { v =>
+                v.input { v =>
+                    v.class(SEARCH_INPUT)
+                    v.attr("type", "text")
+                    v.attr("data-slot", "input")
+                    v.attr("placeholder", "Filter by username, name or email...")
+                    v.attr("aria-label", "Filter by username, name or email")
+                    v.prop_str("value", s.user_word)
+                    v.on_input(.Type(.FilterUser))
+                }
+                facet_button("menu-user-status", "Status", user_status_name(s.user_status), .UserStatus, mut v)
+                facet_button("menu-user-role", "Role", user_role_name(s.user_role), .UserRole, mut v)
+                facet_button("menu-user-group", "User Group", s.user_group, .UserGroup, mut v)
+                box(mut v, "ms-auto flex shrink-0 items-center gap-1.5 sm:gap-2") { v =>
+                    v.button { v =>
+                        v.class(VIEW_BUTTON)
+                        v.attr("type", "button")
+                        v.attr("id", "menu-columns")
+                        v.attr("data-slot", "dropdown-menu-trigger")
+                        v.attr("aria-label", "View")
+                        v.attr("aria-haspopup", "menu")
+                        v.attr("aria-expanded", if s.menu == Menu.Columns { "true" } else { "false" })
+                        v.on_click(.OpenMenu(.Columns))
+                        v.text("View")
+                    }
+                }
+            }
+            if s.mobile {
+                box(mut v, "min-h-0 flex-1 overflow-y-auto") { v =>
+                    if s.users.is_empty() {
+                        list_note(s, "No Users Found", "No users available. Try adjusting your search or filters.", mut v)
+                    } else {
+                        box(mut v, "divide-y overflow-hidden rounded-lg border") { v =>
+                            for u in s.users {
+                                user_card(s, u, mut v)
+                            }
+                        }
+                    }
+                }
+            } else {
+                box(mut v, TABLE_BOX) { v =>
+                    box(mut v, "flex flex-col h-full min-h-0") { v =>
+                        box(mut v, TABLE_SCROLL) { v =>
+                            user_table(s, mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pager(s, mut v)
+}
+
+/// A filter button that opens a list of choices.
+pub fn facet_button(id: str, name: str, chosen: str, menu: Menu, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(FACET_BUTTON)
+        v.attr("type", "button")
+        v.attr("id", id)
+        v.attr("data-slot", "popover-trigger")
+        v.attr("aria-haspopup", "dialog")
+        v.on_click(.OpenMenu(menu))
+        icon(mut v, "circle-plus", "24", "size-4")
+        v.text(name)
+        facet_value(chosen, mut v)
+    }
+}
+
+pub fn user_status_name(n: i64) -> str {
+    match n {
+        1 => "Enabled",
+        2 => "Disabled",
+        -1 => "Deleted",
+        _ => "",
+    }
+}
+
+/// The name of a role in lists; -1 stands for no choice.
+pub fn user_role_name(role: i64) -> str {
+    if role < 0 { "" } else if role >= ROLE_ROOT { "Root" } else if role >= ROLE_ADMIN { "Admin" } else { "User" }
+}
+
+/// Columns with a sort menu, by the number in `Menu.UserSort`.
+priv const USER_SORTS: [str; 5] = ["ID", "Username", "Available Balance", "User Group", "Time"]
+
+priv fn user_table(s: State, mut v: web.View<Msg>) {
+    v.table { v =>
+        v.class(TABLE)
+        v.attr("data-slot", "table")
+        v.attr("style", s.table_style("user"))
+        v.el("colgroup") { v =>
+            for w in s.column_widths("user") {
+                v.el("col") { v =>
+                    v.attr("style", "width: $w;")
+                }
+            }
+        }
+        v.thead { v =>
+            v.class(THEAD)
+            v.attr("data-slot", "table-header")
+            v.tr { v =>
+                v.class(HEAD_ROW)
+                v.attr("data-slot", "table-row")
+                v.th { v =>
+                    v.class(TH)
+                    v.attr("data-slot", "table-head")
+                    v.span { v =>
+                        v.class(CHECKBOX)
+                        v.attr("role", "checkbox")
+                        v.attr("aria-checked", "false")
+                        v.attr("aria-disabled", "true")
+                        v.attr("aria-label", "Select all")
+                        v.attr("data-unchecked", "")
+                    }
+                }
+                if !s.hides_column("user", "ID") {
+                    user_sort_th(s, 0, mut v)
+                }
+                user_sort_th(s, 1, mut v)
+                if !s.hides_column("user", "Status") {
+                    plain_th("Status", mut v)
+                }
+                if !s.hides_column("user", "Available Balance") {
+                    user_sort_th(s, 2, mut v)
+                }
+                if !s.hides_column("user", "User Group") {
+                    user_sort_th(s, 3, mut v)
+                }
+                if !s.hides_column("user", "Role") {
+                    plain_th("Role", mut v)
+                }
+                plain_th("Invite Info", mut v)
+                if !s.hides_column("user", "Time") {
+                    user_sort_th(s, 4, mut v)
+                }
+                v.th { v =>
+                    v.class(TH_ACTIONS)
+                    v.attr("data-slot", "table-head")
+                    v.text("Actions")
+                }
+            }
+        }
+        v.tbody { v =>
+            v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+            v.attr("data-slot", "table-body")
+            if s.users.is_empty() {
+                table_note(s, "No Users Found", "No users available. Try adjusting your search or filters.", mut v)
+            }
+            for u in s.users {
+                user_row(s, u, mut v)
+            }
+        }
+    }
+}
+
+priv fn user_sort_th(s: State, n: u32, mut v: web.View<Msg>) {
+    v.th { v =>
+        v.class(TH)
+        v.attr("data-slot", "table-head")
+        box(mut v, "flex items-center space-x-2") { v =>
+            v.button { v =>
+                v.class(SORT_HEAD)
+                v.attr("type", "button")
+                v.attr("id", "menu-user-sort-$n")
+                v.attr("data-slot", "dropdown-menu-trigger")
+                v.on_click(.OpenMenu(.UserSort(n)))
+                leaf(mut v, "span", "", if n == 2 { "${s.tr("Available Balance")} (${s.coin_mark()})" } else { USER_SORTS[n.to_u64()].clone() })
+                icon(mut v, if s.user_sort != .Some(n) { "chevrons-up-down" } else if s.user_sort_up { "arrow-up" } else { "arrow-down" }, "24", "ms-2 h-4 w-4")
+            }
+        }
+    }
+}
+
+priv fn user_row(s: State, u: UserRow, mut v: web.View<Msg>) {
+    v.tr { v =>
+        v.class(if u.status == 1 { HEAD_ROW } else { ROW_OFF })
+        v.key("user-${u.id}")
+        v.attr("data-slot", "table-row")
+        v.td { v =>
+            v.class(TD)
+            v.attr("data-slot", "table-cell")
+            v.span { v =>
+                v.class(CHECKBOX)
+                v.attr("role", "checkbox")
+                v.attr("aria-checked", "false")
+                v.attr("aria-disabled", "true")
+                v.attr("aria-label", "Select row")
+                v.attr("data-unchecked", "")
+            }
+        }
+        if !s.hides_column("user", "ID") {
+            v.td { v =>
+                v.class(TD)
+                v.attr("data-slot", "table-cell")
+                leaf(mut v, "span", "text-muted-foreground inline-block font-mono tabular-nums w-[60px] [font-family:inherit] text-sm", "${u.id}")
+            }
+        }
+        v.td { v =>
+            v.class(TD)
+            v.attr("data-slot", "table-cell")
+            user_name(u, mut v)
+        }
+        if !s.hides_column("user", "Status") {
+            v.td { v =>
+                v.class(TD)
+                v.attr("data-slot", "table-cell")
+                user_status_badge(u, mut v)
+            }
+        }
+        if !s.hides_column("user", "Available Balance") {
+            v.td { v =>
+                v.class(TD)
+                v.attr("data-slot", "table-cell")
+                user_balance(s, u, NO_QUOTA, mut v)
+            }
+        }
+        if !s.hides_column("user", "User Group") {
+            v.td { v =>
+                v.class(TD)
+                v.attr("data-slot", "table-cell")
+                v.div { v =>
+                    v.class(GROUP_CELL)
+                    v.attr("data-slot", "badge-cell")
+                    badge(GROUP_BLUE, u.group, mut v)
+                }
+            }
+        }
+        if !s.hides_column("user", "Role") {
+            v.td { v =>
+                v.class(TD)
+                v.attr("data-slot", "table-cell")
+                leaf(mut v, "span", "text-sm", user_role_name(u.role))
+            }
+        }
+        v.td { v =>
+            v.class(TD)
+            v.attr("data-slot", "table-cell")
+            leaf(mut v, "span", "text-muted-foreground text-sm", "—")
+        }
+        if !s.hides_column("user", "Time") {
+            v.td { v =>
+                v.class(TD)
+                v.attr("data-slot", "table-cell")
+                v.div { v =>
+                    v.class(TIMES)
+                    v.attr("data-table-text", "secondary")
+                    leaf(mut v, "span", "text-muted-foreground", "Created")
+                    user_time(s, u.created_at, mut v)
+                    leaf(mut v, "span", "text-muted-foreground", "Last Login")
+                    user_time(s, u.last_login_at, mut v)
+                }
+            }
+        }
+        v.td { v =>
+            v.class(TD_ACTIONS)
+            v.attr("data-slot", "table-cell")
+            user_actions(u, mut v)
+        }
+    }
+}
+
+priv fn user_time(s: State, at: i64, mut v: web.View<Msg>) {
+    if at > 0 {
+        leaf(mut v, "time", "block whitespace-nowrap tabular-nums text-muted-foreground", clock_text(s, at, "%Y-%m-%d %H:%M:%S"))
+    } else {
+        leaf(mut v, "span", "text-muted-foreground", "-")
+    }
+}
+
+priv fn user_name(u: UserRow, mut v: web.View<Msg>) {
+    box(mut v, "flex min-w-[160px] flex-col gap-1") { v =>
+        box(mut v, "flex items-center gap-2") { v =>
+            leaf(mut v, "div", "truncate max-w-[140px] text-sm font-normal", u.username)
+            if !u.remark.is_empty() {
+                v.span { v =>
+                    v.class(BADGE_OK)
+                    v.attr("title", u.remark)
+                    leaf(mut v, "div", "truncate max-w-[80px]", u.remark)
+                }
+            }
+        }
+        if !u.display_name.is_empty() && u.display_name != u.username {
+            v.div { v =>
+                v.class("text-muted-foreground max-w-[180px] text-xs font-normal")
+                v.attr("data-table-text", "secondary")
+                leaf(mut v, "div", "truncate", u.display_name)
+            }
+        }
+    }
+}
+
+priv fn user_status_badge(u: UserRow, mut v: web.View<Msg>) {
+    box(mut v, "-ml-1.5") { v =>
+        if u.status == 1 {
+            badge(BADGE_OK, "Enabled", mut v)
+        } else {
+            badge(BADGE_OFF, "Disabled", mut v)
+        }
+    }
+}
+
+priv fn user_balance(s: State, u: UserRow, none: str, mut v: web.View<Msg>) {
+    box(mut v, "w-full min-w-0") { v =>
+        if u.quota == 0 && u.used_quota == 0 {
+            badge(none, "No Quota", mut v)
+        } else {
+            span(mut v, "grid min-w-0 grid-cols-1 gap-y-1 text-sm tabular-nums") { v =>
+                leaf(mut v, "span", "", s.bare_quota(u.quota))
+                v.span { v =>
+                    v.class("text-muted-foreground flex items-baseline gap-1 text-xs font-normal")
+                    v.attr("data-table-text", "secondary")
+                    leaf(mut v, "span", "", "Used")
+                    leaf(mut v, "span", "", s.bare_quota(u.used_quota))
+                }
+            }
+        }
+    }
+}
+
+priv fn user_actions(u: UserRow, mut v: web.View<Msg>) {
+    box(mut v, "-ml-1.5 flex items-center gap-1") { v =>
+        v.button { v =>
+            v.class(ROW_ICON)
+            v.attr("type", "button")
+            v.attr("data-slot", "tooltip-trigger")
+            v.attr("aria-label", "Edit")
+            v.attr("title", "Edit")
+            v.on_click(.OpenSheet(.User(u.id)))
+            icon(mut v, "pencil", "24", "")
+        }
+        v.button { v =>
+            v.class(KEY_MENU)
+            v.attr("type", "button")
+            v.attr("id", "menu-user-${u.id}")
+            v.attr("data-slot", "dropdown-menu-trigger")
+            v.attr("aria-label", "Open menu")
+            v.attr("aria-haspopup", "menu")
+            v.on_click(.OpenMenu(.UserRow(u.id)))
+            icon(mut v, "ellipsis", "24", "")
+        }
+    }
+}
+
+priv fn user_card(s: State, u: UserRow, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(if u.status == 1 { "[background-color:var(--data-table-card-bg,var(--table-row))] px-3 py-2.5" } else { ROW_CARD_OFF })
+        v.key("user-${u.id}")
+        box(mut v, "flex min-w-0 items-start gap-2") { v =>
+            box(mut v, "min-w-0 flex-1") { v =>
+                box(mut v, "flex items-center justify-between gap-2") { v =>
+                    box(mut v, ROW_CARD_NAME) { v =>
+                        user_name(u, mut v)
+                    }
+                    box(mut v, "flex-none [&_[data-slot=status-badge]]:max-w-none") { v =>
+                        user_status_badge(u, mut v)
+                    }
+                }
+                box(mut v, "mt-1.5 grid grid-cols-2 gap-x-3 gap-y-1.5") { v =>
+                    card_cell("ID", mut v) { v =>
+                        leaf(mut v, "span", "text-muted-foreground inline-block font-mono tabular-nums w-[60px] [font-family:inherit] text-sm", "${u.id}")
+                    }
+                    card_cell("Role", mut v) { v =>
+                        leaf(mut v, "span", "text-sm", user_role_name(u.role))
+                    }
+                    card_cell("User Group", mut v) { v =>
+                        v.div { v =>
+                            v.class(GROUP_CELL)
+                            v.attr("data-slot", "badge-cell")
+                            badge(GROUP_BLUE_CARD, u.group, mut v)
+                        }
+                    }
+                    card_cell("${s.tr("Available Balance")} (${s.coin_mark()})", mut v) { v =>
+                        user_balance(s, u, NO_QUOTA_CARD, mut v)
+                    }
+                }
+                box(mut v, "mt-1 -mb-0.5 flex justify-end") { v =>
+                    user_actions(u, mut v)
+                }
+            }
+        }
+    }
+}
+
+/// A small caption over a value, in the two-column grid of a phone card.
+pub fn card_cell(name: str, mut v: web.View<Msg>, body: (mut web.View<Msg>) -> ()) {
+    box(mut v, "min-w-0 flex-1 overflow-hidden") { v =>
+        leaf(mut v, "div", "text-muted-foreground mb-0.5 text-[10px] leading-none select-none", name)
+        box(mut v, ROW_CARD_VALUE, body)
+    }
+}
+
+// ── Menus ────────────────────────────────────────────────────────────────────
+
+pub fn draw_user_menu(s: State, id: i64, mut v: web.View<Msg>) {
+    for u in s.users {
+        if u.id == id {
+            let root = u.role >= ROLE_ROOT
+            v.div { v =>
+                v.class("isolate z-50 outline-none")
+                v.attr("style", s.popup_style(true, false))
+                v.div { v =>
+                    v.class(MENU_192)
+                    v.attr("role", "menu")
+                    if true { v.attr("data-open", "") }
+                    v.attr("data-side", "bottom")
+                    v.attr("data-slot", "dropdown-menu-content")
+                    if u.status == 1 {
+                        menu_item_if(!root, .AskProof(.Manage(id, .Disable)), "Disable", "power-off", MENU_ITEM, mut v)
+                    } else {
+                        menu_item(.AskProof(.Manage(id, .Enable)), "Enable", "power", MENU_ITEM, mut v)
+                    }
+                    if !root && u.role >= ROLE_ADMIN {
+                        menu_item(.AskProof(.Manage(id, .Demote)), "Demote", "arrow-down", MENU_ITEM, mut v)
+                    } else if !root {
+                        menu_item(.AskProof(.Manage(id, .Promote)), "Promote", "arrow-up", MENU_ITEM, mut v)
+                    }
+                    menu_item(.AskDelete(.Ties(id)), "Manage Bindings", "link2", MENU_ITEM, mut v)
+                    menu_item(.OpenSheet(.Subs(id)), "Manage Subscriptions", "credit-card", MENU_ITEM, mut v)
+                    menu_line(mut v)
+                    menu_item_if(!root, .AskDelete(.ResetKey(id)), "Reset Passkey", "key-round", MENU_ITEM, mut v)
+                    menu_item_if(!root, .AskDelete(.ResetStep(id)), "Reset 2FA", "shield-alert", MENU_ITEM, mut v)
+                    menu_line(mut v)
+                    menu_item_if(!root, .AskDelete(.DeleteUser(id)), "Delete", "trash2", MENU_DANGER, mut v)
+                }
+            }
+        }
+    }
+}
+
+/// A row-menu line that is greyed out while `on` is false.
+pub fn menu_item_if(on: bool, msg: Msg, label: str, icon_name: str, class: str, mut v: web.View<Msg>) {
+    if on {
+        menu_item(msg, label, icon_name, class, mut v)
+    } else {
+        v.div { v =>
+            v.class(class)
+            v.attr("role", "menuitem")
+            v.attr("tabindex", "-1")
+            v.attr("aria-disabled", "true")
+            if true { v.attr("data-disabled", "") }
+            v.attr("data-slot", "dropdown-menu-item")
+            v.attr("data-variant", "default")
+            v.text(label)
+            v.span { v =>
+                v.class(MENU_ICON)
+                v.attr("data-slot", "dropdown-menu-shortcut")
+                icon(mut v, icon_name, "16", "")
+            }
+        }
+    }
+}
+
+pub fn draw_user_statuses(s: State, mut v: web.View<Msg>) {
+    facet_popup(s, "Status", mut v) { v =>
+        for n in [1i64, 2, -1] {
+            facet_row(.PickUserStatus(n), user_status_name(n), s.user_status == n, mut v)
+        }
+    }
+}
+
+pub fn draw_user_roles(s: State, mut v: web.View<Msg>) {
+    facet_popup(s, "Role", mut v) { v =>
+        facet_icon_row(.PickUserRole(ROLE_USER), "user", "User", s.user_role == ROLE_USER, mut v)
+        facet_icon_row(.PickUserRole(ROLE_ADMIN), "users", "Admin", s.user_role == ROLE_ADMIN, mut v)
+        facet_icon_row(.PickUserRole(ROLE_ROOT), "shield", "Root", s.user_role == ROLE_ROOT, mut v)
+    }
+}
+
+pub fn draw_user_groups(s: State, mut v: web.View<Msg>) {
+    facet_popup(s, "User Group", mut v) { v =>
+        for i in 0..s.groups.len() {
+            facet_row(.PickUserGroup(i), s.groups[i], s.user_group == s.groups[i], mut v)
+        }
+    }
+}
+
+/// The popup of a filter button, around its choices.
+pub fn facet_popup(s: State, name: str, mut v: web.View<Msg>, body: (mut web.View<Msg>) -> ()) {
+    v.div { v =>
+        v.class("isolate z-50")
+        v.attr("style", s.popup_style(false, false))
+        v.div { v =>
+            v.class(POPOVER)
+            v.attr("data-open", "")
+            v.attr("data-side", "bottom")
+            v.attr("role", "dialog")
+            v.attr("aria-label", name)
+            v.attr("data-slot", "popover-content")
+            v.div { v =>
+                v.class(COMMAND)
+                v.attr("data-slot", "command")
+                facet_head(name, mut v)
+                v.div { v =>
+                    v.class(COMMAND_LIST)
+                    v.attr("role", "listbox")
+                    v.attr("aria-label", name)
+                    v.attr("data-slot", "command-list")
+                    v.div { v =>
+                        v.class(COMMAND_GROUP)
+                        v.attr("data-slot", "command-group")
+                        body(mut v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn facet_head(name: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("p-1 pb-0")
+        v.attr("data-slot", "command-input-wrapper")
+        v.div { v =>
+            v.class(COMMAND_BOX)
+            v.attr("data-slot", "input-group")
+            v.input { v =>
+                v.class(COMMAND_INPUT)
+                v.attr("type", "text")
+                v.attr("placeholder", name)
+                v.attr("aria-label", name)
+                v.attr("readonly", "")
+                v.attr("data-slot", "command-input")
+            }
+            v.div { v =>
+                v.class(COMMAND_ICON)
+                v.attr("data-slot", "input-group-addon")
+                v.attr("data-align", "inline-start")
+                icon(mut v, "find", "24", "size-4 shrink-0 opacity-50")
+            }
+        }
+    }
+}
+
+pub fn facet_icon_row(msg: Msg, icon_name: str, label: str, on: bool, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(COMMAND_ITEM)
+        v.attr("role", "option")
+        v.attr("aria-selected", if on { "true" } else { "false" })
+        v.attr("data-slot", "command-item")
+        v.on_click(msg)
+        box(mut v, if on { COMMAND_CHECK.replace("opacity-50", "bg-primary text-primary-foreground") } else { COMMAND_CHECK.clone() }) { v =>
+            if on {
+                icon(mut v, "check", "24", "text-background h-4 w-4")
+            }
+        }
+        icon(mut v, icon_name, "24", "text-muted-foreground size-4")
+        leaf(mut v, "span", "min-w-0 flex-1 truncate", label)
+    }
+}
+
+pub fn draw_user_sorts(s: State, n: u32, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("isolate z-50 outline-none")
+        v.attr("style", s.popup_style(false, false))
+        v.div { v =>
+            v.class(MENU_192)
+            v.attr("role", "menu")
+            if true { v.attr("data-open", "") }
+            v.attr("data-side", "bottom")
+            v.attr("data-slot", "dropdown-menu-content")
+            v.attr("style", "width: auto; min-width: 8rem;")
+            sort_line(.SortUsers(n, true), "arrow-up", "Asc", mut v)
+            sort_line(.SortUsers(n, false), "arrow-down", "Desc", mut v)
+        }
+    }
+}
+
+pub fn sort_line(msg: Msg, icon_name: str, label: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(MENU_ITEM)
+        v.attr("role", "menuitem")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dropdown-menu-item")
+        v.attr("data-variant", "default")
+        v.on_click(msg)
+        icon(mut v, icon_name, "24", "text-muted-foreground/70 size-3.5")
+        v.text(label)
+    }
+}
+
+pub fn draw_form_roles(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("isolate z-50")
+        v.attr("style", s.popup_style(false, false))
+        v.div { v =>
+            v.class(SELECT_POPUP)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "presentation")
+            v.attr("data-slot", "select-content")
+            v.attr("data-side", "bottom")
+            v.div { v =>
+                v.class("scroll-my-1 p-1")
+                v.attr("role", "listbox")
+                v.attr("aria-label", "Role")
+                select_row(.UserFormRole(ROLE_USER), "Common User", s.user_form.role == ROLE_USER, mut v)
+                if s.user.role >= ROLE_ROOT {
+                    select_row(.UserFormRole(ROLE_ADMIN), "Admin", s.user_form.role == ROLE_ADMIN, mut v)
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_form_groups(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("isolate z-50")
+        v.attr("style", s.popup_style(false, false))
+        v.div { v =>
+            v.class(SELECT_POPUP)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "presentation")
+            v.attr("data-slot", "select-content")
+            v.attr("data-side", "bottom")
+            v.div { v =>
+                v.class("scroll-my-1 p-1")
+                v.attr("role", "listbox")
+                v.attr("aria-label", "Group")
+                for i in 0..s.groups.len() {
+                    select_row(.UserFormGroup(i), s.groups[i], s.user_form.group == s.groups[i], mut v)
+                }
+            }
+        }
+    }
+}
+
+// ── Drawer ───────────────────────────────────────────────────────────────────
+
+pub fn draw_user_sheet(s: State, id: i64, mut v: web.View<Msg>) {
+    let f = s.user_form
+    let title = if id == 0 { "Create User" } else { "Update User" }
+    v.div { v =>
+        v.class(OVERLAY_SHEET)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "sheet-overlay")
+        v.on_click(.CloseSheet)
+    }
+    v.div { v =>
+        v.class(SHEET_600)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", title)
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "sheet-content")
+        v.attr("data-side", "right")
+        v.div { v =>
+            v.class(SHEET_HEAD)
+            v.attr("data-slot", "sheet-header")
+            v.h2 { v =>
+                v.class("text-foreground text-base font-medium")
+                v.attr("data-slot", "sheet-title")
+                v.text(title)
+            }
+            v.p { v =>
+                v.class("text-muted-foreground text-sm")
+                v.attr("data-slot", "sheet-description")
+                v.text(if id == 0 { "Add a new user by providing necessary info." } else { "Update the user by providing necessary info." })
+            }
+        }
+        v.form { v =>
+            v.class("flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5")
+            v.attr("id", "user-form")
+            v.on_submit(.SaveUser)
+            v.section { v =>
+                v.class(SECTION)
+                leaf(mut v, "h3", "text-sm font-medium", "Basic Information")
+                if id == 0 {
+                    input_field(s, .UserName, "username", "Username", "Enter username", f.name_error, "", mut v)
+                    v.div { v =>
+                        v.class("grid gap-2")
+                        v.attr("data-slot", "form-item")
+                        v.label { v =>
+                            v.class(LABEL)
+                            v.attr("data-slot", "form-label")
+                            v.text("Role")
+                        }
+                        v.button { v =>
+                            v.class(SELECT_FIT)
+                            v.attr("type", "button")
+                            v.attr("id", "menu-form-role")
+                            v.attr("role", "combobox")
+                            v.attr("aria-label", "Role")
+                            v.attr("data-slot", "form-control")
+                            v.attr("data-size", "default")
+                            v.on_click(.OpenMenu(.FormRole))
+                            v.span { v =>
+                                v.class("flex flex-1 text-left")
+                                v.attr("data-slot", "select-value")
+                                v.text(if f.role >= ROLE_ADMIN { "Admin" } else { "Common User" })
+                            }
+                            icon(mut v, "caret", "24", "text-muted-foreground pointer-events-none size-4")
+                        }
+                        help_text("Set the user's role (cannot be Root)", mut v)
+                    }
+                } else {
+                    v.div { v =>
+                        v.class("grid gap-2")
+                        v.attr("data-slot", "form-item")
+                        v.label { v =>
+                            v.class(LABEL)
+                            v.attr("data-slot", "form-label")
+                            v.attr("for", "username")
+                            v.text("Username")
+                        }
+                        v.input { v =>
+                            v.class(INPUT)
+                            v.attr("id", "username")
+                            v.attr("type", "text")
+                            v.disabled(true)
+                            v.attr("data-slot", "form-control")
+                            v.prop_str("value", f.name)
+                        }
+                    }
+                }
+                input_field(s, .UserShown, "display_name", "Display Name", "Enter display name", "", "Leave empty to use username", mut v)
+                v.div { v =>
+                    v.class("grid gap-2")
+                    v.attr("data-slot", "form-item")
+                    v.label { v =>
+                        v.class(LABEL)
+                        v.attr("data-slot", "form-label")
+                        v.attr("for", "password")
+                        v.text("Password")
+                    }
+                    password_input(s, .UserPassword, "password", if id == 0 { "Enter password (8–128 characters)" } else { "Leave empty to keep unchanged" }, "new-password", mut v)
+                    field_error(f.password_error, mut v)
+                    if id == 0 || !f.password.is_empty() {
+                        password_strength(f.password, mut v)
+                    }
+                }
+            }
+            if id != 0 {
+                v.section { v =>
+                    v.class(SECTION)
+                    leaf(mut v, "h3", "text-sm font-medium", "Group & Quota")
+                    v.div { v =>
+                        v.class("grid gap-2")
+                        v.attr("data-slot", "form-item")
+                        v.label { v =>
+                            v.class(LABEL)
+                            v.attr("data-slot", "form-label")
+                            v.attr("for", "group")
+                            v.text("Group")
+                        }
+                        box(mut v, "min-w-0 w-full") { v =>
+                            v.div { v =>
+                                v.class(PICK_BOX)
+                                v.attr("id", "menu-form-group")
+                                v.attr("data-slot", "input-group")
+                                v.attr("role", "group")
+                                v.on_click(.OpenMenu(.FormGroup))
+                                v.input { v =>
+                                    v.class(PICK_INPUT)
+                                    v.attr("id", "group")
+                                    v.attr("type", "text")
+                                    v.attr("role", "combobox")
+                                    v.attr("readonly", "")
+                                    v.attr("data-slot", "input-group-control")
+                                    v.attr("placeholder", "Select a group")
+                                    v.prop_str("value", f.group)
+                                }
+                                v.div { v =>
+                                    v.class(PICK_END)
+                                    v.attr("role", "group")
+                                    v.attr("data-slot", "input-group-addon")
+                                    v.attr("data-align", "inline-end")
+                                    v.button { v =>
+                                        v.class(PICK_BUTTON)
+                                        v.attr("type", "button")
+                                        v.attr("data-slot", "input-group-button")
+                                        v.attr("aria-label", "Open")
+                                        v.attr("data-size", "icon-xs")
+                                        icon(mut v, "svg-1687", "24", "text-muted-foreground pointer-events-none size-4")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    v.div { v =>
+                        v.class("grid gap-2")
+                        v.attr("data-slot", "form-item")
+                        v.label { v =>
+                            v.class(LABEL)
+                            v.attr("data-slot", "form-label")
+                            v.attr("for", "quota")
+                            v.text(s.in_coin("Remaining Quota ({{currency}})"))
+                        }
+                        box(mut v, "flex gap-2") { v =>
+                            v.input { v =>
+                                v.class(INPUT)
+                                v.attr("id", "quota")
+                                v.attr("type", "text")
+                                v.attr("readonly", "")
+                                v.attr("data-slot", "form-control")
+                                v.prop_str("value", if s.shows_tokens() { "${f.quota}" } else { six_decimals((f.quota.to_f64() * s.site.purse().rate).to_i64()) })
+                            }
+                            v.button { v =>
+                                v.class(BTN_OUTLINE)
+                                v.attr("type", "button")
+                                v.attr("data-slot", "button")
+                                v.on_click(.OpenQuota(id))
+                                icon(mut v, "pencil", "24", "mr-1 h-4 w-4")
+                                v.text("Adjust Quota")
+                            }
+                        }
+                        help_text("${s.quota(f.quota)}", mut v)
+                    }
+                    v.div { v =>
+                        v.class("grid gap-2")
+                        v.attr("data-slot", "form-item")
+                        v.label { v =>
+                            v.class(LABEL)
+                            v.attr("data-slot", "form-label")
+                            v.attr("for", "remark")
+                            v.text("Remark")
+                        }
+                        v.textarea { v =>
+                            v.class(KEY_AREA)
+                            v.attr("id", "remark")
+                            v.attr("rows", "3")
+                            v.attr("placeholder", "Admin notes (only visible to admins)")
+                            v.attr("data-slot", "form-control")
+                            v.prop_str("value", f.remark)
+                            v.on_input(.Type(.UserRemark))
+                        }
+                    }
+                }
+                v.section { v =>
+                    v.class(SECTION)
+                    leaf(mut v, "h3", "text-sm font-medium", "Binding Information")
+                    leaf(mut v, "p", "text-muted-foreground text-xs", "Third-party account bindings (read-only, managed by user in Security & Access)")
+                    box(mut v, "flex flex-col gap-3") { v =>
+                        for name in ["GitHub ID", "Discord ID", "OIDC ID", "WeChat ID", "Email", "Telegram ID"] {
+                            box(mut v, "") { v =>
+                                v.label { v =>
+                                    v.class(SMALL_LABEL)
+                                    v.attr("data-slot", "label")
+                                    v.text(name)
+                                }
+                                v.input { v =>
+                                    v.class(INPUT)
+                                    v.attr("type", "text")
+                                    v.attr("aria-label", name)
+                                    v.disabled(true)
+                                    v.attr("data-slot", "input")
+                                    v.prop_str("value", if name == "Email" && !f.email.is_empty() { f.email.clone() } else { "-" })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        v.div { v =>
+            v.class(SHEET_FOOT)
+            v.attr("data-slot", "sheet-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "sheet-close")
+                v.on_click(.CloseSheet)
+                v.text("Close")
+            }
+            v.button { v =>
+                v.class(BTN_PRIMARY)
+                v.attr("type", "button")
+                v.attr("id", "save-user")
+                v.attr("data-slot", "button")
+                v.disabled(s.busy)
+                v.on_click(.SaveUser)
+                v.text("Save changes")
+            }
+        }
+        sheet_x(mut v)
+    }
+}
+
+// ── Dialogs ──────────────────────────────────────────────────────────────────
+
+pub fn dialog_head(icon_name: str, title: str, text: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("flex flex-col gap-2 flex-shrink-0 text-start")
+        v.attr("data-slot", "dialog-header")
+        if icon_name.is_empty() {
+            v.h2 { v =>
+                v.class("text-base leading-none font-medium")
+                v.attr("data-slot", "dialog-title")
+                v.text(title)
+            }
+        } else {
+            v.h2 { v =>
+                v.class("text-base leading-none font-medium flex items-center gap-2")
+                v.attr("data-slot", "dialog-title")
+                icon(mut v, icon_name, "24", "size-5")
+                v.text(title)
+            }
+        }
+        v.p { v =>
+            v.class("text-muted-foreground *:[a]:hover:text-foreground text-sm *:[a]:underline *:[a]:underline-offset-3")
+            v.attr("data-slot", "dialog-description")
+            v.text(text)
+        }
+    }
+}
+
+pub fn dialog_bar(close: Msg, label: str, msg: Msg, off: bool, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(DIALOG_BAR)
+        v.attr("data-slot", "dialog-footer")
+        v.button { v =>
+            v.class(BTN_OUTLINE)
+            v.attr("type", "button")
+            v.attr("data-slot", "button")
+            v.on_click(close)
+            v.text("Cancel")
+        }
+        v.button { v =>
+            v.class(BTN_PRIMARY)
+            v.attr("type", "button")
+            v.attr("id", "dialog-ok")
+            v.attr("data-slot", "button")
+            v.disabled(off)
+            v.on_click(msg)
+            v.text(label)
+        }
+    }
+    v.button { v =>
+        v.class(DIALOG_X)
+        v.attr("type", "button")
+        v.attr("data-slot", "dialog-close")
+        v.on_click(close)
+        icon(mut v, "close", "24", "")
+        leaf(mut v, "span", "sr-only", "Close")
+    }
+}
+
+/// Asks for the signed-in person's password or a code before a change that needs it.
+pub fn draw_verify(s: State, mut v: web.View<Msg>) {
+    let (title, text) = proof_text(s)
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(DIALOG_FORM)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", title)
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--dialog-content-height: auto;")
+        dialog_head("shield-check", title, text, mut v)
+        box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+            box(mut v, DIALOG_BODY) { v =>
+                let coded = s.way == Way.Code
+                if s.way == Way.Asking {
+                    v.div { v =>
+                        v.class("flex items-center gap-2 py-4")
+                        v.attr("role", "status")
+                        icon(mut v, "loader-circle", "24", "size-4 animate-spin")
+                        v.text("Loading verification methods...")
+                    }
+                } else if s.way == Way.Shut {
+                    box(mut v, "space-y-4 py-2") { v =>
+                        box(mut v, "space-y-2 text-sm") { v =>
+                            leaf(mut v, "p", "", "No verification method is available for this action.")
+                            leaf(mut v, "p", "text-muted-foreground", s.proof_problem)
+                        }
+                    }
+                } else {
+                    box(mut v, "") { v =>
+                        if !s.proof_problem.is_empty() {
+                            v.p { v =>
+                                v.class("text-destructive text-sm")
+                                v.attr("role", "alert")
+                                v.text(s.proof_problem)
+                            }
+                        }
+                    }
+                    v.form { v =>
+                        v.class("space-y-4 py-2")
+                        v.on_submit(.SubmitProof)
+                        v.div { v =>
+                            v.class("group/tabs flex gap-2 data-horizontal:flex-col")
+                            if true { v.attr("data-horizontal", "") }
+                            v.attr("data-orientation", "horizontal")
+                            v.attr("data-slot", "tabs")
+                            v.div { v =>
+                                v.class(TABS_LIST)
+                                v.attr("role", "tablist")
+                                v.attr("data-orientation", "horizontal")
+                                v.attr("data-slot", "tabs-list")
+                                v.attr("data-variant", "default")
+                                for (way, open) in s.ways {
+                                    let label = match way { .Code => "Authenticator code", .Passkey => "Passkey", .Linked => "Linked account", _ => "Password" }
+                                    let shut = !open || s.busy
+                                    v.button { v =>
+                                        v.class(TAB)
+                                        v.attr("type", "button")
+                                        v.attr("role", "tab")
+                                        v.attr("aria-selected", if way == s.way { "true" } else { "false" })
+                                        if way == s.way { v.attr("data-active", "") }
+                                        v.attr("data-slot", "tabs-trigger")
+                                        v.disabled(shut)
+                                        v.on_click(.PickProof(way))
+                                        v.text(label)
+                                    }
+                                }
+                            }
+                            v.div { v =>
+                                v.class(if s.way == Way.Passkey { "flex-1 text-sm outline-none space-y-3" } else { "flex-1 text-sm outline-none space-y-2" })
+                                v.attr("role", "tabpanel")
+                                v.attr("data-slot", "tabs-content")
+                                if s.way == Way.Passkey {
+                                    pass_domain_box(s, mut v)
+                                    v.p { v =>
+                                        v.class("text-muted-foreground flex items-center gap-2 text-sm")
+                                        icon(mut v, "key-round", "24", "size-5")
+                                        v.text("We will prompt your device to confirm using biometrics or your hardware key.")
+                                    }
+                                } else if s.way == Way.Linked {
+                                    leaf(mut v, "p", "text-muted-foreground text-sm", "Continue with an account already linked to your profile.")
+                                    box(mut v, "flex flex-wrap gap-2") { v =>
+                                        for i in 0..s.helpers.len() {
+                                            v.button { v =>
+                                                v.class(BTN_PRIMARY)
+                                                v.attr("type", "button")
+                                                v.attr("id", "prove-$i")
+                                                v.attr("data-slot", "button")
+                                                v.disabled(s.busy)
+                                                v.on_click(.ProveWith(i))
+                                                if s.busy && s.helper == s.helpers[i].slug {
+                                                    icon(mut v, "loader-circle", "24", "size-4 animate-spin")
+                                                }
+                                                v.text("Continue with ${s.helpers[i].name}")
+                                            }
+                                        }
+                                    }
+                                } else if !coded {
+                                    v.label { v =>
+                                        v.class(LABEL_LINE)
+                                        v.attr("data-slot", "label")
+                                        v.attr("for", "proof")
+                                        v.text("Password")
+                                    }
+                                    v.input { v =>
+                                        v.class(INPUT)
+                                        v.attr("id", "proof")
+                                        v.attr("type", "password")
+                                        v.attr("autocomplete", "current-password")
+                                        v.attr("data-slot", "input")
+                                        v.prop_str("value", s.proof_password)
+                                        v.on_input(.Type(.ProofPassword))
+                                    }
+                                } else {
+                                    let only = s.proof == Proof.StepCodes
+                                    v.label { v =>
+                                        v.class(LABEL_LINE)
+                                        v.attr("data-slot", "label")
+                                        v.attr("for", "proof")
+                                        v.text(if only { "Authenticator code" } else { "Authenticator code or backup code" })
+                                    }
+                                    v.input { v =>
+                                        v.class(INPUT)
+                                        v.attr("id", "proof")
+                                        v.attr("autocomplete", "one-time-code")
+                                        v.attr("maxlength", if only { "6" } else { "9" })
+                                        v.attr("data-slot", "input")
+                                        v.prop_str("value", s.proof_password)
+                                        v.on_input(.Type(.ProofPassword))
+                                    }
+                                    leaf(mut v, "p", "text-muted-foreground text-sm", if only { "Enter the 6-digit authenticator code." } else { "Enter the 6-digit authenticator code or an unused backup code." })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if s.way == Way.Linked {
+            v.div { v =>
+                v.class(DIALOG_BAR)
+                v.attr("data-slot", "dialog-footer")
+                v.button { v =>
+                    v.class(BTN_OUTLINE)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.on_click(.CloseDialog)
+                    v.text("Cancel")
+                }
+            }
+            dialog_cross(.CloseDialog, mut v)
+        } else {
+            dialog_bar(.CloseDialog, "Verify", .SubmitProof, s.busy || !s.can_prove(), mut v)
+        }
+    }
+}
+
+/// Title and explanation of the identity check.
+priv fn proof_text(s: State) -> (str, str) {
+    let name = ""
+    for u in s.users { if s.proof.user() == u.id { name = u.username.clone() } }
+    let change = "Confirm your identity before changing the account $name."
+    match s.proof {
+        .None => ("", ""),
+        .Manage(_, act) => ("Verify to ${act.word()} user", change),
+        .DeleteUser(_) => ("Verify to delete user", "Confirm your identity before permanently deleting the account $name."),
+        .SaveUser(_) => ("Verify to update user credentials", change),
+        .AddAdmin => ("Verify to create administrator", "Confirm your identity before creating an administrator account."),
+        .Enter => ("Complete sign-in", "Verify your identity to finish signing in."),
+        .ResetStep(_) => ("Verify to reset 2FA", change),
+        .ResetKey(_) => ("Verify to reset passkey", change),
+        .Untie(_, _) => ("Verify to unbind account", s.say("Confirm your identity before unbinding {{provider}} from this user.", [("provider", s.ties.label.clone())])),
+        .BindEmail | .Bind(_) | .StepOn | .StepCodes | .StepOff | .KeyOn | .KeyOff | .BindWechat | .Unlink(_) => ("Security verification", "Confirm your identity before accessing this sensitive action."),
+    }
+}
+
+pub fn draw_reset_step(s: State, id: i64, mut v: web.View<Msg>) {
+    for u in s.users {
+        if u.id == id {
+            plain_confirm("Reset Two-Factor Authentication", "Reset 2FA for ${u.username}? The user must set up 2FA again to continue using it.", "Reset 2FA", s.busy, mut v)
+        }
+    }
+}
+
+pub fn draw_reset_key(s: State, id: i64, mut v: web.View<Msg>) {
+    for u in s.users {
+        if u.id == id {
+            plain_confirm("Reset Passkey", "Reset Passkey for ${u.username}? The user will need to register a new Passkey before using passwordless login.", "Reset Passkey", s.busy, mut v)
+        }
+    }
+}
+
+pub fn draw_delete_user(s: State, id: i64, mut v: web.View<Msg>) {
+    for u in s.users {
+        if u.id == id {
+            delete_dialog(s, "Are you sure?", "This will permanently delete user ", u.username, ". This action cannot be undone.", mut v)
+        }
+    }
+}
+
+pub fn draw_quota(s: State, mut v: web.View<Msg>) {
+    let f = s.quota_form
+    let change = s.site.purse().quota(f.amount) ?? 0
+    let now = s.quota(s.user_form.quota)
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(DIALOG_QUOTA)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Adjust Quota")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--dialog-content-height: auto;")
+        dialog_head("", "Adjust Quota", "Select an operation mode and enter the amount", mut v)
+        box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+            box(mut v, DIALOG_BODY_WIDE) { v =>
+                box(mut v, "space-y-4") { v =>
+                    if f.mode == 0 {
+                        leaf(mut v, "div", "text-muted-foreground text-sm", "${s.tr("Current quota")}: $now  +${s.quota(change)} = ${s.quota(s.user_form.quota + change)}")
+                    } else if f.mode == 1 {
+                        leaf(mut v, "div", "text-muted-foreground text-sm", "${s.tr("Current quota")}: $now  -${s.quota(change)} = ${s.quota(s.user_form.quota - change)}")
+                    } else {
+                        leaf(mut v, "div", "text-muted-foreground text-sm", "${s.tr("Current quota")}: $now → ${s.quota(change)}")
+                    }
+                    box(mut v, "space-y-2") { v =>
+                        v.label { v =>
+                            v.class(LABEL_LINE)
+                            v.attr("data-slot", "label")
+                            v.text("Mode")
+                        }
+                        box(mut v, "flex gap-1") { v =>
+                            for i in 0u32..3u32 {
+                                v.button { v =>
+                                    v.class(if f.mode == i { BTN_SMALL_ON } else { BTN_SMALL })
+                                    v.attr("type", "button")
+                                    v.attr("data-slot", "button")
+                                    v.attr("aria-pressed", if f.mode == i { "true" } else { "false" })
+                                    v.on_click(.QuotaMode(i))
+                                    v.text(quota_mode_name(i))
+                                }
+                            }
+                        }
+                    }
+                    box(mut v, "space-y-2") { v =>
+                        v.label { v =>
+                            v.class(LABEL_LINE)
+                            v.attr("data-slot", "label")
+                            v.attr("for", "amount")
+                            v.text("${s.tr("Amount")} (${s.coin_name()})")
+                        }
+                        v.input { v =>
+                            v.class(INPUT)
+                            v.attr("id", "amount")
+                            v.attr("type", "text")
+                            v.attr("inputmode", "decimal")
+                            v.attr("autocomplete", "off")
+                            v.attr("placeholder", if s.shows_tokens() { "Enter amount in tokens" } else { s.in_coin("Enter amount in {{currency}}") })
+                            v.attr("data-slot", "input")
+                            v.prop_str("value", f.amount)
+                            v.on_input(.Type(.QuotaAmount))
+                        }
+                    }
+                }
+            }
+        }
+        dialog_bar(.CloseDialog, "Confirm", .SubmitQuota, s.busy, mut v)
+    }
+}
+
+priv fn quota_mode_name(mode: u32) -> str {
+    match mode {
+        0 => "Add",
+        1 => "Subtract",
+        _ => "Override",
+    }
+}
+
+/// A dollar amount with all six decimals, for the read-only balance.
+priv fn six_decimals(quota: i64) -> str {
+    let n = quota * (1_000_000 / QUOTA_PER_UNIT)
+    let sign = if n < 0 { "-" } else { "" }
+    let size = if n < 0 { -n } else { n }
+    let frac = "${size % 1_000_000}"
+    while frac.len() < 6 { frac = "0$frac" }
+    "$sign${size / 1_000_000}.$frac"
+}

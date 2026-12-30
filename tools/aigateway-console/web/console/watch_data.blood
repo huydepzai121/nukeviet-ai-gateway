@@ -1,0 +1,205 @@
+/// Channels: news about the models of their providers, looked at before anything changes.
+namespace console
+
+@derive(Copy, Eq, Show)
+pub enum WatchAct {
+    /// Asks a channel's provider now.
+    Look(i64)
+    Again
+    /// Opens what the last check found, at the models that are gone (true) or new.
+    Open(i64, bool)
+    Side(bool)
+    Review
+    Back
+    Apply
+    AllLook
+    AllApply
+    /// The settings in the channel's form.
+    On
+    Sync
+}
+
+@derive(Copy, Eq, Show)
+pub enum WatchAsk { Look(i64), Apply, AllLook, AllApply }
+
+/// The part of a channel's `settings` that the console knows.
+@derive(std.Json)
+pub struct WatchNote {
+    @std.Json(rename: "upstream_model_update_check_enabled") pub on: bool = false,
+    @std.Json(rename: "upstream_model_update_auto_sync_enabled") pub sync: bool = false,
+    @std.Json(rename: "upstream_model_update_last_check_time") pub checked: i64 = 0,
+    @std.Json(rename: "upstream_model_update_last_detected_models") pub found: Vec<str> = [],
+    @std.Json(rename: "upstream_model_update_last_removed_models") pub gone: Vec<str> = [],
+    @std.Json(rename: "upstream_model_update_ignored_models") pub ignored: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct LookedReply { data: LookedData = LookedData {} }
+@derive(std.Json)
+priv struct LookedData { add_models: Option<Vec<str>> = .None, remove_models: Option<Vec<str>> = .None }
+@derive(std.Json)
+priv struct AppliedReply { data: AppliedData = AppliedData {} }
+@derive(std.Json)
+priv struct AppliedData { added_models: Option<Vec<str>> = .None, removed_models: Option<Vec<str>> = .None, remaining_models: Option<Vec<str>> = .None, remaining_remove_models: Option<Vec<str>> = .None }
+@derive(std.Json)
+priv struct AllReply { data: AllData = AllData {} }
+@derive(std.Json)
+priv struct AllData { processed_channels: i64 = 0, added_models: i64 = 0, removed_models: i64 = 0, failed_channel_ids: Option<Vec<i64>> = .None }
+
+/// The dialog. The list on show is in `desk.pick`, the other one here.
+pub struct WatchDesk {
+    pub id: i64 = 0
+    pub name: str = ""
+    pub looking: bool = false
+    /// Why the check, or the change, failed.
+    pub problem: str = ""
+    pub refused: str = ""
+    pub gone: bool = false
+    pub other: Pick = Pick {}
+    pub asking: bool = false
+    pub done: bool = false
+    /// What was added and removed, and what still waits to be.
+    pub results: Vec<Vec<str>> = []
+}
+
+pub fn watch_note(settings: str) -> WatchNote { std.json.decode<WatchNote>(settings) ?? WatchNote {} }
+
+/// How many models are new and how many are gone, for the marks beside the name.
+pub fn watch_marks(c: ChannelRow) -> (u64, u64) {
+    if c.id <= 0 || !lists_models(c.kind) { return (0, 0) }
+    let n = watch_note(c.settings)
+    if n.on { (n.found.len(), n.gone.len()) } else { (0, 0) }
+}
+
+/// What the form sends as `settings`.
+pub fn watch_settings(f: ChannelForm) -> str {
+    let ignored: Vec<str> = []
+    for one in clean_names(f.ignored.split(",")) { ignored.push(json_text(one)) }
+    "{\"upstream_model_update_check_enabled\":${f.watched},\"upstream_model_update_auto_sync_enabled\":${f.watched && f.synced},\"upstream_model_update_ignored_models\":[${joined(ignored, ",")}]}"
+}
+
+priv fn fresh_list(names: [str], picked: bool) -> Pick {
+    let list = clean_names(names)
+    Pick { ready: true, compares: false, picked: if picked { list.clone() } else { [] }, fetched: list }
+}
+
+/// Puts both lists into the dialog. New models are chosen at first, lost ones are not.
+priv fn lay_out(mut s: State, found: [str], gone: [str], side: bool) {
+    let new = fresh_list(found, true)
+    let old = fresh_list(gone, false)
+    s.watch.gone = side
+    if side { s.desk.pick = old; s.watch.other = new } else { s.desk.pick = new; s.watch.other = old }
+}
+
+/// The names in the list of new (false) or lost models, and those chosen in it.
+pub fn State.watch_list(s: State, gone: bool) -> Vec<str> { if s.watch.gone == gone { s.desk.pick.fetched.clone() } else { s.watch.other.fetched.clone() } }
+pub fn State.watch_picked(s: State, gone: bool) -> Vec<str> { if s.watch.gone == gone { s.desk.pick.picked.clone() } else { s.watch.other.picked.clone() } }
+
+priv fn look(mut s: State, mut cmds: web.Cmds<Msg>) {
+    let id = s.watch.id
+    s.watch = WatchDesk { id, name: s.watch.name.clone(), looking: true }
+    s.desk.pick = Pick {}
+    send(mut s, .Watch(.Look(id)), "POST", "/api/channel/upstream_updates/detect", "{\"id\":$id}", mut cmds)
+}
+
+priv fn names_json(list: [str]) -> str {
+    let out: Vec<str> = []
+    for one in list { out.push(json_text(one)) }
+    "[${joined(out, ",")}]"
+}
+
+pub fn watch_act(mut s: State, act: WatchAct, mut cmds: web.Cmds<Msg>) {
+    match act {
+        .Look(id) | .Open(id, _) => {
+            s.menu = .None
+            for c in s.channels {
+                if c.id == id {
+                    let n = watch_note(c.settings)
+                    s.watch = WatchDesk { id, name: c.name.clone() }
+                    if act is .Open(_, side) { lay_out(mut s, n.found, n.gone, side) }
+                    s.dialog = .Watch
+                    cmds.focus_sel("[role=dialog]")
+                    if act is .Look(_) { look(mut s, mut cmds) }
+                    return
+                }
+            }
+        }
+        .Again => if !s.busy { look(mut s, mut cmds) },
+        .Side(gone) => if gone != s.watch.gone {
+            let now = std.mem.replace(mut s.desk.pick, Pick {})
+            s.desk.pick = std.mem.replace(mut s.watch.other, move now)
+            s.watch.gone = gone
+        },
+        .Review => {
+            s.watch.asking = true
+            cmds.focus_sel("[role=alertdialog]")
+        }
+        .Back => if !s.busy { s.watch.asking = false },
+        .Apply => if !s.busy {
+            s.busy = true
+            let body = "{\"id\":${s.watch.id},\"add_models\":${names_json(s.watch_picked(false))},\"ignore_models\":[],\"remove_models\":${names_json(s.watch_picked(true))}}"
+            send(mut s, .Watch(.Apply), "POST", "/api/channel/upstream_updates/apply", body, mut cmds)
+        },
+        .AllLook => {
+            s.menu = .None
+            send(mut s, .Watch(.AllLook), "POST", "/api/channel/upstream_updates/detect_all", "{}", mut cmds)
+        }
+        .AllApply => {
+            s.menu = .None
+            send(mut s, .Watch(.AllApply), "POST", "/api/channel/upstream_updates/apply_all", "{}", mut cmds)
+        }
+        .On => {
+            s.channel_form.watched = !s.channel_form.watched
+            if !s.channel_form.watched { s.channel_form.synced = false }
+        }
+        .Sync => if s.channel_form.watched { s.channel_form.synced = !s.channel_form.synced },
+    }
+}
+
+pub fn watch_answer(mut s: State, ask: WatchAsk, r: Reply, body: str, mut cmds: web.Cmds<Msg>) {
+    match ask {
+        .Look(id) => {
+            // The dialog may have been closed, or be about another channel by now.
+            if s.dialog != Dialog.Watch || s.watch.id != id || !s.watch.looking { return }
+            s.watch.looking = false
+            if !r.success {
+                s.watch.problem = if r.message.is_empty() { "Detection failed" } else { r.message.clone() }
+                toast(mut s, false, s.watch.problem.clone(), mut cmds)
+                return
+            }
+            let d = (std.json.decode<LookedReply>(body) ?? LookedReply {}).data
+            let found = d.add_models ?? []
+            lay_out(mut s, found, d.remove_models ?? [], found.is_empty())
+        }
+        .Apply => {
+            s.busy = false
+            s.watch.asking = false
+            if r.success {
+                let d = (std.json.decode<AppliedReply>(body) ?? AppliedReply {}).data
+                s.watch.done = true
+                s.watch.results = [d.added_models ?? [], d.removed_models ?? [], d.remaining_models ?? [], d.remaining_remove_models ?? []]
+            } else {
+                s.watch.refused = if r.message.is_empty() { "Operation failed" } else { r.message.clone() }
+                toast(mut s, false, s.watch.refused.clone(), mut cmds)
+            }
+            load(mut s, mut cmds)
+        }
+        .AllLook => if worked(mut s, r, "Upstream model detection task started. Track progress in System Info, then refresh to review staged updates.", mut cmds) { load(mut s, mut cmds) },
+        .AllApply => {
+            let d = (std.json.decode<AllReply>(body) ?? AllReply {}).data
+            let text = s.say("Batch upstream model updates applied: {{channels}} channels, {{added}} added, {{removed}} removed, {{fails}} failed", [
+                ("channels", "${d.processed_channels}"), ("added", "${d.added_models}"), ("removed", "${d.removed_models}"), ("fails", "${(d.failed_channel_ids ?? []).len()}"),
+            ])
+            if worked(mut s, r, text, mut cmds) { load(mut s, mut cmds) }
+        }
+    }
+}
+
+test "settings of the watch over models" {
+    let f = ChannelForm { watched: false, synced: true, ignored: " a, regex:^b.*$$ ,,a" }
+    let n = watch_note(watch_settings(f))
+    assert !n.on && !n.sync && n.ignored == ["a", "regex:^b.*$$"]
+    let c = ChannelRow { id: 1, kind: 1, settings: "{\"upstream_model_update_check_enabled\":true,\"upstream_model_update_last_removed_models\":[\"x\",\"y\"]}" }
+    let (new, gone) = watch_marks(c)
+    assert new == 0 && gone == 2
+}

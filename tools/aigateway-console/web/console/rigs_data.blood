@@ -1,0 +1,768 @@
+/// Deployments at io.net: what the page keeps, what its forms check, and what it asks the gateway.
+namespace console
+
+/// How long a connection that worked counts, in seconds.
+priv const RIG_TRUST: i64 = 300
+pub const RIG_IMAGE: str = "ollama/ollama:latest"
+priv const RIG_PORT: str = "11434"
+
+/// The states in the filter: what io.net calls them and what the page calls them.
+pub const RIG_STATES: [(str, str); 7] = [
+    ("", "All Status"), ("running", "Running"), ("completed", "Completed"), ("failed", "Failed"),
+    ("deployment requested", "Deployment requested"), ("termination requested", "Termination requested"), ("destroyed", "Destroyed"),
+]
+pub const RIG_MONEY: [(str, str); 2] = [("usdc", "USDC"), ("iocoin", "IOCOIN")]
+pub const RIG_STREAMS: [str; 3] = ["stdout", "stderr", "all"]
+pub const RIG_COLUMNS: [(str, i64); 7] = [("ID", 120), ("Name", 220), ("Status", 160), ("Provider", 140), ("Time remaining", 220), ("Hardware", 220), ("Created", 180)]
+
+// Places in `RigDesk.parts`.
+pub const RIG_NAMED: u64 = 0
+pub const RIG_FROM: u64 = 1
+pub const RIG_DOOR: u64 = 2
+pub const RIG_GPUS: u64 = 3
+pub const RIG_COPIES: u64 = 4
+pub const RIG_HOURS: u64 = 5
+pub const RIG_ENTRY: u64 = 6
+pub const RIG_ARGS: u64 = 7
+pub const RIG_ENV: u64 = 8
+pub const RIG_SECRET_ENV: u64 = 9
+pub const RIG_LOGIN: u64 = 10
+pub const RIG_WORD: u64 = 11
+pub const RIG_COMMAND: u64 = 12
+
+@derive(std.Json)
+pub struct RigRow {
+    pub id: str = ""
+    pub container_name: str = ""
+    pub status: str = ""
+    pub provider: str = ""
+    pub time_remaining: str = ""
+    pub compute_minutes_remaining: i64 = 0
+    pub completed_percent: f64 = 0.0
+    pub hardware_name: str = ""
+    pub hardware_quantity: i64 = 0
+    pub created_at: i64 = 0
+}
+
+@derive(std.Json)
+pub struct RigPage { pub total: i64 = 0, pub items: Vec<RigRow> = [] }
+
+@derive(std.Json)
+priv struct RigPageReply { success: bool = false, data: Option<RigPage> = .None }
+
+@derive(std.Json)
+priv struct RigSwitch { enabled: bool = false }
+
+@derive(std.Json)
+priv struct RigSwitchReply { data: RigSwitch = RigSwitch {} }
+
+@derive(std.Json)
+pub struct RigPlace { pub id: i64 = 0, pub name: str = "", pub iso2: str = "" }
+
+@derive(std.Json)
+pub struct RigConfig { pub entrypoint: Option<Vec<str>> = .None, pub traffic_port: i64 = 0, pub image_url: str = "" }
+
+@derive(std.Json)
+pub struct RigDetail {
+    pub status: str = ""
+    pub brand_name: str = ""
+    pub hardware_name: str = ""
+    pub hardware_id: i64 = 0
+    pub total_gpus: i64 = 0
+    pub gpus_per_container: i64 = 0
+    pub total_containers: i64 = 0
+    pub locations: Vec<RigPlace> = []
+    pub container_config: RigConfig = RigConfig {}
+}
+
+@derive(std.Json)
+priv struct RigDetailReply { data: Option<RigDetail> = .None }
+
+@derive(std.Json)
+pub struct RigBox { pub container_id: str = "", pub status: str = "", pub public_url: str = "" }
+
+@derive(std.Json)
+priv struct RigBoxes { containers: Vec<RigBox> = [] }
+
+@derive(std.Json)
+priv struct RigBoxesReply { data: RigBoxes = RigBoxes {} }
+
+@derive(std.Json)
+pub struct RigKind { pub id: i64 = 0, pub name: str = "", pub brand_name: str = "", pub max_gpus: i64 = 1 }
+
+pub fn RigKind.label(k: RigKind) -> str { if k.brand_name.is_empty() { k.name.clone() } else { "${k.brand_name} ${k.name}" } }
+
+@derive(std.Json)
+priv struct RigKinds { hardware_types: Vec<RigKind> = [] }
+
+@derive(std.Json)
+priv struct RigKindsReply { data: RigKinds = RigKinds {} }
+
+@derive(std.Json)
+priv struct RigSpot { location_id: i64 = 0, location_name: str = "" }
+
+@derive(std.Json)
+priv struct RigSpots { replicas: Vec<RigSpot> = [] }
+
+@derive(std.Json)
+priv struct RigSpotsReply { data: RigSpots = RigSpots {} }
+
+@derive(std.Json)
+priv struct RigFree { available: bool = false }
+
+@derive(std.Json)
+priv struct RigFreeReply { success: bool = false, data: RigFree = RigFree {} }
+
+@derive(std.Json)
+priv struct RigSum { total_cost: f64 = 0.0 }
+
+@derive(std.Json)
+priv struct RigCost { currency: str = "USDC", price_breakdown: RigSum = RigSum {} }
+
+@derive(std.Json)
+priv struct RigCostReply { success: bool = false, data: RigCost = RigCost {} }
+
+@derive(std.Json)
+priv struct RigTextReply { data: str = "" }
+
+/// How far the page got before it may show the list.
+@derive(Copy, Eq, Show)
+pub enum RigGate { Settings, Off, Trying, Broken, Open }
+
+/// Whether a name is still free.
+@derive(Copy, Eq, Show)
+pub enum RigFreeName { Unknown, Asking, Free, Taken }
+
+@derive(Copy, Eq, Show)
+pub enum RigForm { Details, Logs, Change, Extend, Rename }
+
+pub struct RigDesk {
+    pub gate: RigGate = .Settings
+    pub problem: str = ""
+    /// When the connection last worked.
+    pub trusted: i64 = 0
+    pub rows: Vec<RigRow> = []
+    pub word: str = ""
+    /// Place in `RIG_STATES`, or -1.
+    pub state: i64 = -1
+    /// The deployment in the open dialog.
+    pub id: str = ""
+    pub detail: Option<RigDetail> = .None
+    pub detail_json: str = ""
+    pub detail_problem: str = ""
+    pub boxes: Vec<RigBox> = []
+    pub reading: bool = false
+    pub counting: bool = false
+    pub json_open: bool = false
+    // Logs.
+    pub box: str = ""
+    pub stream: u64 = 0
+    pub again: bool = false
+    pub text: str = ""
+    pub text_busy: bool = false
+    /// Rises with every change, so that an old timer does nothing.
+    pub turn: u32 = 0
+    // The forms.
+    pub parts: Vec<str> = []
+    pub tried: bool = false
+    pub login_open: bool = false
+    pub env_open: bool = false
+    pub kinds: Vec<RigKind> = []
+    pub kinds_busy: bool = false
+    pub kind: i64 = 0
+    pub spots: Vec<RigPlace> = []
+    pub spots_busy: bool = false
+    pub picked: Vec<i64> = []
+    pub money: u64 = 0
+    pub free: RigFreeName = .Unknown
+    pub cost: str = ""
+    pub cost_busy: bool = false
+    // The settings page.
+    pub testing: bool = false
+    pub tested: Option<bool> = .None
+    pub test_problem: str = ""
+}
+
+/// What can be done on the page.
+@derive(Copy, Eq, Show)
+pub enum RigAct {
+    Retry
+    GoSettings
+    State(i64)
+    Form(RigForm, u64)
+    Refresh
+    Json
+    CopyId
+    Again
+    Save
+    Stream(u64)
+    Box(u64)
+    FileOf
+    Login
+    Env
+    Kind(u64)
+    Spot(u64)
+    DropSpot(u64)
+    Money(u64)
+    CopyPart(u32)
+    TidyPart(u32)
+    Submit
+    Test
+}
+
+@derive(Copy, Eq, Show)
+pub enum RigAsk { Settings, Trust, List, Detail, Boxes, Text, Kinds, Spots, Name, Cost, Drop, Save, Test }
+
+pub fn RigDesk.part(d: RigDesk, i: u64) -> str { if i < d.parts.len() { d.parts[i].clone() } else { "" } }
+
+priv fn RigDesk.count(d: RigDesk, i: u64) -> i64 { std.num.parse_i64(d.part(i).trim()) ?? 0 }
+
+pub fn RigDesk.kind_label(d: RigDesk) -> str {
+    for k in d.kinds { if k.id == d.kind { return k.label() } }
+    ""
+}
+
+pub fn RigDesk.spot_name(d: RigDesk, id: i64) -> str {
+    for p in d.spots { if p.id == id { return p.name.clone() } }
+    "$id"
+}
+
+/// Whether part `i` keeps the form from being sent; 100 is the hardware and 101 the places.
+pub fn RigDesk.wrong(d: RigDesk, creating: bool, i: u64) -> bool {
+    if !creating { return i == RIG_DOOR && !d.part(i).trim().is_empty() && (d.count(i) < 1 || d.count(i) > 65535) }
+    match i {
+        RIG_NAMED | RIG_FROM => d.part(i).is_empty(),
+        RIG_DOOR => d.count(i) < 1 || d.count(i) > 65535,
+        RIG_GPUS | RIG_COPIES | RIG_HOURS => d.count(i) < 1,
+        100 => d.kind == 0,
+        101 => d.picked.is_empty(),
+        _ => false,
+    }
+}
+
+pub fn RigDesk.problem_of(d: RigDesk, creating: bool, i: u64) -> str { if d.tried && d.wrong(creating, i) { "Invalid input" } else { "" } }
+
+/// `2d 22h 15m`.
+pub fn rig_time_left(minutes: i64) -> str {
+    let all = std.num.max(minutes, 0)
+    let out: Vec<str> = []
+    if all >= 1440 { out.push("${all / 1440}d") }
+    if all % 1440 >= 60 { out.push("${all % 1440 / 60}h") }
+    if out.is_empty() || all % 60 > 0 { out.push("${all % 60}m") }
+    joined(out, " ")
+}
+
+/// What a deployment's state is called and the class of its badge.
+pub fn rig_state(raw: str) -> (str, str) {
+    let state = std.text.ascii_lower_str(raw.trim())
+    match state {
+        "running" => ("Running", BADGE_SUCCESS),
+        "completed" => ("Completed", BADGE_SUCCESS),
+        "failed" | "error" => ("Failed", "$BADGE_DANGER -ml-1.5"),
+        "destroyed" => ("Destroyed", "$BADGE_DANGER -ml-1.5"),
+        "deployment requested" => ("Deployment requested", BADGE_WARN_LEFT),
+        "termination requested" => ("Termination requested", BADGE_WARN_LEFT),
+        _ => (if state.is_empty() { "Unknown" } else { raw.trim().clone() }, BADGE_MUTED),
+    }
+}
+
+/// Part `name` of a JSON object as text, or "" when there is none.
+priv fn raw_part(text: str, name: str) -> str {
+    let c = std.json.Cursor.new(std.bytes.of_str(text))
+    let .Some(at) = (c.opt_field(name) ?? .None) else { return "" }
+    let raw = std.text.from_utf8_lossy(at.raw() ?? return "")
+    if raw == "null" { "" } else { raw.clone() }
+}
+
+/// An object of texts from the typed JSON: numbers and the like become texts, as in the original. None when it is no object.
+pub fn texts_object(text: str) -> Option<str> {
+    if !text.trim().starts_with("{") || !is_json(text) { return .None }
+    let out: Vec<(str, str)> = []
+    let all = std.json.decode<Map<str, std.json.Value>>(text) ?? return .None
+    for name in all.keys_view() {
+        let raw = raw_part(text, name)
+        out.push((name.clone(), if raw.starts_with("\"") { raw } else { json_text(if raw.is_empty() { "null" } else { raw }) }))
+    }
+    .Some(json_object(out))
+}
+
+priv fn words_json(text: str) -> str {
+    let out: Vec<str> = []
+    for w in text.split(" ") { if !w.trim().is_empty() { out.push(json_text(w.trim())) } }
+    "[${joined(out, ",")}]"
+}
+
+/// The settings of the containers, for a new deployment or a change. None when a JSON field holds no object.
+priv fn RigDesk.config_parts(d: RigDesk) -> Option<Vec<(str, str)>> {
+    let out: Vec<(str, str)> = []
+    if !d.part(RIG_ENTRY).trim().is_empty() { out.push(("entrypoint", words_json(d.part(RIG_ENTRY)))) }
+    if !d.part(RIG_ARGS).trim().is_empty() { out.push(("args", words_json(d.part(RIG_ARGS)))) }
+    for (i, name) in [(RIG_ENV, "env_variables"), (RIG_SECRET_ENV, "secret_env_variables")] {
+        if d.part(i).trim().is_empty() { continue }
+        out.push((name.clone(), texts_object(d.part(i)) ?? return .None))
+    }
+    .Some(out)
+}
+
+priv fn RigDesk.places_json(d: RigDesk) -> str {
+    let out: Vec<str> = []
+    for id in d.picked { out.push("$id") }
+    "[${joined(out, ",")}]"
+}
+
+priv fn RigDesk.new_body(d: RigDesk) -> Option<str> {
+    let config: Vec<(str, str)> = [("replica_count", "${d.count(RIG_COPIES)}"), ("traffic_port", "${d.count(RIG_DOOR)}")]
+    for one in d.config_parts() ?? return .None { config.push(one.clone()) }
+    let from: Vec<(str, str)> = [("image_url", json_text(d.part(RIG_FROM)))]
+    for (i, name) in [(RIG_LOGIN, "registry_username"), (RIG_WORD, "registry_secret")] {
+        if !d.part(i).trim().is_empty() { from.push((name.clone(), json_text(d.part(i).trim()))) }
+    }
+    .Some(json_object([
+        ("resource_private_name", json_text(d.part(RIG_NAMED).trim())), ("duration_hours", "${d.count(RIG_HOURS)}"), ("gpus_per_container", "${d.count(RIG_GPUS)}"),
+        ("hardware_id", "${d.kind}"), ("location_ids", d.places_json()), ("container_config", json_object(config)), ("registry_config", json_object(from)),
+    ]))
+}
+
+priv fn RigDesk.change_body(d: RigDesk) -> Option<str> {
+    let out: Vec<(str, str)> = []
+    for (i, name) in [(RIG_FROM, "image_url"), (RIG_LOGIN, "registry_username"), (RIG_WORD, "registry_secret"), (RIG_COMMAND, "command")] {
+        if !d.part(i).trim().is_empty() { out.push((name.clone(), json_text(d.part(i).trim()))) }
+    }
+    if d.count(RIG_DOOR) > 0 { out.push(("traffic_port", "${d.count(RIG_DOOR)}")) }
+    for one in d.config_parts() ?? return .None { out.push(one.clone()) }
+    .Some(json_object(out))
+}
+
+/// The question about the price of more hours, or "" when the deployment does not say enough.
+priv fn RigDesk.cost_body(d: RigDesk) -> str {
+    let .Some(x) = d.detail else { return "" }
+    let places: Vec<str> = []
+    for p in x.locations { if p.id > 0 { places.push("${p.id}") } }
+    if x.hardware_id <= 0 || x.gpus_per_container <= 0 || x.total_containers <= 0 || places.is_empty() { return "" }
+    json_object([
+        ("location_ids", "[${joined(places, ",")}]"), ("hardware_id", "${x.hardware_id}"), ("gpus_per_container", "${x.gpus_per_container}"),
+        ("replica_count", "${x.total_containers}"), ("duration_hours", "${d.count(RIG_HOURS)}"), ("currency", "\"usdc\""),
+    ])
+}
+
+pub fn RigDesk.priced(d: RigDesk) -> bool { !d.cost_body().is_empty() }
+
+pub fn RigDesk.can_extend(d: RigDesk) -> bool { d.count(RIG_HOURS) > 0 }
+
+// ── Asking ───────────────────────────────────────────────────────────────────
+
+/// Loads the page: first whether deployments are on, then whether io.net answers, then the list.
+priv fn load_rigs(mut s: State, mut cmds: web.Cmds<Msg>) {
+    if s.rigs.gate == RigGate.Open {
+        list_rigs(mut s, mut cmds)
+        return
+    }
+    s.rigs.gate = .Settings
+    send(mut s, .Rig(.Settings), "GET", "/api/deployments/settings", "", mut cmds)
+}
+
+priv fn list_rigs(mut s: State, mut cmds: web.Cmds<Msg>) {
+    s.loading = true
+    let word = s.rigs.word.trim().clone()
+    let state = if s.rigs.state > 0 { "&status=${web.percent_encode(RIG_STATES[s.rigs.state.to_u64()].0)}" } else { "" }
+    let page = "p=${s.paging.page}&page_size=${s.paging.size}$state"
+    send(mut s, .Rig(.List), "GET", if word.is_empty() { "/api/deployments/?$page" } else { "/api/deployments/search?$page&keyword=${web.percent_encode(word)}" }, "", mut cmds)
+}
+
+priv fn try_rigs(mut s: State, mut cmds: web.Cmds<Msg>) {
+    s.rigs.gate = .Trying
+    send(mut s, .Rig(.Trust), "POST", "/api/deployments/settings/test-connection", "{}", mut cmds)
+}
+
+priv fn read_rig(mut s: State, mut cmds: web.Cmds<Msg>) {
+    s.rigs.reading = true
+    send(mut s, .Rig(.Detail), "GET", "/api/deployments/${web.percent_encode(s.rigs.id)}", "", mut cmds)
+}
+
+priv fn read_boxes(mut s: State, mut cmds: web.Cmds<Msg>) {
+    s.rigs.counting = true
+    send(mut s, .Rig(.Boxes), "GET", "/api/deployments/${web.percent_encode(s.rigs.id)}/containers", "", mut cmds)
+}
+
+priv fn read_rig_text(mut s: State, mut cmds: web.Cmds<Msg>) {
+    if s.rigs.box.is_empty() { return }
+    s.rigs.text_busy = true
+    s.rigs.turn += 1
+    let query = "container_id=${web.percent_encode(s.rigs.box)}&stream=${RIG_STREAMS[s.rigs.stream]}&limit=500"
+    send(mut s, .Rig(.Text), "GET", "/api/deployments/${web.percent_encode(s.rigs.id)}/logs?$query", "", mut cmds)
+}
+
+/// Asks again in five seconds while "Auto refresh" is on.
+priv fn plan_rig_text(mut s: State, mut cmds: web.Cmds<Msg>) {
+    if !s.rigs.again || s.dialog != Dialog.Rig(.Logs) { return }
+    s.rigs.turn = (s.rigs.turn + 1) % 5000
+    cmds.timeout(TIMER_RIG + s.rigs.turn, 5000)
+}
+
+/// Where the containers can run depends on the hardware and on how much of it one needs.
+priv fn read_spots(mut s: State, mut cmds: web.Cmds<Msg>) {
+    let d = s.rigs.clone()
+    if d.kind == 0 || d.count(RIG_GPUS) <= 0 { return }
+    s.rigs.spots_busy = true
+    send(mut s, .Rig(.Spots), "GET", "/api/deployments/available-replicas?hardware_id=${d.kind}&gpu_count=${d.count(RIG_GPUS)}", "", mut cmds)
+}
+
+/// The typing stopped: checks the name, the places or the price.
+priv fn rig_typing_done(mut s: State, mut cmds: web.Cmds<Msg>) {
+    if s.sheet == Sheet.Rig || s.dialog == Dialog.Rig(.Rename) {
+        let name = s.rigs.part(RIG_NAMED).trim().clone()
+        if !name.is_empty() && s.rigs.free == RigFreeName.Asking { send(mut s, .Rig(.Name), "GET", "/api/deployments/check-name?name=${web.percent_encode(name)}", "", mut cmds) }
+    }
+    if s.sheet == Sheet.Rig && s.rigs.spots_busy { read_spots(mut s, mut cmds) }
+    if s.dialog == Dialog.Rig(.Extend) { ask_rig_cost(mut s, mut cmds) }
+}
+
+priv fn ask_rig_cost(mut s: State, mut cmds: web.Cmds<Msg>) {
+    let body = s.rigs.cost_body()
+    s.rigs.cost_busy = !body.is_empty() && s.rigs.count(RIG_HOURS) > 0
+    if s.rigs.cost_busy { send(mut s, .Rig(.Cost), "POST", "/api/deployments/price-estimation", body, mut cmds) } else { s.rigs.cost = "" }
+}
+
+/// Something was typed into part `i` of a form.
+priv fn rig_typed(mut s: State, i: u64, move text: str, mut cmds: web.Cmds<Msg>) {
+    if i >= s.rigs.parts.len() { return }
+    s.rigs.parts[i] = text
+    if i == RIG_NAMED {
+        s.rigs.free = if s.rigs.part(i).trim().is_empty() { .Unknown } else { .Asking }
+        cmds.timeout(TIMER_RIG_TYPING, 350)
+    }
+    if i == RIG_GPUS && s.sheet == Sheet.Rig {
+        hold_gpus(mut s)
+        s.rigs.spots_busy = s.rigs.kind != 0 && s.rigs.count(i) > 0
+        cmds.timeout(TIMER_RIG_TYPING, 350)
+    }
+    if i == RIG_HOURS && s.dialog == Dialog.Rig(.Extend) {
+        s.rigs.cost_busy = s.rigs.priced()
+        cmds.timeout(TIMER_RIG_TYPING, 350)
+    }
+}
+
+/// One container can't have more GPUs than the hardware allows.
+priv fn hold_gpus(mut s: State) {
+    let most: i64 = 0
+    for k in s.rigs.kinds { if k.id == s.rigs.kind { most = std.num.max(k.max_gpus, 1) } }
+    if most > 0 && s.rigs.count(RIG_GPUS) > most { s.rigs.parts[RIG_GPUS] = "$most" }
+}
+
+priv fn blank_rig_form(mut s: State) {
+    s.rigs.parts = ["", RIG_IMAGE.clone(), RIG_PORT.clone(), "1", "1", "1", "", "", "", "", "", "", ""]
+    s.rigs.tried = false
+    s.rigs.login_open = false
+    s.rigs.env_open = false
+    s.rigs.kind = 0
+    s.rigs.spots = []
+    s.rigs.spots_busy = false
+    s.rigs.picked = []
+    s.rigs.money = 0
+    s.rigs.free = .Unknown
+    s.rigs.cost = ""
+    s.rigs.cost_busy = false
+}
+
+/// Opens the drawer for a new deployment.
+priv fn open_new_rig(mut s: State, mut cmds: web.Cmds<Msg>) {
+    blank_rig_form(mut s)
+    s.rigs.kinds_busy = s.rigs.kinds.is_empty()
+    send(mut s, .Rig(.Kinds), "GET", "/api/deployments/hardware-types", "", mut cmds)
+    cmds.focus_sel("#rig-0")
+}
+
+priv fn open_rig_form(mut s: State, form: RigForm, i: u64, mut cmds: web.Cmds<Msg>) {
+    if i >= s.rigs.rows.len() { return }
+    let row = s.rigs.rows[i].clone()
+    blank_rig_form(mut s)
+    s.menu = .None
+    s.dialog = .Rig(form)
+    s.busy = false
+    s.rigs.id = row.id.clone()
+    s.rigs.detail = .None
+    s.rigs.detail_json = ""
+    s.rigs.detail_problem = ""
+    s.rigs.boxes = []
+    s.rigs.json_open = false
+    s.rigs.box = ""
+    s.rigs.stream = 0
+    s.rigs.again = false
+    s.rigs.text = ""
+    s.rigs.text_busy = false
+    cmds.focus_sel("[role=dialog]")
+    match form {
+        .Details => {
+            read_rig(mut s, mut cmds)
+            read_boxes(mut s, mut cmds)
+        }
+        .Logs => read_boxes(mut s, mut cmds),
+        .Change | .Extend => read_rig(mut s, mut cmds),
+        .Rename => {
+            rig_typed(mut s, RIG_NAMED, row.container_name.clone(), mut cmds)
+            cmds.focus_sel("#rig-0")
+        }
+    }
+}
+
+priv fn submit_rig(mut s: State, mut cmds: web.Cmds<Msg>) {
+    if s.busy { return }
+    let door = "/api/deployments/${web.percent_encode(s.rigs.id)}"
+    if s.sheet == Sheet.Rig {
+        s.rigs.tried = true
+        for i in [RIG_NAMED, RIG_FROM, 100, 101, RIG_GPUS, RIG_COPIES, RIG_HOURS, RIG_DOOR] {
+            if s.rigs.wrong(true, i) {
+                cmds.focus_sel("#rig-$i")
+                return
+            }
+        }
+        let .Some(body) = s.rigs.new_body() else {
+            toast(mut s, false, "JSON must be an object", mut cmds)
+            return
+        }
+        s.busy = true
+        send(mut s, .Rig(.Save), "POST", "/api/deployments/", body, mut cmds)
+        return
+    }
+    let .Rig(form) = s.dialog else { return }
+    match form {
+        .Change => {
+            s.rigs.tried = true
+            if s.rigs.wrong(false, RIG_DOOR) { return }
+            let .Some(body) = s.rigs.change_body() else {
+                toast(mut s, false, "JSON must be an object", mut cmds)
+                return
+            }
+            s.busy = true
+            send(mut s, .Rig(.Save), "PUT", door, body, mut cmds)
+        }
+        .Extend => if s.rigs.can_extend() {
+            s.busy = true
+            send(mut s, .Rig(.Save), "POST", "$door/extend", "{\"duration_hours\":${s.rigs.count(RIG_HOURS)}}", mut cmds)
+        },
+        .Rename => {
+            let name = s.rigs.part(RIG_NAMED).trim().clone()
+            if name.is_empty() || s.rigs.free == RigFreeName.Taken { return }
+            s.busy = true
+            send(mut s, .Rig(.Save), "PUT", "$door/name", json_object([("name", json_text(name))]), mut cmds)
+        }
+        .Details | .Logs => {},
+    }
+}
+
+priv fn rig_act(mut s: State, act: RigAct, mut cmds: web.Cmds<Msg>) {
+    match act {
+        .Retry => try_rigs(mut s, mut cmds),
+        .GoSettings => go(mut s, route_of("/system-settings/models/model-deployment"), mut cmds),
+        .State(n) => {
+            s.rigs.state = if s.rigs.state == n { -1 } else { n }
+            reload_first(mut s, mut cmds)
+        }
+        .Form(form, i) => open_rig_form(mut s, form, i, mut cmds),
+        .Refresh => {
+            if s.dialog == Dialog.Rig(.Details) { read_rig(mut s, mut cmds) } else { read_rig_text(mut s, mut cmds) }
+            read_boxes(mut s, mut cmds)
+        }
+        .Json => s.rigs.json_open = !s.rigs.json_open,
+        .CopyId => {
+            cmds.clipboard_write(s.rigs.id)
+            toast(mut s, true, "Copied", mut cmds)
+        }
+        .Again => {
+            s.rigs.again = !s.rigs.again
+            plan_rig_text(mut s, mut cmds)
+        }
+        .Save | .Submit => {
+            cmds.prevent_default()
+            submit_rig(mut s, mut cmds)
+        }
+        .Stream(n) => {
+            s.menu = .None
+            if n == s.rigs.stream || n >= RIG_STREAMS.len() { return }
+            s.rigs.stream = n
+            s.rigs.text = ""
+            read_rig_text(mut s, mut cmds)
+        }
+        .Box(n) => {
+            s.menu = .None
+            if n >= s.rigs.boxes.len() || s.rigs.boxes[n].container_id == s.rigs.box { return }
+            s.rigs.box = s.rigs.boxes[n].container_id.clone()
+            s.rigs.text = ""
+            read_rig_text(mut s, mut cmds)
+        }
+        .FileOf => if !s.rigs.text.trim().is_empty() { cmds.port(FILE_SAVER, "deployment-${s.rigs.id}-${s.rigs.box}.txt\n${s.rigs.text}") },
+        .Login => s.rigs.login_open = !s.rigs.login_open,
+        .Env => s.rigs.env_open = !s.rigs.env_open,
+        .Kind(n) => {
+            s.menu = .None
+            if n >= s.rigs.kinds.len() { return }
+            s.rigs.kind = s.rigs.kinds[n].id
+            hold_gpus(mut s)
+            read_spots(mut s, mut cmds)
+        }
+        .Spot(n) => if n < s.rigs.spots.len() {
+            let id = s.rigs.spots[n].id
+            if s.rigs.picked.contains(id) { s.rigs.unpick(id) } else { s.rigs.picked.push(id) }
+        },
+        .DropSpot(n) => if n < s.rigs.picked.len() { let _ = try s.rigs.picked.remove(n) },
+        .Money(n) => {
+            s.menu = .None
+            if n < RIG_MONEY.len() { s.rigs.money = n }
+        }
+        .CopyPart(n) => {
+            cmds.clipboard_write(s.rigs.part(n.to_u64()))
+            s.copied = n.to_i64() + 1
+            cmds.timeout(TIMER_COPIED, 2000)
+        }
+        .TidyPart(n) => {
+            let text = s.rigs.part(n.to_u64())
+            if is_json(text) { s.rigs.parts[n.to_u64()] = pretty_json(text) } else { toast(mut s, false, "Invalid JSON", mut cmds) }
+        }
+        .Test => {
+            s.rigs.testing = true
+            s.rigs.tested = .None
+            let key = s.gate("model_deployment.ionet.api_key").trim().clone()
+            send(mut s, .Rig(.Test), "POST", "/api/deployments/settings/test-connection", if key.is_empty() { "{}" } else { json_object([("api_key", json_text(key))]) }, mut cmds)
+        }
+    }
+}
+
+priv fn RigDesk.unpick(mut d: RigDesk, id: i64) {
+    let kept: Vec<i64> = []
+    for one in d.picked { if one != id { kept.push(one) } }
+    d.picked = kept
+}
+
+// ── Answers ──────────────────────────────────────────────────────────────────
+
+priv fn rig_answer(mut s: State, ask: RigAsk, r: Reply, body: str, mut cmds: web.Cmds<Msg>) {
+    match ask {
+        .Settings => {
+            if !r.success || !(std.json.decode<RigSwitchReply>(body) ?? RigSwitchReply {}).data.enabled {
+                s.rigs.gate = .Off
+            } else if s.rigs.trusted > 0 && s.now - s.rigs.trusted < RIG_TRUST {
+                s.rigs.gate = .Open
+                list_rigs(mut s, mut cmds)
+            } else {
+                try_rigs(mut s, mut cmds)
+            }
+        }
+        .Trust => {
+            if r.success {
+                s.rigs.gate = .Open
+                s.rigs.trusted = s.now
+                list_rigs(mut s, mut cmds)
+            } else {
+                s.rigs.gate = .Broken
+                s.rigs.problem = if r.message.is_empty() { "Connection failed" } else { r.message.clone() }
+            }
+        }
+        .List => {
+            s.loading = false
+            let got = std.json.decode<RigPageReply>(body) ?? RigPageReply {}
+            if got.data is .Some(page) {
+                s.rigs.rows = page.items.clone()
+                s.paging.total = page.total
+                if s.paging.page > s.paging.pages() {
+                    s.paging.page = s.paging.pages()
+                    list_rigs(mut s, mut cmds)
+                }
+            } else {
+                toast(mut s, false, r.message, mut cmds)
+            }
+        }
+        .Detail => {
+            s.rigs.reading = false
+            s.rigs.detail = (std.json.decode<RigDetailReply>(body) ?? RigDetailReply {}).data.clone()
+            s.rigs.detail_json = raw_part(body, "data")
+            s.rigs.detail_problem = if s.rigs.detail is .None { if r.message.is_empty() { "Failed to fetch deployment details" } else { r.message.clone() } } else { "" }
+            if s.rigs.detail is .None { toast(mut s, false, s.rigs.detail_problem.clone(), mut cmds) }
+            if s.dialog == Dialog.Rig(.Change) { fill_rig_change(mut s) }
+            if s.dialog == Dialog.Rig(.Extend) { ask_rig_cost(mut s, mut cmds) }
+        }
+        .Boxes => {
+            s.rigs.counting = false
+            if !r.success { toast(mut s, false, r.message, mut cmds) }
+            s.rigs.boxes = (std.json.decode<RigBoxesReply>(body) ?? RigBoxesReply {}).data.containers.clone()
+            if s.dialog == Dialog.Rig(.Logs) && s.rigs.box.is_empty() && !s.rigs.boxes.is_empty() {
+                s.rigs.box = s.rigs.boxes[0].container_id.clone()
+                read_rig_text(mut s, mut cmds)
+            }
+        }
+        .Text => {
+            s.rigs.text_busy = false
+            if r.success { s.rigs.text = (std.json.decode<RigTextReply>(body) ?? RigTextReply {}).data.replace("\r\n", "\n").replace("\r", "\n") } else { toast(mut s, false, r.message, mut cmds) }
+            plan_rig_text(mut s, mut cmds)
+        }
+        .Kinds => {
+            s.rigs.kinds_busy = false
+            if !r.success { toast(mut s, false, r.message, mut cmds) }
+            s.rigs.kinds = (std.json.decode<RigKindsReply>(body) ?? RigKindsReply {}).data.hardware_types.clone()
+        }
+        .Spots => {
+            s.rigs.spots_busy = false
+            if !r.success { toast(mut s, false, r.message, mut cmds) }
+            let out: Vec<RigPlace> = []
+            for one in (std.json.decode<RigSpotsReply>(body) ?? RigSpotsReply {}).data.replicas {
+                let seen = false
+                for p in out { if p.id == one.location_id { seen = true } }
+                if !seen { out.push(RigPlace { id: one.location_id, name: if one.location_name.is_empty() { "${one.location_id}" } else { one.location_name.clone() } }) }
+            }
+            s.rigs.spots = out
+        }
+        .Name => {
+            let got = std.json.decode<RigFreeReply>(body) ?? RigFreeReply {}
+            s.rigs.free = if !got.success { .Unknown } else if got.data.available { .Free } else { .Taken }
+            if !r.success { toast(mut s, false, r.message, mut cmds) }
+        }
+        .Cost => {
+            s.rigs.cost_busy = false
+            let got = std.json.decode<RigCostReply>(body) ?? RigCostReply {}
+            s.rigs.cost = if got.success { "${trim_decimal(got.data.price_breakdown.total_cost, 12)} ${got.data.currency}" } else { "" }
+            if !r.success { toast(mut s, false, r.message, mut cmds) }
+        }
+        .Drop => {
+            let ok = worked(mut s, r, "Deleted successfully", mut cmds)
+            s.dialog = .None
+            if ok { list_rigs(mut s, mut cmds) }
+        }
+        .Save => {
+            let done = if s.sheet == Sheet.Rig { "Deployment created successfully" } else {
+                match s.dialog { .Rig(.Extend) => "Extended successfully", .Rig(.Rename) => "Renamed successfully", _ => "Updated successfully" }
+            }
+            if worked(mut s, r, done, mut cmds) {
+                s.sheet = .None
+                s.dialog = .None
+                list_rigs(mut s, mut cmds)
+            }
+        }
+        .Test => {
+            s.rigs.testing = false
+            s.rigs.tested = .Some(r.success)
+            s.rigs.test_problem = if r.message.is_empty() { "Connection failed" } else { r.message.clone() }
+        }
+    }
+}
+
+/// Fills the form for a change with what the deployment runs now.
+priv fn fill_rig_change(mut s: State) {
+    let .Some(x) = s.rigs.detail else { return }
+    let c = x.container_config
+    s.rigs.parts[RIG_FROM] = c.image_url.clone()
+    s.rigs.parts[RIG_DOOR] = if c.traffic_port == 0 { "" } else { "${c.traffic_port}" }
+    s.rigs.parts[RIG_ENTRY] = joined(c.entrypoint ?? [], " ")
+    let env = raw_part(raw_part(s.rigs.detail_json, "container_config"), "env_variables")
+    s.rigs.parts[RIG_ENV] = if env.is_empty() || env == "{}" { "" } else { pretty_json(env) }
+}
+
+test "time left in days, hours and minutes" {
+    assert rig_time_left(4215) == "2d 22h 15m"
+    assert rig_time_left(60) == "1h"
+    assert rig_time_left(-5) == "0m"
+}
+
+test "typed variables become texts" {
+    assert (texts_object("{\"A\": 1, \"B\": \"x\"}") ?? "") == "{\"A\":\"1\",\"B\":\"x\"}"
+    assert texts_object("[1]").is_none()
+    assert texts_object("{\"A\":").is_none()
+}

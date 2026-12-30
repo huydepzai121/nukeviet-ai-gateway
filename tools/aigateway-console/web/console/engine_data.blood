@@ -1,0 +1,282 @@
+/// What a vLLM or SGLang server behind a channel tells about itself, and files made of new redemption codes.
+namespace console
+
+@derive(std.Json)
+pub struct EnginePlace { pub status: i64 = 0, pub error: str = "" }
+@derive(std.Json)
+pub struct EngineServes { pub id: str = "", pub root: str = "", pub max_model_len: Option<i64> = .None }
+@derive(std.Json)
+pub struct EngineSample { pub name: str = "", pub labels: Map<str, str> = Map.new(), pub value: f64 = 0.0 }
+@derive(std.Json)
+pub struct EngineShot {
+    /// Milliseconds.
+    pub sampled_at: i64 = 0,
+    pub endpoints: Map<str, EnginePlace> = Map.new(),
+    pub version: str = "",
+    pub models: Vec<EngineServes> = [],
+    pub metrics: Vec<EngineSample> = [],
+}
+@derive(std.Json)
+priv struct EngineReply { data: Option<EngineShot> = .None }
+
+/// The dialog about the engine of the channel in `ChannelDesk.of`.
+pub struct EngineDesk {
+    pub shot: Option<EngineShot> = .None
+    /// The shot as it came, for the file.
+    pub text: str = ""
+    /// What the counters gained since the shot before, and the seconds between them.
+    pub gained: Option<(f64, Vec<EngineSample>)> = .None
+    pub busy: bool = false
+    pub auto: bool = true
+    pub failed: str = ""
+    pub turn: u32 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum EngineUnit { Count, Percent, Seconds, Rate }
+
+pub struct EngineRow { pub label: str, pub detail: str = "", pub value: Option<f64>, pub unit: EngineUnit = .Count }
+pub struct EngineGroup { pub title: str, pub hint: str = "", pub rows: Vec<EngineRow> }
+
+/// The total of a metric, or its largest value; nothing when it is missing.
+priv fn metric(list: [EngineSample], name: str, peak: bool) -> Option<f64> {
+    let out: Option<f64> = .None
+    for m in list {
+        if m.name != name { continue }
+        if m.value < 0.0 { return .None }
+        out = match out { .Some(x) => if peak { .Some(if m.value > x { m.value } else { x }) } else { .Some(x + m.value) }, .None => .Some(m.value) }
+    }
+    out
+}
+
+priv fn share(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    let x = a?
+    let y = b?
+    if y <= 0.0 { .None } else { .Some(x / y) }
+}
+
+priv fn mean(list: [EngineSample], name: str) -> Option<f64> { share(metric(list, "${name}_sum", false), metric(list, "${name}_count", false)) }
+
+priv fn EngineSample.series(m: EngineSample) -> str { "${m.name}${m.tags()}" }
+
+pub fn EngineSample.tags(m: EngineSample) -> str {
+    let parts: Vec<str> = []
+    for (k, v) in m.labels.entries() { parts.push("${json_text(k)}:${json_text(v)}") }
+    parts.sort()
+    "{${joined(parts, ",")}}"
+}
+
+priv fn EngineSample.counts(m: EngineSample) -> bool {
+    m.name == "process_start_time_seconds" || m.name.ends_with("_total") || m.name.ends_with("_sum") || m.name.ends_with("_count") || m.name.ends_with("_created")
+}
+
+priv fn EngineShot.measured(e: EngineShot) -> bool {
+    match e.endpoints.get_view("/metrics") { .Some(p) => p.status == 200 && p.error.is_empty(), .None => false }
+}
+
+/// What the counters gained between two shots; nothing after a restart or when the counters are not the same ones.
+priv fn gain(now: EngineShot, before: EngineShot) -> Option<(f64, Vec<EngineSample>)> {
+    if !now.measured() || !before.measured() || now.sampled_at <= before.sampled_at { return .None }
+    let old: Map<str, f64> = Map.new()
+    let left = 0i64
+    for m in before.metrics { if m.counts() { old.insert(m.series(), m.value); left += 1 } }
+    let out: Vec<EngineSample> = []
+    for m in now.metrics {
+        if !m.counts() { continue }
+        left -= 1
+        let last = (try old.get(m.series())).ok()?
+        if m.value < last { return .None }
+        if m.name == "process_start_time_seconds" || m.name.ends_with("_created") {
+            if m.value != last { return .None }
+            continue
+        }
+        out.push(EngineSample { name: m.name.clone(), labels: m.labels.clone(), value: m.value - last })
+    }
+    if left != 0 { return .None }
+    .Some(((now.sampled_at - before.sampled_at).to_f64() / 1000.0, out))
+}
+
+pub fn EngineDesk.take(mut e: EngineDesk, body: str) -> bool {
+    let .Some(shot) = (std.json.decode<EngineReply>(body) ?? EngineReply {}).data else { return false }
+    e.gained = match e.shot { .Some(before) => gain(shot, before), .None => .None }
+    e.shot = .Some(shot)
+    e.text = raw_part(body, "data")
+    e.failed = ""
+    true
+}
+
+priv fn line_of(label: str, value: Option<f64>, unit: EngineUnit) -> EngineRow { EngineRow { label: label.clone(), value, unit } }
+
+/// The tables of the dialog.
+pub fn EngineShot.groups(e: EngineShot, sg: bool, gained: Option<(f64, Vec<EngineSample>)>, s: State) -> Vec<EngineGroup> {
+    let all = e.metrics
+    let p = if sg { "sglang" } else { "vllm" }
+    let load = [
+        line_of("Running requests", metric(all, if sg { "sglang:num_running_reqs" } else { "vllm:num_requests_running" }, false), .Count),
+        line_of("Waiting requests", metric(all, if sg { "sglang:num_queue_reqs" } else { "vllm:num_requests_waiting" }, false), .Count),
+        if sg { line_of("Peak token pool usage", metric(all, "sglang:token_usage", true), .Percent) }
+        else { line_of("Peak KV cache usage", match metric(all, "vllm:kv_cache_usage_perc", true) { .Some(x) => .Some(x), .None => metric(all, "vllm:gpu_cache_usage_perc", true) }, .Percent) },
+    ].to_vec()
+    if sg {
+        load.push(line_of("Output token rate", metric(all, "sglang:gen_throughput", false), .Rate))
+    } else {
+        let awake: Vec<EngineSample> = []
+        for m in all { if m.name == "vllm:engine_sleep_state" && (m.labels.get("sleep_state") ?? "") == "awake" { awake.push(EngineSample { name: "awake", value: m.value }) } }
+        load.push(line_of("Awake engines", metric(awake, "awake", false), .Count))
+    }
+    let used = [
+        if sg { line_of("Processed requests", metric(all, "sglang:num_requests_total", false), .Count) } else { line_of("Finished requests", metric(all, "vllm:request_success_total", false), .Count) },
+        line_of("Input tokens", metric(all, "$p:prompt_tokens_total", false), .Count),
+        line_of("Output tokens", metric(all, "$p:generation_tokens_total", false), .Count),
+    ].to_vec()
+    if sg {
+        used.push(line_of("Cached tokens", metric(all, "sglang:cached_tokens_total", false), .Count))
+    } else {
+        used.push(line_of("Prefix cache hit rate", share(metric(all, "vllm:prefix_cache_hits_total", false), metric(all, "vllm:prefix_cache_queries_total", false)), .Percent))
+        used.push(line_of("Speculative decoding acceptance rate", share(metric(all, "vllm:spec_decode_num_accepted_tokens_total", false), metric(all, "vllm:spec_decode_num_draft_tokens_total", false)), .Percent))
+    }
+    used.push(line_of("Mean time to first token", mean(all, "$p:time_to_first_token_seconds"), .Seconds))
+    used.push(line_of("Mean request latency", mean(all, "$p:e2e_request_latency_seconds"), .Seconds))
+    used.push(line_of("Mean queue time", mean(all, if sg { "sglang:queue_time_seconds" } else { "vllm:request_queue_time_seconds" }), .Seconds))
+    let each: Option<f64> = if sg { match mean(all, "sglang:inter_token_latency_seconds") { .Some(x) => .Some(x), .None => mean(all, "sglang:time_per_output_token_seconds") } } else { mean(all, "vllm:request_time_per_output_token_seconds") }
+    used.push(line_of("Mean time per output token", each, .Seconds))
+    let span: Option<f64> = .None
+    let fresh: Vec<EngineSample> = []
+    if gained is .Some((seconds, list)) {
+        span = .Some(seconds)
+        fresh = list.clone()
+    }
+    let since = [
+        line_of("Input token rate", share(metric(fresh, "$p:prompt_tokens_total", false), span), .Rate),
+        line_of("Output token rate", share(metric(fresh, "$p:generation_tokens_total", false), span), .Rate),
+        line_of("Mean time to first token", mean(fresh, "$p:time_to_first_token_seconds"), .Seconds),
+        line_of("Mean request latency", mean(fresh, "$p:e2e_request_latency_seconds"), .Seconds),
+    ].to_vec()
+    let note = match span {
+        .Some(x) => s.tr("Sample interval: {{seconds}} seconds").replace("{{seconds}}", amount_text(x)),
+        .None => "Waiting for two comparable samples. Counter resets restart the sampling window.",
+    }
+    let out = [
+        EngineGroup { title: "Current load", rows: load },
+        EngineGroup { title: "Cumulative usage", hint: "Counters and averages cover the period since the upstream metrics were initialized or reset.", rows: used },
+        EngineGroup { title: "Since previous sample", hint: note, rows: since },
+    ].to_vec()
+    if sg {
+        // These are gauges of each worker, so they are neither added up nor averaged.
+        let workers: Vec<EngineRow> = []
+        for m in all {
+            if m.name == "sglang:cache_hit_rate" || m.name == "sglang:spec_accept_rate" {
+                workers.push(EngineRow { label: if m.name == "sglang:cache_hit_rate" { "Prefix cache hit rate" } else { "Speculative decoding acceptance rate" }, detail: m.tags(), value: .Some(m.value), unit: .Percent })
+            }
+        }
+        if !workers.is_empty() { out.push(EngineGroup { title: "Worker metrics", rows: workers }) }
+    }
+    out
+}
+
+/// `1234.567` as `1,234.57`.
+priv fn amount_text(x: f64) -> str {
+    let t = trim_decimal(x, 2)
+    let cut = t.find(".") ?? t.len()
+    "${grouped(std.num.parse_i64(t[0..cut]) ?? 0)}${t[cut..t.len()]}"
+}
+
+pub fn EngineRow.shown(r: EngineRow, s: State) -> str {
+    let .Some(x) = r.value else { return s.tr("Unavailable") }
+    match r.unit {
+        .Count => amount_text(x),
+        .Percent => "${amount_text(x * 100.0)}%",
+        .Seconds => "${amount_text(x)} sec",
+        .Rate => s.tr("{{value}} tokens/s").replace("{{value}}", amount_text(x)),
+    }
+}
+
+test "shots of an engine" {
+    let first = "{\"success\":true,\"data\":{\"sampled_at\":1000,\"endpoints\":{\"/metrics\":{\"status\":200}},\"version\":\"1\",\"models\":[],\"metrics\":[{\"name\":\"vllm:prompt_tokens_total\",\"labels\":{\"e\":\"0\"},\"value\":100}]}}"
+    let desk = EngineDesk {}
+    assert desk.take(first)
+    assert desk.gained is .None
+    assert desk.take(first.replace("1000", "3000").replace(":100}", ":1150}"))
+    let .Some((seconds, list)) = desk.gained else { return }
+    assert seconds == 2.0
+    assert metric(list, "vllm:prompt_tokens_total", false) == .Some(1050.0)
+    assert desk.text.contains("sampled_at")
+    // The counter starts over with the engine.
+    assert desk.take(first.replace("1000", "5000"))
+    assert desk.gained is .None
+    assert !desk.take("{\"success\":false}")
+    assert amount_text(1234.567) == "1,234.57"
+    assert share(.Some(1.0), .Some(0.0)) is .None
+}
+
+// ── New redemption codes as a file ───────────────────────────────────────────
+
+/// The codes just made, until the dialog is closed.
+pub struct NewCodes {
+    pub keys: Vec<str> = []
+    pub name: str = ""
+    pub quota: str = ""
+    pub saves: bool = false
+    pub marked: bool = false
+    pub names: bool = true
+    pub quotas: bool = true
+}
+
+@derive(Copy, Eq, Show)
+pub enum CodesAct { Save, Text, Marked, Names, Quotas, Done }
+
+priv fn flat_text(text: str) -> str {
+    let out = ""
+    let gap = false
+    for c in text.chars() {
+        let blank = c == '\t' || c == '\n' || c == '\r'
+        if blank { if !gap { out.push(" ") } } else { std.text.push_char(mut out, c) }
+        gap = blank
+    }
+    out
+}
+
+priv fn marked_text(text: str) -> str {
+    let out = ""
+    for c in text.replace("&", "&amp;").chars() {
+        if c == '\\' || c == '`' || c == '*' || c == '_' || c == '[' || c == ']' || c == '|' || c == '<' || c == '>' { out.push("\\") }
+        std.text.push_char(mut out, c)
+    }
+    out
+}
+
+priv fn NewCodes.cells(n: NewCodes, a: str, b: str, c: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if n.names { out.push(flat_text(a)) }
+    out.push(flat_text(b))
+    if n.quotas { out.push(flat_text(c)) }
+    out
+}
+
+/// The file's text: a line for each code with tabs in between, or a table in Markdown under the three given names.
+pub fn NewCodes.file(n: NewCodes, name: str, code: str, quota: str) -> str {
+    let lines: Vec<str> = []
+    if n.marked {
+        lines.push("| ${joined(n.cells(name, code, quota), " | ")} |")
+        lines.push("| ${joined(n.cells("---", "---", "---"), " | ")} |")
+    }
+    for key in n.keys {
+        let cells = n.cells(n.name, key, n.quota)
+        if n.marked {
+            let safe: Vec<str> = []
+            for c in cells { safe.push(marked_text(c)) }
+            lines.push("| ${joined(safe, " | ")} |")
+        } else {
+            lines.push(joined(cells, "\t"))
+        }
+    }
+    "${joined(lines, "\n")}\n"
+}
+
+test "new codes as a file" {
+    let n = NewCodes { keys: ["k1", "k2"], name: "a|b\n&c", quota: "$$1.5" }
+    assert n.file("Name", "Code", "Quota") == "a|b &c\tk1\t$$1.5\na|b &c\tk2\t$$1.5\n"
+    n.marked = true
+    n.quotas = false
+    assert n.file("Name", "Code", "Quota") == "| Name | Code |\n| --- | --- |\n| a\\|b &amp;c | k1 |\n| a\\|b &amp;c | k2 |\n"
+}

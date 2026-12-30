@@ -1,0 +1,506 @@
+/// Draws the Markdown of a model's reply: headings, lists, quotes, tables, code and inline marks.
+/// Everything is drawn as text nodes, so a reply can't bring in HTML of its own.
+namespace console
+
+priv const P: str = "my-3 leading-7"
+priv const LI: str = "marker:text-muted-foreground pl-1 leading-7"
+priv const LINK: str = "text-primary underline-offset-4 hover:underline"
+
+/// What the buttons of a code block need to find it again.
+@derive(Copy, Eq, Show)
+pub struct CodeRef { pub say: i64, pub n: u32 }
+
+/// How a text is drawn: a reply with the console's own classes, or a plain page that its container styles.
+@derive(Copy)
+priv struct Look {
+    say: i64 = 0
+    plain: bool = false
+    /// A line end in a paragraph starts a new line.
+    breaks: bool = false
+    /// Paragraphs go without an element of their own, as in a list without gaps.
+    bare: bool = false
+}
+
+pub fn draw_markdown(text: str, say: i64, mut v: web.View<Msg>) {
+    let n = 0u32
+    draw_blocks(text.split("\n"), Look { say }, mut n, 0, mut v)
+}
+
+/// Someone's Markdown without classes, for a container that styles what is in it.
+pub fn draw_rich(text: str, breaks: bool, mut v: web.View<Msg>) {
+    let n = 0u32
+    draw_blocks(text.split("\n"), Look { plain: true, breaks }, mut n, 0, mut v)
+}
+
+priv fn styled(look: Look, class: str, mut v: web.View<Msg>) { if !look.plain { v.class(class) } }
+
+/// The `n`th fenced block of a reply: its language and its text.
+pub fn code_of(text: str, n: u32) -> Option<(str, str)> {
+    let lines = text.split("\n")
+    let seen = 0u32
+    let i = 0
+    while i < lines.len() {
+        let mark = fence_of(lines[i])
+        if mark.is_empty() { i += 1; continue }
+        let (body, next) = fenced(lines, i, mark)
+        if seen == n { return .Some((language(lines[i], mark), body)) }
+        seen += 1
+        i = next
+    }
+    .None
+}
+
+/// The fence a line opens, such as three backquotes, or "".
+priv fn fence_of(line: str) -> str {
+    let t = line.trim()
+    let b = std.bytes.of_str(t)
+    for c in [96u8, 126u8] {
+        let k = 0
+        while k < b.len() && b[k] == c { k += 1 }
+        if k >= 3 { return t[0..k].clone() }
+    }
+    ""
+}
+
+priv fn language(line: str, mark: str) -> str {
+    let rest = line.trim()[mark.len()..line.trim().len()].trim()
+    let words = rest.split(" ")
+    if words.is_empty() { "" } else { words[0].clone() }
+}
+
+/// The text of the block that opens at `from`, and the line after its end.
+priv fn fenced(lines: [str], from: u64, mark: str) -> (str, u64) {
+    let pad = indent(lines[from])
+    let out = ""
+    let i = from + 1
+    while i < lines.len() && !lines[i].trim().starts_with(mark) {
+        let drop = std.num.min(indent(lines[i]), pad)
+        out.push(lines[i][drop..lines[i].len()])
+        out.push("\n")
+        i += 1
+    }
+    (out, i + 1)
+}
+
+priv fn indent(line: str) -> u64 {
+    let b = std.bytes.of_str(line)
+    let n = 0
+    while n < b.len() && b[n] == 32 { n += 1 }
+    n
+}
+
+/// The length of a list marker with the space after it (`- `, `12. `), or 0. Numbered ones are second.
+priv fn list_mark(line: str) -> (u64, bool) {
+    let pad = indent(line)
+    let t = line[pad..line.len()]
+    if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") { return (pad + 2, false) }
+    let b = std.bytes.of_str(t)
+    let k = 0
+    while k < b.len() && k < 9 && b[k] >= 48 && b[k] <= 57 { k += 1 }
+    if k > 0 && (t[k..t.len()].starts_with(". ") || t[k..t.len()].starts_with(") ")) { return (pad + k + 2, true) }
+    (0, false)
+}
+
+priv fn is_rule(line: str) -> bool {
+    let t = line.trim().replace(" ", "")
+    if t.len() < 3 { return false }
+    for c in ["-", "*", "_"] { if t.replace(c, "").is_empty() { return true } }
+    false
+}
+
+priv fn heading(line: str) -> u64 {
+    let b = std.bytes.of_str(line)
+    let k = 0
+    while k < b.len() && b[k] == 35 { k += 1 }
+    if k > 0 && k <= 6 && line[k..line.len()].starts_with(" ") { k } else { 0 }
+}
+
+priv fn cells(line: str) -> Vec<str> {
+    let t = line.trim().clone()
+    let from = if t.starts_with("|") { 1 } else { 0 }
+    let to = if t.ends_with("|") && t.len() > 1 { t.len() - 1 } else { t.len() }
+    let out: Vec<str> = []
+    let inner = t[from..to].clone()
+    for c in inner.split("|") { out.push(c.trim().clone()) }
+    out
+}
+
+/// Whether a line is the `| --- | :-: |` under a table's head.
+priv fn is_table_line(line: str) -> bool {
+    line.contains("-") && line.contains("|") && line.replace("|", "").replace("-", "").replace(":", "").trim().is_empty()
+}
+
+priv fn starts_block(line: str) -> bool {
+    line.trim().is_empty() || heading(line.trim()) > 0 || !fence_of(line).is_empty() || line.trim().starts_with(">") || list_mark(line).0 > 0 || is_rule(line)
+}
+
+priv fn draw_blocks(lines: [str], look: Look, mut n: u32, depth: u32, mut v: web.View<Msg>) {
+    let i = 0
+    while i < lines.len() {
+        let line = lines[i].clone()
+        let t = line.trim().clone()
+        if t.is_empty() { i += 1; continue }
+        let mark = fence_of(line)
+        if !mark.is_empty() {
+            let (body, next) = fenced(lines, i, mark)
+            if look.plain { plain_code(body, mut v) } else { draw_code(CodeRef { say: look.say, n }, language(line, mark), body, mut v) }
+            n += 1u32
+            i = next
+            continue
+        }
+        let level = heading(t)
+        if level > 0 {
+            let size = if level == 1 { "text-xl" } else if level == 2 { "text-lg" } else { "text-base" }
+            v.open("h$level")
+            styled(look, "mt-6 mb-3 $size font-semibold tracking-normal", mut v)
+            draw_inline(t[level..t.len()].trim(), look, mut v)
+            v.close()
+            i += 1
+            continue
+        }
+        if is_rule(line) {
+            v.open("hr")
+            styled(look, "border-border/70 my-6", mut v)
+            v.close()
+            i += 1
+            continue
+        }
+        if t.starts_with(">") {
+            let inner: Vec<str> = []
+            while i < lines.len() && lines[i].trim().starts_with(">") {
+                let q = lines[i].trim()
+                let from = if q.starts_with("> ") { 2 } else { 1 }
+                inner.push(q[from..q.len()].clone())
+                i += 1
+            }
+            v.open("blockquote")
+            styled(look, "border-border text-muted-foreground my-4 border-l-2 pl-4", mut v)
+            if depth < 8 { draw_blocks(inner, Look { bare: false, ..look }, mut n, depth + 1, mut v) }
+            v.close()
+            continue
+        }
+        let (width, numbered) = list_mark(line)
+        if width > 0 {
+            i = draw_list(lines, i, numbered, look, mut n, depth, mut v)
+            continue
+        }
+        if i + 1 < lines.len() && line.contains("|") && is_table_line(lines[i + 1]) {
+            i = draw_table(lines, i, look, mut v)
+            continue
+        }
+        let words = t
+        i += 1
+        while i < lines.len() && !starts_block(lines[i]) {
+            words.push("\n")
+            words.push(lines[i].trim())
+            i += 1
+        }
+        if look.bare { draw_inline(words, look, mut v); continue }
+        v.open("p")
+        styled(look, P, mut v)
+        draw_inline(words, look, mut v)
+        v.close()
+    }
+}
+
+/// Draws the list that starts at `from` and gives the line after it.
+priv fn draw_list(lines: [str], from: u64, numbered: bool, look: Look, mut n: u32, depth: u32, mut v: web.View<Msg>) -> u64 {
+    let base = indent(lines[from])
+    v.open(if numbered { "ol" } else { "ul" })
+    styled(look, if numbered { "my-3 list-outside space-y-1.5 pl-5 list-decimal" } else { "my-3 list-outside space-y-1.5 pl-5 list-disc" }, mut v)
+    if numbered {
+        let first = lines[from].trim()
+        let stop = first.find(".") ?? (first.find(")") ?? 0)
+        if first[0..stop] != "1" { v.attr("start", first[0..stop].clone()) }
+    }
+    let i = from
+    while i < lines.len() {
+        let (width, kind) = list_mark(lines[i])
+        if width == 0 || kind != numbered || indent(lines[i]) > base + 1 || is_rule(lines[i]) { break }
+        let inner: Vec<str> = [lines[i][width..lines[i].len()].clone()]
+        i += 1
+        while i < lines.len() {
+            if lines[i].trim().is_empty() {
+                // A gap belongs to the item only when more of the item follows it.
+                if i + 1 < lines.len() && indent(lines[i + 1]) >= base + 2 { inner.push(""); i += 1; continue }
+                break
+            }
+            let pad = indent(lines[i])
+            if pad <= base + 1 && starts_block(lines[i]) { break }
+            inner.push(lines[i][std.num.min(pad, width)..lines[i].len()].clone())
+            i += 1
+        }
+        v.open("li")
+        styled(look, LI, mut v)
+        if depth < 8 { draw_blocks(inner, Look { bare: look.plain && !inner.contains(""), ..look }, mut n, depth + 1, mut v) }
+        v.close()
+        while i + 1 < lines.len() && lines[i].trim().is_empty() && list_mark(lines[i + 1]).0 > 0 { i += 1 }
+    }
+    v.close()
+    i
+}
+
+priv fn draw_table(lines: [str], from: u64, look: Look, mut v: web.View<Msg>) -> u64 {
+    let sides: Vec<str> = []
+    for c in cells(lines[from + 1]) {
+        sides.push(if c.ends_with(":") { if c.starts_with(":") { "text-center" } else { "text-right" } } else { "text-left" })
+    }
+    v.open("div")
+    styled(look, "border-border/70 my-4 w-full overflow-x-auto rounded-lg border", mut v)
+    v.open("table")
+    styled(look, "my-0 w-full min-w-max border-separate border-spacing-0 text-sm", mut v)
+    v.open("thead")
+    styled(look, "bg-muted/60", mut v)
+    draw_row(cells(lines[from]), "th", "text-muted-foreground px-3 py-2 text-xs font-semibold whitespace-nowrap", sides, look, mut v)
+    v.close()
+    v.open("tbody")
+    styled(look, "divide-border/70 divide-y", mut v)
+    let i = from + 2
+    while i < lines.len() && lines[i].contains("|") {
+        draw_row(cells(lines[i]), "td", "px-3 py-2 align-top", sides, look, mut v)
+        i += 1
+    }
+    v.close()
+    v.close()
+    v.close()
+    i
+}
+
+priv fn draw_row(row: [str], tag: str, class: str, sides: [str], look: Look, mut v: web.View<Msg>) {
+    v.open("tr")
+    styled(look, "border-border/70", mut v)
+    for k in 0..sides.len() {
+        v.open(tag)
+        styled(look, "$class ${sides[k]}", mut v)
+        if k < row.len() { draw_inline(row[k], look, mut v) }
+        v.close()
+    }
+    v.close()
+}
+
+// ── Inside a line ────────────────────────────────────────────────────────────
+
+/// Where `mark` closes in `t` after place `from`, or 0. A mark after a space does not close.
+priv fn closing(t: str, from: u64, mark: str) -> u64 {
+    let at = from
+    while at < t.len() {
+        let k = at + (t[at..t.len()].find(mark) ?? return 0)
+        if k > from && std.bytes.of_str(t)[k - 1] != 32 { return k }
+        at = k + mark.len()
+    }
+    0
+}
+
+priv fn is_word(c: u8) -> bool { (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c >= 128 }
+
+pub fn draw_inline(t: str, look: Look, mut v: web.View<Msg>) {
+    let b = std.bytes.of_str(t)
+    let plain = ""
+    let from = 0
+    let i = 0
+    while i < b.len() {
+        let c = b[i]
+        // Backslash before punctuation takes away its meaning.
+        if c == 92 && i + 1 < b.len() && !is_word(b[i + 1]) && b[i + 1] != 32 {
+            plain.push(t[from..i])
+            from = i + 1
+            i += 2
+            continue
+        }
+        let end = 0
+        let kind = ""
+        let mark: u64 = 0
+        if c == 96 {
+            mark = 1
+            while i + mark < b.len() && b[i + mark] == 96 { mark += 1 }
+            let tick = t[i..i + mark].clone()
+            let close = t[i + mark..t.len()].find(tick) ?? 0
+            if close > 0 { end = i + mark + close; kind = "code" }
+        } else if c == 42 || c == 95 || c == 126 {
+            let two = i + 1 < b.len() && b[i + 1] == c
+            mark = if two { 2 } else { 1 }
+            // Underscores inside a word, as in snake_case, are just letters.
+            let inside = c == 95 && i > 0 && is_word(b[i - 1])
+            let open = i + mark < b.len() && b[i + mark] != 32 && !inside && (c != 126 || two)
+            if open { end = closing(t, i + mark, t[i..i + mark].clone()) }
+            if end > 0 { kind = if c == 126 { "del" } else if two { "strong" } else { "em" } }
+        } else if c == 91 {
+            let close = t[i..t.len()].find("](") ?? 0
+            if close > 0 {
+                let stop = t[i + close..t.len()].find(")") ?? 0
+                let label = t[i + 1..i + close].clone()
+                let link = t[i + close + 2..std.num.max(i + close + stop, i + close + 2)].clone()
+                if stop > 0 && is_web_link(link) {
+                    put_text(mut plain, look, t[from..i], mut v)
+                    draw_link(link, label, look, mut v)
+                    i = i + close + stop + 1
+                    from = i
+                    continue
+                }
+            }
+        } else if c == 104 && (i == 0 || !is_word(b[i - 1])) && is_web_link(t[i..t.len()]) {
+            let stop = i
+            while stop < b.len() && b[stop] != 32 && b[stop] != 10 && b[stop] != 60 && b[stop] != 41 { stop += 1 }
+            while stop > i && (b[stop - 1] == 46 || b[stop - 1] == 44 || b[stop - 1] == 59) { stop -= 1 }
+            put_text(mut plain, look, t[from..i], mut v)
+            draw_link(t[i..stop].clone(), t[i..stop].clone(), look, mut v)
+            i = stop
+            from = i
+            continue
+        }
+        if kind.is_empty() { i += std.num.max(mark, 1); continue }
+        put_text(mut plain, look, t[from..i], mut v)
+        let inner = t[i + mark..end].clone()
+        v.open(kind)
+        if kind == "code" {
+            styled(look, "bg-muted/70 text-foreground rounded px-1 py-0.5 font-mono text-[0.9em]", mut v)
+            v.text(inner)
+        } else {
+            if kind == "strong" { styled(look, "text-foreground font-semibold", mut v) }
+            draw_inline(inner, look, mut v)
+        }
+        v.close()
+        i = end + mark
+        from = i
+    }
+    put_text(mut plain, look, t[from..t.len()], mut v)
+}
+
+priv fn is_web_link(link: str) -> bool { link.starts_with("https://") || link.starts_with("http://") }
+
+priv fn put_text(mut held: str, look: Look, more: str, mut v: web.View<Msg>) {
+    held.push(more)
+    if !held.is_empty() {
+        if look.breaks {
+            let first = true
+            for line in held.split("\n") {
+                if !first { v.open("br"); v.close() }
+                first = false
+                if !line.is_empty() { v.text(line) }
+            }
+        } else { v.text(held) }
+    }
+    held = ""
+}
+
+priv fn draw_link(link: str, label: str, look: Look, mut v: web.View<Msg>) {
+    v.open("a")
+    styled(look, LINK, mut v)
+    v.attr("href", link)
+    v.attr("target", "_blank")
+    v.attr("rel", "noreferrer noopener")
+    v.text(label)
+    v.close()
+}
+
+priv fn plain_code(text: str, mut v: web.View<Msg>) {
+    v.open("pre")
+    v.open("code")
+    v.text(text)
+    v.close()
+    v.close()
+}
+
+// ── Code ─────────────────────────────────────────────────────────────────────
+
+pub fn draw_code(at: CodeRef, title: str, text: str, mut v: web.View<Msg>) {
+    v.open("div")
+    v.class(CODE_BLOCK)
+    code_head(at, title, mut v)
+    code_lines(text, title, mut v)
+    v.close()
+}
+
+pub fn code_head(at: CodeRef, title: str, mut v: web.View<Msg>) {
+    v.open("div")
+    v.class("bg-muted/35 border-border/70 flex min-h-10 items-center gap-2 border-b px-2 py-1.5")
+    box(mut v, "min-w-0 flex-1") { v => leaf(mut v, "div", "text-muted-foreground truncate font-mono text-[11px] font-medium tracking-wide uppercase", if title.is_empty() { "text" } else { title }) }
+    box(mut v, "flex shrink-0 items-center gap-1") { v =>
+        v.open("button")
+        v.class(CODE_TOOL)
+        v.attr("type", "button")
+        v.attr("aria-label", "Copy code")
+        v.on_click(.CopyCode(at))
+        icon(mut v, "copy", "14", "")
+        v.close()
+        v.open("button")
+        v.class(SIDEBAR_BUTTON)
+        v.attr("type", "button")
+        v.attr("aria-label", "Download")
+        v.on_click(.KeepCode(at))
+        icon(mut v, "download", "24", "size-4")
+        v.close()
+    }
+    v.close()
+}
+
+/// Numbered lines, with a little colour for words, numbers, texts and notes.
+pub fn code_lines(text: str, lang: str, mut v: web.View<Msg>) {
+    let count = text.split("\n").len()
+    let numbers = ""
+    for i in 1..count + 1 { numbers.push("$i\n") }
+    v.open("div")
+    v.class("console-code code-block-scroll")
+    v.attr("style", "max-height: 68rem;")
+    leaf(mut v, "div", "", numbers)
+    v.open("pre")
+    if lang.is_empty() || lang == "text" || lang == "markdown" || lang == "md" || lang == "Raw response" { v.text(text) } else { draw_colours(text, lang, mut v) }
+    v.close()
+    v.close()
+}
+
+priv const WORDS: str = " abstract and as async await bool break case catch class const continue def default defer del do elif else enum except export extends false final finally fn for from func function global go if impl implements import in instanceof int interface is lambda let loop match mod module move mut namespace new nil none not null or package pass priv private protected pub public raise return self static str string struct super switch test this throw trait true try type typeof union unsafe use using var void where while with yield select insert update delete create table into values set order by group limit join left right inner on echo then fi done esac local "
+
+priv fn draw_colours(text: str, lang: str, mut v: web.View<Msg>) {
+    let b = std.bytes.of_str(text)
+    let low = lang.lower()
+    let hash_notes = " python py sh bash shell zsh yaml yml toml ruby rb r dockerfile makefile perl ".contains(" $low ")
+    let from = 0
+    let i = 0
+    while i < b.len() {
+        let c = b[i]
+        let end = i
+        let class = ""
+        if c == 34 || c == 39 || c == 96 {
+            end = i + 1
+            while end < b.len() && b[end] != c && (b[end] != 10 || c == 96) { end += if b[end] == 92 { 2 } else { 1 } }
+            end = std.num.min(end + 1, b.len())
+            class = "code-text"
+        } else if (hash_notes && c == 35) || (!hash_notes && c == 47 && i + 1 < b.len() && b[i + 1] == 47) || (low == "sql" && c == 45 && i + 1 < b.len() && b[i + 1] == 45) {
+            while end < b.len() && b[end] != 10 { end += 1 }
+            class = "code-note"
+        } else if !hash_notes && c == 47 && i + 1 < b.len() && b[i + 1] == 42 {
+            end = i + 2 + (text[i + 2..b.len()].find("*/") ?? b.len() - i - 2)
+            end = std.num.min(end + 2, b.len())
+            class = "code-note"
+        } else if is_word(c) || c == 95 {
+            while end < b.len() && (is_word(b[end]) || b[end] == 95 || (b[end] == 46 && c >= 48 && c <= 57)) { end += 1 }
+            let word = text[i..end]
+            if c >= 48 && c <= 57 { class = "code-number" } else if WORDS.contains(" ${if low == "sql" { word.lower() } else { word.clone() }} ") { class = "code-word" }
+        }
+        if end == i { i += 1; continue }
+        // A cut inside a letter of several bytes can't be shown; let the browser have it whole.
+        if !class.is_empty() {
+            if i > from { v.text(text[from..i].clone()) }
+            leaf(mut v, "span", class, text[i..end].clone())
+            from = end
+        }
+        i = end
+    }
+    if from < b.len() { v.text(text[from..b.len()].clone()) }
+}
+
+test "code blocks are found by number" {
+    let text = "a\n```js\none\n```\nb\n~~~\ntwo\n```\n~~~\n"
+    assert code_of(text, 0) == .Some(("js", "one\n"))
+    assert code_of(text, 1) == .Some(("", "two\n```\n"))
+    assert code_of(text, 2).is_none()
+}
+
+test "list marks" {
+    assert list_mark("- a") == (2, false)
+    assert list_mark("  12. a") == (6, true)
+    assert list_mark("1.5 a") == (0, false)
+    assert is_rule("- - -") && !is_rule("--")
+    assert cells("| a | b |").len() == 2 && is_table_line("|---|:-:|") && !is_table_line("a | b - c")
+}

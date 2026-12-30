@@ -1,0 +1,2105 @@
+/// Everything the console remembers, and the messages that change it.
+namespace console
+
+/// A line of the rankings: a model, a maker, a climber or a dropper.
+@derive(Copy, Eq, Show)
+pub enum RankSpot { Model(u32), Maker(u32), Up(u32), Down(u32) }
+
+pub const RANK_PERIODS: [(str, str); 4] = [("today", "Today"), ("week", "Week"), ("month", "Month"), ("year", "Year")]
+
+@derive(Copy, Eq, Show)
+pub enum Route {
+    Rankings
+    Home
+    /// A chat preset, by its place in the list of presets.
+    Chat(u32)
+    /// Goes on to the first preset that is a web page.
+    ChatJump
+    Playground
+    Setup
+    SignIn
+    SignUp
+    Forgot
+    /// Asks for a code after the password.
+    Otp
+    /// Sets a new password with the link from an e-mail.
+    Reset
+    /// Where a sign-in service of `SERVICES` sends people back to.
+    Callback(u32)
+    Overview
+    Dash
+    DashUsers
+    Models
+    Vendors
+    Deployments
+    Plugins
+    Sieves
+    /// A page of the system settings, by its place in `SECTIONS`.
+    Settings(u32)
+    Channels
+    Keys
+    Logs
+    Audit
+    /// Pictures ordered from Midjourney, and tasks such as videos.
+    Drawings
+    Tasks
+    System
+    Users
+    Plans
+    Codes
+    Wallet
+    Profile
+    Security
+    About
+    Agreement
+    Privacy
+    Square
+    /// The details of the model named in `Square.open`.
+    SquareModel
+    /// A page of the original that this version does not have yet, by its index in `nav_items`.
+    Later(u64)
+    NotFound
+}
+
+@derive(Copy, Eq, Show)
+pub enum Auth {
+    /// Waiting for the first session refresh.
+    Checking
+    Out
+    In
+}
+
+/// The one open menu. Row menus carry the row's id.
+/// What an API key is fetched for.
+@derive(Copy, Eq, Show)
+pub enum KeyUse {
+    Copy
+    Info
+    Astr
+    CcSwitch
+    /// A preset picked in the menu of a key.
+    Preset(u32)
+    /// A preset picked in the sidebar.
+    Side(u32)
+    /// The page of a preset.
+    Page
+}
+
+@derive(Copy, Eq, Show)
+pub enum Menu {
+    None
+    PassDomain
+    /// Deployments: the line of a deployment, the filter, and the choices in the forms.
+    RigRow(u64)
+    RigState
+    RigKind
+    RigSpots
+    RigMoney
+    RigBox
+    RigStream
+    /// Plugins: the line of a plugin, the help, the order of a column, the versions to compare with, the hooks, and the places lists come from.
+    GearRow(u64)
+    GearHelp
+    GearOrder(u64)
+    GearAgainst
+    GearHook
+    GearSite
+    /// Channels: a tag by its first channel, choices in the dialogs about it, and in the editor of model names.
+    FlockRow(i64)
+    FlockKnown
+    FlockGroups
+    MapCell(i64, bool)
+    MapRule
+    MapHelp
+    /// The payment settings: a line of a list, the money of a product, and shop and product in Waffo Pancake.
+    GateRow(u64)
+    CreemMoney
+    Shop
+    ShopItem
+    Addresses
+    ChatAttach
+    ChatKnobs
+    ChatModels
+    ChatMore(i64)
+    Lang
+    LangPick
+    Account
+    AccountPhone
+    OrdersSize
+    Theme
+    ThemePhone
+    SquareSort
+    SquareHead
+    PageSize
+    KeyRow(i64)
+    /// The chat presets, below the sidebar's Chat button while the sidebar is narrow.
+    SideChat
+    /// The models offered for a line of the CC Switch dialog.
+    CcModel(u64)
+    KeyStatus
+    /// In the form of a key: its group, and one more group for its own auto order.
+    KeyGroup
+    KeyAuto
+    ChannelRow(i64)
+    ChannelStatus
+    ChannelSort
+    ChannelKind
+    ChannelGroup
+    ChannelMore
+    TestEnd
+    TestSize
+    LogType
+    AuditResult
+    AuditCategory
+    /// How to name a server, by its place in the list.
+    NodeHint(u64)
+    /// The time range and the columns of a log page.
+    Dates
+    ExportDates
+    Columns
+    UserRow(i64)
+    UserStatus
+    UserRole
+    UserGroup
+    /// Sort menu of a column of the user list.
+    UserSort(u32)
+    FormRole
+    FormGroup
+    CodeRow(i64)
+    CodeStatus
+    PlanSort(u32)
+    /// Choices in the form of a plan.
+    /// The menus of the Group Pricing page.
+    Group(GroupMenu)
+    PlanUp
+    PlanDown
+    PlanUnit
+    PlanCycle
+    PlanItem
+    /// The plan to give, and the menu of one subscription, in a person's drawer.
+    SubPlan
+    SubRow(i64)
+    /// In the wallet: what pays first, and the way to pay for a plan.
+    PayFirst
+    BuyWay
+    DashStep
+    PrefRange
+    PrefStep
+    PrefChart
+    PrefCalls
+    ModelMore
+    Sync(SyncMenu)
+    Realm(RealmMenu)
+    Sieve(SieveMenu)
+    ModelRow(i64)
+    ModelPolicy
+    ModelState
+    ModelVendor
+    ModelSync
+    FormVendor
+    VendorRow(i64)
+    Bell
+    /// A choice on a settings page, by its line.
+    Option(u64)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Sheet {
+    None
+    Look
+    /// Key being edited, or 0 for a new one.
+    Key(i64)
+    PickProvider
+    /// Channel being edited, or 0 for a new one.
+    Channel(i64)
+    /// User being edited, or 0 for a new one.
+    User(i64)
+    /// Redemption code being edited, or 0 for new ones.
+    Code(i64)
+    /// Plan being edited, or 0 for a new one.
+    Plan(i64)
+    /// The subscriptions of a person.
+    Subs(i64)
+    /// The model in `State.model_form`.
+    Model
+    /// Vendor being edited, or 0 for a new one.
+    Vendor(i64)
+    /// A new deployment.
+    Rig
+    /// About the plugin `GearDesk.at`.
+    Gear
+    /// On the Group Pricing page: all about the group `GroupDesk.detail`, and the guide.
+    GroupDetail
+    GroupGuide
+    SquareFilters
+    /// The model named in `Square.open`.
+    SquareModel
+}
+
+@derive(Copy, Eq, Show)
+pub enum Dialog {
+    PassHelp
+    DomainChange
+    /// The payment settings: a product of Creem, a way to pay of Waffo, and making a product without a return address.
+    CreemForm
+    WaffoForm
+    PancakeBare
+    None
+    /// Codes just made, offered as a file.
+    NewCodes
+    /// The search over all pages.
+    Hunt
+    CcSwitch
+    ClearChat
+    LeaveEdit
+    DeleteKey(i64)
+    DeleteChannel(i64)
+    /// Removes every channel that is switched off.
+    DropOff
+    FixChannels
+    /// Tools about the channel in `ChannelDesk.of`.
+    Balance
+    EngineLook
+    CopyChannel
+    PickModels
+    TestModels
+    DeleteUser(i64)
+    DeleteCode(i64)
+    ClearCodes
+    /// Offers a plan or takes it back, and gives everyone on it their quota back.
+    SwitchPlan(i64)
+    ResetPlan(i64)
+    /// Gives one person back the quota of this plan.
+    ResetSubs(i64)
+    EndSub(i64)
+    DropSub(i64)
+    BuyPlan(i64)
+    AdjustQuota(i64)
+    /// Asks for the password before the change in `State.proof`.
+    Verify
+    /// Ends the session at this place in the list.
+    EndSession(u64)
+    EndOthers
+    ChangePassword
+    DashFilter
+    DashPrefs
+    DeleteModel(i64)
+    DeleteVendor(i64)
+    /// About the deployment `RigDesk.id`; the last one ends the deployment at this place in the list.
+    Rig(RigForm)
+    DeleteRig(u64)
+    /// Channels: a tag for the marked ones, deleting them, a number for a whole tag, the two dialogs about a tag, and model names.
+    FlockTag
+    FlockDrop
+    FlockStep
+    FlockEdit
+    FlockMany
+    MapAdd
+    MapMissing
+    /// Channels: new and lost models of a provider.
+    Watch
+    /// Models: prices and descriptions from elsewhere, and models without an entry.
+    SyncPrices
+    SyncFacts
+    Missing
+    /// Plugins: all off, one on or off, a version away, what still uses it, a new version, and the lists to install from.
+    GearsOff
+    GearSwitch
+    GearDrop
+    GearUsed
+    GearUpload
+    GearSources
+    /// On the Group Pricing page: special ratios for one more group, and one special ratio.
+    RateSet
+    Rate
+    CleanLogs
+    CleanTasks
+    DropNode(u64)
+    DropNodes
+    /// An entry of the audit log by its place on the page, and its filters on a phone.
+    AuditEntry(u64)
+    AuditFilters
+    LogDetails(u64)
+    /// About an order for a picture or a task, by its place on the page.
+    DrawingImage(u64)
+    DrawingPrompt(u64)
+    DrawingFailure(u64)
+    TaskDetails(u64)
+    TaskResults(u64)
+    WorkFilters
+    /// What the logs tell about the person of a line.
+    Person
+    /// An announcement on the overview, by its place.
+    News(u64)
+    ExportLogs
+    PayConfirm
+    /// Buying this one of Creem's products.
+    CreemConfirm(u64)
+    BindEmail
+    /// WeChat: signing in with a code, and linking the account.
+    WechatIn
+    WechatBind
+    /// Asks before the provider with this id is unlinked.
+    Unlink(i64)
+    /// The accounts linked to a person, for administrators.
+    Ties(i64)
+    /// A sign-in provider of the root account: its form, and taking it away.
+    Realm
+    DropRealm(i64)
+    /// An instance of request processing in the editor, the dry run, and the question before one is deleted.
+    Sieve
+    SieveDry
+    DropSieve(u64)
+    /// The identity check passed; the next click opens the service in a new window.
+    BindGo
+    /// The three pages of setting up two-step sign-in.
+    HumanCheck
+    StepSetup
+    StepCodes
+    StepOff
+    ResetStep(i64)
+    KeyOff
+    ResetKey(i64)
+    /// Moves invitation rewards into the balance.
+    Transfer
+    Orders
+}
+
+/// Numbers of Waffo's ways to pay start here.
+pub const WAFFO_WAYS: u64 = 1000
+
+/// The form for paying online, and the list of orders.
+pub struct Wallet {
+    pub ready: bool = false
+    pub info: TopupInfo = TopupInfo { enable_redemption: true }
+    pub amount: str = ""
+    pub preset: i64 = 0
+    /// Price of `amount` as the server quoted it.
+    pub cost: f64 = 0.0
+    pub asking: bool = false
+    /// Place in `info.pay_methods`; `WAFFO_WAYS` and up are Waffo's own list.
+    pub way: u64 = 0
+    pub products: Vec<CreemProduct> = []
+    /// Opens the list of orders once: the buyer comes back from a payment page.
+    pub history: bool = false
+    pub way_busy: bool = false
+    pub orders: Vec<Order> = []
+    pub total: i64 = 0
+    pub page: i64 = 1
+    pub size: i64 = 10
+    pub word: str = ""
+    pub loading: bool = false
+    /// Order that an administrator is about to mark as paid, or 0.
+    pub finishing: i64 = 0
+}
+
+pub fn Wallet.count(w: Wallet) -> i64 { std.num.parse_i64(w.amount.trim()) ?? 0 }
+
+/// Smallest amount that way to pay number `i` takes.
+pub fn Wallet.least(w: Wallet, i: u64) -> i64 {
+    let kind = w.way_part(i, "type")
+    let least = match kind { "stripe" => w.info.stripe_min_topup, "waffo" => w.info.waffo_min_topup, "waffo_pancake" => w.info.waffo_pancake_min_topup, _ => w.info.min_topup }
+    std.num.max(least, std.num.parse_i64(w.way_part(i, "min_topup").trim()) ?? 0)
+}
+
+/// Every way to pay by its number: the common list, then Waffo's.
+pub fn Wallet.ways(w: Wallet) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..w.info.pay_methods.len() { out.push(i) }
+    if w.info.enable_waffo_topup { for i in 0..w.waffo_ways().len() { out.push(WAFFO_WAYS + i) } }
+    out
+}
+
+pub fn Wallet.waffo_ways(w: Wallet) -> Vec<WaffoWay> { w.info.waffo_pay_methods.clone() ?? [] }
+
+/// The smallest amount that some way takes.
+pub fn Wallet.lowest(w: Wallet) -> i64 {
+    let out: Option<i64> = .None
+    for i in w.ways() {
+        let least = w.least(i)
+        if out is .Some(x) && x <= least { continue }
+        out = .Some(least)
+    }
+    out ?? w.info.min_topup
+}
+
+/// The calls about way `i`: `/api/user/pay`, `/api/user/stripe/amount` and so on.
+pub fn Wallet.door(w: Wallet, i: u64, act: str) -> str {
+    match w.way_part(i, "type") {
+        "stripe" => "/api/user/stripe/$act",
+        "waffo" => "/api/user/waffo/$act",
+        "waffo_pancake" => "/api/user/waffo-pancake/$act",
+        _ => "/api/user/$act",
+    }
+}
+
+/// Whether any amount of balance can be bought here. Creem has fixed products instead.
+pub fn Wallet.sells(w: Wallet) -> bool { w.info.enable_online_topup || w.info.enable_stripe_topup || w.info.enable_waffo_topup || w.info.enable_waffo_pancake_topup }
+
+pub fn Wallet.way_part(w: Wallet, i: u64, name: str) -> str {
+    if i >= WAFFO_WAYS {
+        let all = w.waffo_ways()
+        if name == "type" { return "waffo" }
+        if i - WAFFO_WAYS >= all.len() { return "" }
+        let one = all[i - WAFFO_WAYS]
+        return match name { "name" => one.name.clone(), "icon" => one.icon.clone(), _ => "" }
+    }
+    if i >= w.info.pay_methods.len() { return "" }
+    w.info.pay_methods[i].get_cloned_str(name) ?? ""
+}
+
+pub fn Wallet.discount(w: Wallet, amount: i64) -> f64 {
+    let d = w.info.discount.get("$amount") ?? 1.0
+    if d <= 0.0 { 1.0 } else { d }
+}
+
+/// What an administrator can do to an account from its row menu.
+@derive(Copy, Eq, Show)
+pub enum Act {
+    Enable
+    Disable
+    Promote
+    Demote
+}
+
+pub fn Act.word(a: Act) -> str {
+    match a {
+        .Enable => "enable",
+        .Disable => "disable",
+        .Promote => "promote",
+        .Demote => "demote",
+    }
+}
+
+/// The change waiting for the signed-in person to confirm who they are.
+@derive(Copy, Eq, Show)
+pub enum Proof {
+    None
+    Manage(i64, Act)
+    DeleteUser(i64)
+    SaveUser(i64)
+    AddAdmin
+    /// Binds the address in `State.binding`.
+    BindEmail
+    /// Links an account of a service of `SERVICES`.
+    Bind(u32)
+    /// Finishes signing in.
+    Enter
+    /// Sets two-step sign-in up, makes new backup codes, and switches it off.
+    StepOn
+    StepCodes
+    StepOff
+    /// Switches it off for somebody else.
+    ResetStep(i64)
+    /// Adds a passkey, removes it, and removes somebody else's.
+    KeyOn
+    KeyOff
+    ResetKey(i64)
+    /// Links WeChat with the code in `State.wechat`.
+    BindWechat
+    /// Unlinks the provider with this id, for oneself or for the first number's account. There, a negative
+    /// second number stands for a place in `TIE_KINDS`.
+    Unlink(i64)
+    Untie(i64, i64)
+}
+
+/// The account a change is about, or 0.
+pub fn Proof.user(p: Proof) -> i64 {
+    match p {
+        .Manage(id, _) | .DeleteUser(id) | .SaveUser(id) | .ResetStep(id) | .ResetKey(id) | .Untie(id, _) => id,
+        _ => 0,
+    }
+}
+
+/// Every text input, so one message handles typing anywhere.
+@derive(Copy, Eq, Show)
+pub enum Field {
+    NoticeEmail
+    NoticeWebhook
+    NoticeSecret
+    NoticeBark
+    NoticeGotify
+    NoticeToken
+    NoticePriority
+    NoticeLine
+    Email
+    MailCode
+    BindEmail
+    BindNew
+    BindOld
+    CcName
+    CcModel(u64)
+    ChatDraft
+    SquareWord
+    ChatWord
+    ChatEdit
+    /// Value of one of `KNOBS`.
+    ChatKnob(u32)
+    Username
+    Password
+    Password2
+    KeyName
+    KeyQuota
+    KeyCount
+    KeyModels
+    KeyGroupWord
+    HuntWord
+    KeyIps
+    ChannelName
+    ChannelOrg
+    ChannelBase
+    ChannelKey
+    ChannelModels
+    ChannelPriority
+    ChannelWeight
+    ChannelTestModel
+    ChannelTag
+    ChannelRemark
+    ChannelIgnored
+    ProviderSearch
+    FilterKeyName
+    FilterKeyText
+    FilterChannel
+    FilterChannelModel
+    CopySuffix
+    PickWord
+    TestWord
+    LogModel
+    LogGroup
+    LogToken
+    LogUser
+    LogChannel
+    LogRequest
+    AuditToken
+    TaskKind
+    TaskStatus
+    CleanDay
+    CleanTime
+    DatesFrom
+    DatesUntil
+    AuditRequest
+    AuditUser
+    FilterUser
+    UserName
+    UserShown
+    UserPassword
+    UserRemark
+    ProofPassword
+    StepCode
+    QuotaAmount
+    FilterCode
+    CodeName
+    CodeQuota
+    CodeCount
+    PlanTitle
+    PlanSubtitle
+    PlanPrice
+    PlanQuota
+    PlanLimit
+    PlanOrder
+    PlanLength
+    PlanSeconds
+    PlanCycleSeconds
+    PlanStripe
+    PlanCreem
+    RedeemCode
+    TopupAmount
+    TransferAmount
+    OrderSearch
+    OldPassword
+    DashFromDay
+    DashFromTime
+    DashToDay
+    DashToTime
+    DashUser
+    FilterModel
+    ModelName
+    ModelText
+    ModelIcon
+    ModelTags
+    ModelEnds
+    PriceInput
+    PriceOutput
+    PriceCache
+    PriceWrite
+    PriceCall
+    FilterVendor
+    VendorName
+    VendorText
+    VendorIcon
+    Option(u64)
+    OptionCell(u64, u64)
+    GateFind
+    GatePart(u32)
+    RigWord
+    RigPart(u32)
+    Gear(GearField)
+    Flock(FlockField)
+    Sync(SyncField)
+    Realm(RealmField)
+    Sieve(SieveField)
+    WechatCode
+    Group(GroupField)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Expiry {
+    Never
+    Month
+    Day
+    Hour
+    /// The date already stored on the key.
+    Keep
+}
+
+@derive(Copy, Eq, Show)
+pub enum ChatAct {
+    Copy
+    Plain
+    Again
+    Edit
+    Drop
+    Thought
+    Save
+    SaveSend
+    Undo
+    Leave
+}
+
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    ChatSend
+    ChatKey
+    ChatStop
+    ChatStarter(u32)
+    ChatModel(u64)
+    ChatGroup(u64)
+    ChatKnob(u32)
+    /// A button of the message with this id.
+    ChatDo(ChatAct, i64)
+    /// Tools the original doesn't have yet either.
+    ChatSoon(bool)
+    CopyCode(CodeRef)
+    KeepCode(CodeRef)
+    Go(Route)
+    Unavailable
+    /// A part of the look (`D_…`) and the choice, or the usual one again. `UndressAll` puts everything back.
+    Dress(u32, u32)
+    Undress(u32)
+    UndressAll
+    /// Folds the sidebar to icons (0) or away (1), or out (2).
+    Fold(u32)
+    /// A line of the search: the pointer is on it, or it was chosen.
+    HuntOpen
+    CopyAddress(u32)
+    HuntAt(u64)
+    HuntGo(u64)
+    /// Shows this example on the home page and stops the round.
+    ShowDemo(u32)
+    /// Another period of the rankings, by its place in `RANK_PERIODS`.
+    RankPeriod(u32)
+    /// The square with only this maker, a place in the ranking of makers, or of the maker of a ranked or moved model.
+    RankMaker(RankSpot)
+    RankModel(RankSpot)
+    ToggleSidebar
+    TogglePublicNav
+    ToggleSideChat
+    ToggleKeyChat
+    /// Opens a preset of the sidebar in its program.
+    SideChat(u32)
+    KeyFor(i64, KeyUse)
+    CcApp(u32)
+    CcModel(u64, u64)
+    CcOpen
+    /// Place of the theme in `THEMES`.
+    UseTheme(u64)
+    SquareClearWord
+    /// Part of the filter panel, and place of the button in it.
+    SquarePick(u64, u64)
+    SquareFold(u32)
+    /// Clears the filters, and the search too when true.
+    SquareReset(bool)
+    SquareRecharge(bool)
+    SquarePerK(bool)
+    SquareSort(u32)
+    SquareTable(bool)
+    SquareCards(i64)
+    /// Opens the drawer of the model at this place in the catalogue.
+    SquareOpen(u64)
+    SquareCopy(u64)
+    SquareCopyOpen
+    SquareTab(u32)
+    SquareEnd(u64)
+    SquareLang(u32)
+    SquareCopyCode
+    CloseNav
+    OpenMenu(Menu)
+    CloseMenu
+    /// Place of the language in `LANGS`.
+    UseLang(u64)
+    CloseToast
+    Type(Field)
+    ShowPassword
+    CheckIn
+    CheckinFold
+    /// A group of `SIDE_GROUPS`, or an entry of `SIDE_ITEMS`.
+    SideGroup(u64)
+    SideEntry(u64)
+    SideReset
+    SideSave
+    CheckinMonth(i64)
+    SubmitSignIn
+    SubmitSignUp
+    SendCode
+    SubmitForgot
+    SubmitReset
+    CopyNewPassword
+    /// Signs in with a service of `SERVICES`.
+    UseService(u32)
+    OpenBindEmail
+    /// Starts binding the typed address, or finishes with the typed codes.
+    SubmitBindEmail
+    ResendBindCodes
+    RestartBindEmail
+    /// Opens the service that was asked for in a new window.
+    BindGo
+    OptionTab(u32)
+    Groups(GroupStep)
+    /// A step in the auto order of the settings, or with `true` in that of the key in the form.
+    Order(bool, Shift)
+    KeyGroup(u64)
+    KeyOwnOrder
+    KeyCross
+    /// Copies the callback address (true) or the address of this site.
+    CopyGuide(bool)
+    SignOut
+    SetupNext
+    SetupBack
+    SetupMode(u32)
+    Reload
+    PageGo(i64)
+    PageSize(i64)
+    PickKeyStatus(i64)
+    PickChannelStatus(i64)
+    PickSort(u32)
+    FlipSort
+    OpenSheet(Sheet)
+    CloseSheet
+    SaveKey
+    KeyUnlimited
+    KeyAdvanced
+    KeyExpiry(Expiry)
+    KeyStatus(i64)
+    KeyCopy(i64)
+    PickProvider(i64)
+    SaveChannel
+    /// Enter in the channel form: finishes the model name being typed, or saves.
+    ChannelEnter
+    ChannelTab(u32)
+    ChannelAutoBan
+    ChannelStatus(i64)
+    ChannelTable(bool)
+    DropModel(u64)
+    ClearModels
+    CopyModels
+    AskDelete(Dialog)
+    CloseDialog
+    ConfirmDelete
+    LogMine(bool)
+    /// Between the logs of pictures and of tasks.
+    WorkTab(bool)
+    OpenResults(u64)
+    ResultsAgain
+    /// Loads a picture, video or sound once more.
+    MediaAgain(u64)
+    OpenPerson(i64)
+    AuditMine(bool)
+    NodesReload
+    TasksReload
+    TasksReset
+    AuditExpand
+    AuditSearch
+    AuditReset
+    PickAuditResult(u64)
+    PickAuditCategory(u64)
+    /// Copies part of the open entry: the client, route, request id or key, then the lines of its story.
+    AuditCopy(u64)
+    OpenExport
+    ExportNow
+    DatesGo
+    /// One of `DATE_PRESETS`.
+    DatesPreset(u64)
+    /// Shows or hides a column by its place in `State.column_names`.
+    FlipColumn(u64)
+    PickLogType(i64)
+    LogExpand
+    LogSearch
+    LogReset
+    ToggleFilters
+    HideNames
+    PickUserStatus(i64)
+    PickUserRole(i64)
+    PickUserGroup(u64)
+    SortUsers(u32, bool)
+    UserFormRole(i64)
+    UserFormGroup(u64)
+    SaveUser
+    AskProof(Proof)
+    SubmitProof
+    StepPage(u32)
+    StepSure
+    UsePasskey
+    PickProof(Way)
+    PassDomains
+    PickPassDomain(u64)
+    PassHelp
+    FillPassDomain
+    SubmitStep
+    CopySecret
+    CopyBackup
+    OpenQuota(i64)
+    QuotaMode(u32)
+    SubmitQuota
+    PickCodeStatus(i64)
+    CodeCopy(i64)
+    CodeStatus(i64)
+    /// Days until new codes run out, or 0 for never.
+    CodeExpiry(i64)
+    SaveCode
+    SortPlans(u32, bool)
+    /// A line of the open choice menu about plans.
+    PlanPick(u64)
+    /// A switch: 0 offered, 1 can be bought with balance, 2 balance pays on, 3 the next refill moves too.
+    PlanFlip(u32)
+    SavePlan
+    GrantPlan
+    SubsReload
+    /// Buys the open plan: 0 with balance, 1 by card, 2 on the shop page.
+    BuyPlan(u32)
+    /// The payment settings: opens line `n` of the list (-1 for a new one), keeps the form, drops a line,
+    /// picks from a menu, takes the icon away, and switches to JSON.
+    GateEdit(i64)
+    GateKeep
+    GateDrop(u64)
+    GatePick(u64)
+    GateBare
+    GateJson
+    Rig(RigAct)
+    Gear(GearAct)
+    Flock(FlockAct)
+    Watch(WatchAct)
+    Sync(SyncAct)
+    Realm(RealmAct)
+    Sieve(SieveAct)
+    /// WeChat: opens the dialog that links it, and sends the code.
+    OpenWechat
+    SendWechat
+    /// Proves who one is with the account at this service.
+    ProveWith(u64)
+    /// Makes a shop and a product in Waffo Pancake; `true` also without a return address.
+    PancakeMake(bool)
+    /// Makes a product in Waffo Pancake for the plan being edited.
+    MakePlanItem
+    Redeem
+    TopupPreset(i64)
+    /// Opens the confirmation for this way to pay.
+    PickWay(u64)
+    Pay
+    OpenOrders
+    OrdersPage(i64)
+    OrdersSize(i64)
+    OrderCopy(i64)
+    /// Asks before order number … counts as paid.
+    FinishOrder(i64)
+    CopyInvite
+    OpenTransfer
+    SendTransfer
+    UptimeAgain
+    CopyUserId
+    OpenPassword
+    SavePassword
+    DashArea(bool)
+    DashCalls(u32)
+    OpenDashFilter
+    DashQuick(i64)
+    DashStep(u32)
+    /// Empties the start (true) or the end of the custom range.
+    DashClear(bool)
+    ApplyDash
+    ResetDash
+    OpenPrefs
+    Pref(u32, i64)
+    SavePrefs
+    RankDays(i64)
+    RankStep(u32)
+    RankTop(u64)
+    /// Opens the drawer of a line of the model list (-1 for a new model) at a tab.
+    OpenModel(i64, u32)
+    ModelTab(u32)
+    ModelOwnIcon(bool)
+    ModelFormVendor(i64)
+    DropTag(u64)
+    ModelRule(i64)
+    ModelListed
+    ModelSynced
+    /// Enter in the model form: finishes the tag being typed, or saves.
+    ModelEnter
+    SaveModel
+    CopyModel(u64)
+    ShowModel(i64, bool)
+    DropFromChannels
+    DropPrice
+    PickModelPolicy(i64)
+    PickModelState(u64)
+    PickModelVendor(i64)
+    PickModelSync(i64)
+    PriceByCall(bool)
+    PriceOutputOn
+    PriceCacheOn
+    PriceWriteOn
+    SavePrice
+    ResetPrice
+    VendorModels(i64)
+    SaveVendor
+    TestChannel(i64)
+    Desk(Tool)
+    NewCodes(CodesAct)
+    Notice(NoticeStep)
+    ToggleOption(u64)
+    /// Line and place of the choice.
+    PickOption(u64, u64)
+    CopyOption(u64)
+    FormatOption(u64)
+    AddOptionRow(u64)
+    DropOptionRow(u64)
+    ToggleOptionCell(u64, u64)
+    ResetSettings
+    SaveSettings
+    ToggleGroup(u32)
+    CleanDays(i64)
+    AskCleanLogs
+    AgreeTerms
+    ConfirmTerms
+    BellTab(u32)
+    ToggleFaq(u64)
+    CopyUrl(u64)
+}
+
+/// Where the open menu hangs, in viewport pixels.
+@derive(Copy)
+pub struct Anchor {
+    pub left: i64 = 0
+    pub top: i64 = 0
+    pub right: i64 = 0
+    pub bottom: i64 = 0
+    pub ready: bool = false
+}
+
+/// Paging shared by the three lists.
+@derive(Copy)
+pub struct Paging {
+    pub page: i64 = 1
+    pub size: i64 = 20
+    pub total: i64 = 0
+}
+
+pub fn Paging.pages(p: Paging) -> i64 { std.num.max((p.total + p.size - 1) / p.size, 1) }
+
+pub struct KeyForm {
+    pub name: str = ""
+    pub quota: str = "10"
+    pub count: str = "1"
+    pub models: str = ""
+    pub ips: str = ""
+    pub group: str = ""
+    /// For the group "auto": whether the key has its own order, and that order.
+    pub own_order: bool = false
+    pub order: Vec<str> = []
+    pub order_error: str = ""
+    /// Whether a request goes on to the next group when one fails.
+    pub cross: bool = false
+    pub unlimited: bool = true
+    pub advanced: bool = false
+    pub expiry: Expiry = .Never
+    pub expires_at: i64 = -1
+    pub name_error: str = ""
+    pub quota_error: str = ""
+}
+
+pub struct ChannelForm {
+    pub kind: i64 = 1
+    pub name: str = ""
+    pub org: str = ""
+    pub base_url: str = ""
+    pub key: str = ""
+    pub models: Vec<str> = []
+    pub typing: str = ""
+    pub group: str = "default"
+    pub priority: str = "0"
+    pub weight: str = "0"
+    pub mapping: str = ""
+    pub test_model: str = ""
+    pub tag: str = ""
+    pub remark: str = ""
+    pub auto_ban: bool = true
+    /// The watch over the provider's models, and what its last check found.
+    pub watched: bool = false
+    pub synced: bool = false
+    pub ignored: str = ""
+    pub checked: i64 = 0
+    pub found: Vec<str> = []
+    pub status: i64 = 1
+    /// The rules of the channel as JSON, and the instances of request processing it adds, in their order.
+    pub setting: str = ""
+    pub sieves: Vec<str> = []
+    pub tab: u32 = 0
+    pub name_error: str = ""
+    pub key_error: str = ""
+    pub models_error: str = ""
+}
+
+pub struct UserForm {
+    pub name: str = ""
+    pub shown: str = ""
+    pub password: str = ""
+    pub remark: str = ""
+    pub email: str = ""
+    pub group: str = "default"
+    pub role: i64 = 1
+    pub quota: i64 = 0
+    pub name_error: str = ""
+    pub password_error: str = ""
+}
+
+pub struct QuotaForm {
+    /// 0 adds, 1 subtracts, 2 replaces the balance.
+    pub mode: u32 = 0
+    pub amount: str = ""
+}
+
+pub struct CodeForm {
+    pub name: str = ""
+    pub quota: str = "10"
+    pub count: str = "1"
+    /// Unix seconds, or 0 for never.
+    pub expires_at: i64 = 0
+    pub name_error: str = ""
+    pub quota_error: str = ""
+    pub count_error: str = ""
+}
+
+/// What the dashboard opens with, kept in the browser under the original's name.
+@derive(Copy)
+pub struct Prefs {
+    pub days: i64 = 1
+    /// Width of one point in time: 0 hour, 1 day, 2 week.
+    pub step: u32 = 0
+    pub area: bool = false
+    /// 0 trend, 1 distribution, 2 ranking.
+    pub calls: u32 = 0
+}
+
+/// What the dashboard shows now. `from` is 0 until a range is chosen.
+pub struct Dash {
+    pub from: i64 = 0
+    pub until: i64 = 0
+    pub step: u32 = 0
+    pub user: str = ""
+    pub area: bool = false
+    pub calls: u32 = 0
+    pub rank_days: i64 = 1
+    pub rank_step: u32 = 0
+    pub rank_top: u64 = 10
+}
+
+/// The filter dialog before it is applied.
+pub struct DashForm {
+    /// Days of the pressed quick range, or 0 for a custom one.
+    pub quick: i64 = 1
+    pub from_day: str = ""
+    pub from_time: str = ""
+    pub to_day: str = ""
+    pub to_time: str = ""
+    pub step: u32 = 0
+    pub user: str = ""
+}
+
+pub struct ModelForm {
+    pub id: i64 = 0
+    /// Name of the line the drawer was opened from, or "" for a new model.
+    pub row_name: str = ""
+    pub tab: u32 = 0
+    pub name: str = ""
+    pub description: str = ""
+    pub icon: str = ""
+    pub own_icon: bool = false
+    pub vendor_id: i64 = 0
+    pub tags: Vec<str> = []
+    pub typing: str = ""
+    pub rule: i64 = 0
+    pub endpoints: str = ""
+    pub listed: bool = true
+    pub sync: bool = true
+    pub name_error: str = ""
+}
+
+/// Prices as typed, in dollars. A part that is off keeps the built-in price.
+pub struct PriceForm {
+    pub by_call: bool = false
+    pub call: str = ""
+    pub input: str = ""
+    pub output: str = ""
+    pub output_on: bool = false
+    pub cache: str = ""
+    pub cache_on: bool = false
+    pub write: str = ""
+    pub write_on: bool = false
+    pub problem: str = ""
+}
+
+pub struct VendorForm { pub name: str = "", pub description: str = "", pub icon: str = "", pub name_error: str = "" }
+
+/// The logs of pictures and tasks, and what is open there.
+pub struct WorkBook {
+    pub drawings: Vec<DrawingRow> = []
+    pub tasks: Vec<JobRow> = []
+    pub found: TaskFound = TaskFound {}
+    /// Waiting for the results, or for the person.
+    pub asking: bool = false
+    pub failed: bool = false
+    /// Names of the pictures, videos and sounds that loaded, and of those that did not.
+    pub good: Vec<str> = []
+    pub bad: Vec<str> = []
+    /// Bumped to load them again.
+    pub round: u64 = 0
+    pub person: Option<PersonRow> = .None
+}
+
+pub struct LogFilter {
+    pub model: str = ""
+    pub group: str = ""
+    pub token: str = ""
+    pub user: str = ""
+    pub channel: str = ""
+    pub request: str = ""
+    pub kind: i64 = 0
+    pub mine: bool = false
+    pub expanded: bool = false
+    pub from: i64 = 0
+    pub until: i64 = 0
+    /// The range was chosen, so searching again leaves it as it is.
+    pub chosen: bool = false
+}
+
+pub struct Toast {
+    /// Bumped for each toast, so an old timer never closes a newer one.
+    pub id: u32 = 0
+    pub ok: bool = true
+    pub text: str = ""
+    /// A second line.
+    pub more: str = ""
+    /// Work is going on; it stays until the next toast.
+    pub going: bool = false
+}
+
+/// Sign-in services: the name in addresses, and the name people know. A service is known by its place here;
+/// `REALMS` and more stand for those the root account added, and `STRANGE` for one that only the address names.
+pub const SERVICES: [(str, str); 6] = [("github", "GitHub"), ("discord", "Discord"), ("oidc", "OIDC"), ("linuxdo", "LinuxDO"), ("telegram", "Telegram"), ("wechat", "WeChat")]
+pub const WECHAT: u32 = 5
+pub const REALMS: u32 = 100
+pub const STRANGE: u32 = 99
+
+/// The pages before signing in, beyond a name and a password.
+pub struct Door {
+    pub email: str = ""
+    pub code: str = ""
+    /// Seconds until another e-mail may be asked for, or the reset sent again.
+    pub wait: i64 = 0
+    pub sending: bool = false
+    /// What the address of the page brought: the token of a reset link, or the answer of a service.
+    pub token: str = ""
+    pub answer: str = ""
+    /// The page is a window that another page opened to link an account, or to prove who someone is.
+    pub linking: bool = false
+    pub proving: bool = false
+    /// The service in the address, when it is not one of `SERVICES`.
+    pub slug: str = ""
+    /// Names the sign-in that waits for a code.
+    pub flow: str = ""
+    pub new_password: str = ""
+    /// The service being opened, or 99.
+    pub leaving: u32 = 99
+}
+
+/// Binding an address, or an account of a service.
+pub struct Binding {
+    pub email: str = ""
+    pub new_code: str = ""
+    pub old_code: str = ""
+    pub flow: MailFlow = MailFlow {}
+    /// Seconds until the codes can be sent again, and until they stop working.
+    pub wait: i64 = 0
+    pub life: i64 = 0
+    pub ended: bool = false
+    /// Which box `problem` belongs to: 0 address, 1 new code, 2 old code.
+    pub part: u32 = 0
+    pub problem: str = ""
+    pub service: u32 = 0
+    pub state: str = ""
+    /// Where to send the person, when the gateway said so.
+    pub visit: str = ""
+}
+
+/// The proof from Turnstile that a person is here. Each token works once; a new `round` draws the box again.
+pub struct Guard {
+    pub token: str = ""
+    pub round: u32 = 0
+}
+
+/// The check-in calendar.
+pub struct Checkin {
+    pub ready: bool = false
+    /// Months since year 0.
+    pub month: i64 = 0
+    pub now: CheckinStats = CheckinStats {}
+    pub shut: bool = false
+    /// The first answer has decided whether the calendar starts open.
+    pub opened: bool = false
+    pub busy: bool = false
+}
+
+/// Two-step sign-in of the person signed in, and the form that sets it up.
+pub struct TwoStep {
+    pub ready: bool = false
+    pub now: StepStatus = StepStatus {}
+    pub setup: StepSetup = StepSetup {}
+    /// 0 the code to scan, 1 backup codes, 2 the first code.
+    pub page: u32 = 0
+    pub code: str = ""
+    pub problem: str = ""
+    pub sure: bool = false
+}
+
+/// How the person can prove who they are.
+@derive(Copy, Eq, Show)
+pub enum Way { Asking, Password, Code, Passkey, Linked, Shut }
+
+/// What a device is asked to sign for.
+@derive(Copy, Eq, Show)
+pub enum PassErrand { None, Enroll, Enter, Prove, Step }
+
+/// Passkeys: what the browser can do, the person's own, and the question a device is answering.
+pub struct PassDesk {
+    pub able: bool = true
+    pub ready: bool = false
+    pub now: PassStatus = PassStatus {}
+    pub errand: PassErrand = .None
+    pub flow: str = ""
+    /// The domain that worked last time, the one picked by hand, and the one being used.
+    pub hint: str = ""
+    pub picked: str = ""
+    pub using: str = ""
+    /// The domains the server offered for this passkey.
+    pub domains: Vec<str> = []
+    pub open: bool = false
+    /// The change of the domains waiting for a yes, and the other settings saved with it.
+    pub change: DomainChange = DomainChange {}
+    pub notice: str = ""
+    pub rest: str = ""
+}
+
+pub struct State {
+    pub two: TwoStep = TwoStep {}
+    pub pass: PassDesk = PassDesk {}
+    /// The ways the server accepts, each with whether it can be used now.
+    pub ways: Vec<(Way, bool)> = []
+    pub guard: Guard = Guard {}
+    pub checkin: Checkin = Checkin {}
+    /// The "Settings" card of the profile.
+    pub wishes: NoticeForm = NoticeForm {}
+    /// Menu entries this person hides, and the form that changes them.
+    pub side_off: Vec<str> = []
+    pub side_form: Vec<str> = []
+    pub way: Way = .Asking
+    /// Why the check failed, or why it can't be done.
+    pub proof_problem: str = ""
+    pub door: Door = Door {}
+    pub binding: Binding = Binding {}
+    /// The one-second timer runs.
+    pub ticking: bool = false
+    /// The open tab of the settings for sign-in services.
+    pub option_tab: u32 = 0
+    pub gp: GroupDesk = GroupDesk {}
+    pub gates: GateDesk = GateDesk {}
+    pub rigs: RigDesk = RigDesk {}
+    pub gears: GearDesk = GearDesk {}
+    pub flock: FlockDesk = FlockDesk {}
+    pub watch: WatchDesk = WatchDesk {}
+    pub sync: SyncDesk = SyncDesk {}
+    pub realms: RealmDesk = RealmDesk {}
+    pub sieves: SieveDesk = SieveDesk {}
+    pub ties: TieDesk = TieDesk {}
+    /// The code from WeChat, and what is wrong with it.
+    pub wechat: str = ""
+    pub wechat_problem: str = ""
+    /// Services that can prove who the person is, and the one being asked.
+    pub helpers: Vec<ProofHelper> = []
+    pub helper: str = ""
+    pub facts: FactsDesk = FactsDesk {}
+    pub missing: MissingDesk = MissingDesk {}
+    /// Interface language, and its texts by their English wording (empty for English).
+    pub lang: str = "en"
+    pub texts: Map<str, str> = Map.new()
+    pub play: Play = Play {}
+    pub square: Square = Square {}
+    /// One of `THEMES`, and whether the device prefers dark.
+    pub theme: str = "system"
+    pub device_dark: bool = false
+    /// The choice of every part of the look, places in `dress_values`.
+    pub dress: [u32; 8] = DRESS_USUAL
+    /// The browser knows whether the sidebar was folded, so the site's own wish does not count.
+    pub fold_kept: bool = false
+    pub hunt_word: str = ""
+    pub hunt_at: u64 = 0
+    pub route: Route = .SignIn
+    pub auth: Auth = .Checking
+    pub token: str = ""
+    pub user: User = User {}
+    pub mobile: bool = false
+    /// The page was opened on a phone-sized screen.
+    pub narrow: bool = false
+    pub collapsed: bool = false
+    pub nav_open: bool = false
+    pub menu: Menu = .None
+    pub anchor: Anchor = Anchor {}
+    pub sheet: Sheet = .None
+    pub dialog: Dialog = .None
+    pub toast: Toast = Toast {}
+    pub busy: bool = false
+    pub calls: Vec<Call> = []
+    /// Calls held back until the access token is renewed.
+    pub waiting: Vec<Call> = []
+    pub last_call: u32 = 0
+    /// Where to go after signing in.
+    pub after: Route = .Overview
+    pub loading: bool = true
+    /// Unix seconds, refreshed with every list, and minutes to add to UTC for local time.
+    pub now: i64 = 0
+    pub tz_min: i64 = 0
+
+    pub username: str = ""
+    pub password: str = ""
+    pub password2: str = ""
+    pub show_password: bool = false
+    pub auth_error: str = ""
+    pub setup_step: u32 = 0
+    pub setup_mode: u32 = 0
+
+    pub paging: Paging = Paging {}
+    pub keys: Vec<KeyRow> = []
+    pub key_name: str = ""
+    pub key_text: str = ""
+    pub key_status: i64 = 0
+    pub key_form: KeyForm = KeyForm {}
+    pub key_groups: KeyGroups = KeyGroups {}
+    /// Key just copied, shown with a tick.
+    pub copied: i64 = 0
+
+    pub channels: Vec<ChannelRow> = []
+    pub channel_word: str = ""
+    pub channel_model: str = ""
+    pub channel_status: i64 = 0
+    pub channel_table: bool = false
+    pub desk: ChannelDesk = ChannelDesk {}
+    pub engine: EngineDesk = EngineDesk {}
+    pub fresh: NewCodes = NewCodes {}
+    pub sort: u32 = 0
+    pub sort_up: bool = false
+    pub channel_form: ChannelForm = ChannelForm {}
+    /// Channel the form belongs to while the provider picker is open, or 0.
+    pub editing_channel: i64 = 0
+    pub provider_word: str = ""
+    pub filters_open: bool = true
+
+    pub logs: Vec<LogRow> = []
+    pub stat: LogStat = LogStat {}
+    pub log: LogFilter = LogFilter {}
+    pub hide_names: bool = false
+    pub audit: AuditBook = AuditBook {}
+    pub works: WorkBook = WorkBook {}
+    pub sys: SystemPage = SystemPage {}
+    /// The time range being typed, as the date fields write it.
+    pub dates_from: str = ""
+    pub dates_until: str = ""
+    /// The range of the logs to export.
+    pub export_from: i64 = 0
+    pub export_until: i64 = 0
+    /// Hidden columns such as `log.Token`.
+    pub columns_off: Vec<str> = usual_columns_off()
+
+    pub users: Vec<UserRow> = []
+    pub groups: Vec<str> = ["default"]
+    pub user_word: str = ""
+    pub user_status: i64 = 0
+    /// Role filter, or -1 for all.
+    pub user_role: i64 = -1
+    pub user_group: str = ""
+    pub user_sort: Option<u32> = .None
+    pub user_sort_up: bool = false
+    pub user_form: UserForm = UserForm {}
+    pub quota_form: QuotaForm = QuotaForm {}
+
+    pub proof: Proof = .None
+    pub proof_password: str = ""
+    /// Sent with the next request, then forgotten.
+    pub proof_token: str = ""
+
+    pub codes: Vec<CodeRow> = []
+    pub code_word: str = ""
+    pub code_status: i64 = 0
+    pub code_form: CodeForm = CodeForm {}
+    pub plans: PlanDesk = PlanDesk {}
+
+    /// Usage rows of the open dashboard page, oldest first, and the time they cover.
+    pub usage: Vec<UsageRow> = []
+    pub usage_from: i64 = 0
+    pub usage_until: i64 = 0
+    pub dash: Dash = Dash {}
+    pub dash_form: DashForm = DashForm {}
+    pub prefs: Prefs = Prefs {}
+    /// The preferences being edited.
+    pub prefs_form: Prefs = Prefs {}
+
+    pub models: Vec<ModelRow> = []
+    pub model_word: str = ""
+    /// Filters by display and sync policy: 1, 0, or -1 for all.
+    pub model_policy: i64 = -1
+    pub model_sync: i64 = -1
+    pub model_state: str = ""
+    pub model_vendor: i64 = 0
+    pub model_form: ModelForm = ModelForm {}
+    pub price_form: PriceForm = PriceForm {}
+    pub drop_from_channels: bool = false
+    pub drop_price: bool = false
+    pub vendors: Vec<VendorRow> = []
+    pub vendor_word: str = ""
+    pub vendor_form: VendorForm = VendorForm {}
+
+    /// The channel being tested, or 0.
+    pub testing: i64 = 0
+    pub max_retries: i64 = 0
+    pub site: Site = Site {}
+    pub notice: str = ""
+    /// The notices this browser has shown already.
+    pub seen: str = ""
+    /// The announcements already read, one a line.
+    pub seen_news: str = ""
+    pub bell_tab: u32 = 0
+    pub open_faq: i64 = -1
+    /// Lines of the open settings page, with the text of each as edited and as stored.
+    pub option_items: Vec<Item> = []
+    pub option_values: Vec<str> = []
+    /// When the compliance terms were accepted (seconds) and by which user id.
+    pub agreed_at: i64 = 0
+    pub agreed_by: str = "-"
+    pub option_saved: Vec<str> = []
+    /// Cells of the page's list, line by line.
+    pub option_rows: Vec<Vec<str>> = []
+    pub open_groups: Vec<u32> = []
+    /// Usage logs from before this moment are to be removed; the running or last cleanup.
+    pub clean_at: i64 = 0
+    pub clean_task: Option<TaskRow> = .None
+    pub agree: bool = false
+
+    /// `https://host` of this page, for links to it.
+    pub origin: str = ""
+    pub invite: str = ""
+    /// The invitation code this visitor came with.
+    pub came_by: str = ""
+    /// Dollars of invitation rewards to move into the balance.
+    pub transfer: str = ""
+    pub uptime: Vec<UptimeGroup> = []
+    pub uptime_busy: bool = false
+    /// Speed and success of the last day, all models together. For administrators.
+    pub health: Health = Health {}
+    /// Text of the open agreement, policy or about page.
+    pub page_text: str = ""
+    pub page_ready: bool = false
+    /// The example shown on the home page, whether it is fading, and what the running timer will do:
+    /// 0 nothing, 1 fade to the next, 2 show `demo_next`.
+    pub rank_period: u32 = 1
+    pub ranks: Ranks = Ranks {}
+    pub rank_ready: bool = false
+    /// The chat presets of the sidebar are folded out.
+    pub side_chat: bool = false
+    /// The chat presets beside the open menu of a key are shown.
+    pub key_chat: bool = false
+    /// The preset waiting for a key, or 9999.
+    pub chat_wait: u32 = 9999
+    /// The address of the open chat page once it is known, or why there is none.
+    pub chat_src: str = ""
+    pub chat_why: str = ""
+    pub cc: CcSwitch = CcSwitch {}
+    /// Models a key can use, for the CC Switch and AstrLink links.
+    pub link_models: Vec<str> = []
+    pub demo: u32 = 0
+    pub demo_fading: bool = false
+    pub demo_step: u32 = 0
+    pub demo_next: u32 = 0
+    pub demo_still: bool = false
+    pub demo_round: bool = false
+    pub demo_turn: u32 = 0
+    pub wallet: Wallet = Wallet {}
+    pub redeem_text: str = ""
+    pub sessions: Vec<LoginSession> = []
+    pub old_password: str = ""
+    pub password_error: str = ""
+    /// Which box of the password form `password_error` belongs to, from 0.
+    pub password_part: u32 = 0
+}
+
+/// Whether the box of the identity check is filled in.
+pub fn State.can_prove(s: State) -> bool {
+    match s.way {
+        .Password => !s.proof_password.is_empty(),
+        .Code => s.proof_password.trim().len() >= 6,
+        .Passkey => true,
+        _ => false,
+    }
+}
+
+pub fn State.open(init_state: str) -> State {
+    let form = web.form_parse(init_state)
+    let route = route_of(form.get("path") ?? "/")
+    let narrow = form.get("narrow") is .Some(_)
+    let square = Square { open: model_in(form.get("path") ?? "/"), word: (form.get("search") ?? "").clone() }
+    if form.get("vendor") is .Some(name) { square.pick[BY_MAKER] = name.clone() }
+    let answer = ""
+    for name in ["code", "state", "error", "error_description"] {
+        if form.get(name) is .Some(text) { answer.push("${if answer.is_empty() { "" } else { "&" }}$name=${web.percent_encode(text)}") }
+    }
+    let door = Door { email: if route == Route.Reset { (form.get("email") ?? "").clone() } else { "" }, token: (form.get("token") ?? "").clone(), answer, linking: form.get("linking") is .Some(_), proving: (form.get("linking") ?? "") == "verify", slug: slug_in(form.get("path") ?? "/") }
+    let rank_period: u32 = 1
+    for i in 0..RANK_PERIODS.len() { if RANK_PERIODS[i].0 == (form.get("period") ?? "") { rank_period = i.to_u32() } }
+    let gears = GearDesk {}
+    for i in 0..GEAR_KINDS.len() { if GEAR_KINDS[i].0 == (form.get("kind") ?? "") { gears.kind = i.to_i64() } }
+    State { route, gears, wallet: Wallet { history: (form.get("show_history") ?? "") == "true" }, door, square, paging: first_page(route, narrow), narrow, origin: (form.get("origin") ?? "").clone(), came_by: (form.get("aff") ?? "").clone(), lang: known_lang(form.get("lang") ?? "en"), rank_period, demo_still: form.get("still") is .Some(_) }
+}
+
+/// Logs show 100 lines a page, 20 on a phone, the admin lists 10 on a phone, and other lists 20.
+pub fn first_page(r: Route, narrow: bool) -> Paging {
+    let short = r == Route.Channels || r == Route.Users || r == Route.Codes || r == Route.Plans || r == Route.Models || r == Route.Vendors
+    if r == Route.Deployments { return Paging { size: if narrow { 8 } else { 10 } } }
+    Paging { size: if r == Route.Logs || r == Route.Drawings || r == Route.Tasks { if narrow { 20 } else { 100 } } else if short && narrow { 10 } else { 20 } }
+}
+
+// ── Routes ───────────────────────────────────────────────────────────────────
+
+pub struct NavItem { pub path: str, pub label: str, pub icon: str, pub group: str }
+
+priv fn nav(group: str, path: str, label: str, icon: str) -> NavItem {
+    NavItem { path: path.clone(), label: label.clone(), icon: icon.clone(), group: group.clone() }
+}
+
+pub fn nav_items() -> Vec<NavItem> {
+    [
+        nav("Chat", "/playground", "Playground", "flask-conical"),
+        nav("Chat", "/chat", "Chat", "message-square"),
+        nav("General", "/dashboard/overview", "Overview", "activity"),
+        nav("General", "/dashboard/models", "Dashboard", "layout-dashboard"),
+        nav("General", "/keys", "API Keys", "key"),
+        nav("General", "/usage-logs/common", "Usage Logs", "file-text"),
+        nav("General", "/usage-logs/audit", "Audit Logs", "clipboard-list"),
+        nav("General", "/usage-logs/task", "Task Logs", "list-todo"),
+        nav("Personal", "/wallet", "Wallet", "wallet"),
+        nav("Personal", "/profile", "Profile", "user"),
+        nav("Personal", "/security", "Security & Access", "shield-check"),
+        nav("Admin", "/channels", "Channels", "radio"),
+        nav("Admin", "/models/metadata", "Models", "box"),
+        nav("Admin", "/users", "Users", "users"),
+        nav("Admin", "/redemption-codes", "Redemption Codes", "ticket"),
+        nav("Admin", "/subscriptions", "Subscriptions", "credit-card"),
+        nav("Admin", "/system-info", "System Info", "server-cog"),
+        nav("Admin", "/task-plugins", "Plugins", "plug-zap"),
+        nav("Admin", "/request-processing", "Request processing", "workflow"),
+        nav("Admin", "/system-settings/site/system-info", "System Settings", "settings"),
+    ]
+}
+
+pub fn route_of(target: str) -> Route {
+    let cut = (try target.find("?")).ok() ?? target.len()
+    let path = target[0..cut].clone()
+    match path {
+        "/" => return .Home,
+        "/dashboard" | "/dashboard/overview" => return .Overview,
+        "/dashboard/models" => return .Dash,
+        "/dashboard/users" => return .DashUsers,
+        "/setup" => return .Setup,
+        "/sign-in" | "/login" => return .SignIn,
+        "/sign-up" | "/register" => return .SignUp,
+        "/forgot-password" => return .Forgot,
+        // A code can only be asked for right after the password.
+        "/otp" => return .SignIn,
+        "/reset" | "/user/reset" => return .Reset,
+        "/channels" => return .Channels,
+        "/system-settings" | "/system-settings/site" => return .Settings(0),
+        "/models" | "/models/metadata" => return .Models,
+        "/models/vendors" => return .Vendors,
+        "/models/deployments" => return .Deployments,
+        "/task-plugins" => return .Plugins,
+        "/request-processing" => return .Sieves,
+        "/keys" => return .Keys,
+        "/usage-logs" | "/usage-logs/common" => return .Logs,
+        "/usage-logs/audit" => return .Audit,
+        "/usage-logs/drawing" => return .Drawings,
+        "/usage-logs/task" => return .Tasks,
+        "/system-info" => return .System,
+        "/users" => return .Users,
+        "/redemption-codes" => return .Codes,
+        "/subscriptions" => return .Plans,
+        "/playground" => return .Playground,
+        "/chat2link" => return .ChatJump,
+        "/wallet" => return .Wallet,
+        "/profile" => return .Profile,
+        "/security" => return .Security,
+        "/about" => return .About,
+        "/rankings" => return .Rankings,
+        "/user-agreement" => return .Agreement,
+        "/privacy-policy" => return .Privacy,
+        "/pricing" => return .Square,
+        _ => {},
+    }
+    if path.starts_with("/chat/") {
+        let n = std.num.parse_i64(path[6..path.len()]) ?? return .Overview
+        return .Chat(if n >= 0 && n < 9999 { n.to_u32() } else { 9999 })
+    }
+    if path.starts_with("/pricing/") { return .SquareModel }
+    for i in 0..SERVICES.len() { if path == "/oauth/${SERVICES[i].0}" { return .Callback(i.to_u32()) } }
+    if !slug_in(path).is_empty() { return .Callback(STRANGE) }
+    for i in 0..SECTIONS.len() { if path == "/system-settings/${SECTIONS[i].path}" { return .Settings(i.to_u32()) } }
+    let items = nav_items()
+    for i in 0..items.len() {
+        if items[i].path == path { return .Later(i) }
+    }
+    .NotFound
+}
+
+pub fn route_path(r: Route) -> str {
+    match r {
+        .Setup => "/setup",
+        .SignIn => "/sign-in",
+        .SignUp => "/sign-up",
+        .Forgot => "/forgot-password",
+        .Otp => "/otp",
+        .Reset => "/user/reset",
+        .Callback(i) => "/oauth/${if i < 6 { SERVICES[i.to_u64()].0 } else { "" }}",
+        .Home => "/",
+        .Rankings => "/rankings",
+        .Overview => "/dashboard/overview",
+        .Dash => "/dashboard/models",
+        .DashUsers => "/dashboard/users",
+        .Settings(n) => "/system-settings/${SECTIONS[n.to_u64()].path}",
+        .Models => "/models/metadata",
+        .Vendors => "/models/vendors",
+        .Deployments => "/models/deployments",
+        .Plugins => "/task-plugins",
+        .Sieves => "/request-processing",
+        .Channels => "/channels",
+        .Keys => "/keys",
+        .Logs => "/usage-logs/common",
+        .Audit => "/usage-logs/audit",
+        .Drawings => "/usage-logs/drawing",
+        .Tasks => "/usage-logs/task",
+        .System => "/system-info",
+        .Users => "/users",
+        .Codes => "/redemption-codes",
+        .Plans => "/subscriptions",
+        .Playground => "/playground",
+        .Chat(n) => "/chat/$n",
+        .ChatJump => "/chat2link",
+        .Wallet => "/wallet",
+        .Profile => "/profile",
+        .Security => "/security",
+        .About => "/about",
+        .Agreement => "/user-agreement",
+        .Privacy => "/privacy-policy",
+        .Square | .SquareModel => "/pricing",
+        .Later(i) => nav_items()[i].path.clone(),
+        .NotFound => "/404",
+    }
+}
+
+/// The model named by an address such as `/pricing/gpt-4o`, or "".
+pub fn model_in(target: str) -> str {
+    let cut = (try target.find("?")).ok() ?? target.len()
+    if target.starts_with("/pricing/") { web.percent_decode(target[9..cut], false) } else { "" }
+}
+
+/// Public pages whose text comes from the settings.
+pub fn is_text_page(r: Route) -> bool { r == Route.Home || r == Route.About || r == Route.Agreement || r == Route.Privacy }
+
+pub fn is_square(r: Route) -> bool { r == Route.Square || r == Route.SquareModel }
+
+/// The address of the open page, with the open model when it is about one.
+pub fn State.path(s: State) -> str {
+    if s.route == Route.SquareModel { "/pricing/${web.percent_encode(s.square.open)}" } else if s.route == Route.Rankings && s.rank_period != 1 { "/rankings?period=${RANK_PERIODS[s.rank_period.to_u64()].0}" } else if s.route == Route.Plugins && s.gears.kind > 0 { "/task-plugins?kind=${GEAR_KINDS[s.gears.kind.to_u64()].0}" } else { route_path(s.route) }
+}
+
+pub const THEMES: [(str, str); 3] = [("light", "Light"), ("dark", "Dark"), ("system", "System")]
+
+pub fn route_title(r: Route) -> str {
+    match r {
+        .Setup => "Setup",
+        .SignIn => "Sign in",
+        .SignUp => "Create an account",
+        .Forgot => "Forgot password",
+        .Otp => "Security verification",
+        .Reset => "Reset password",
+        .Callback(_) => "Sign in",
+        .Home => "Home",
+        .Rankings => "Rankings",
+        .Overview => "Overview",
+        .Dash => "Model Call Analytics",
+        .DashUsers => "User Analytics",
+        .Settings(n) => SECTIONS[n.to_u64()].title.clone(),
+        .Models => "Model management",
+        .Vendors => "Vendor management",
+        .Deployments => "Deployments",
+        .Plugins => "Plugins",
+        .Sieves => "Request processing",
+        .Channels => "Channels",
+        .Keys => "API Keys",
+        .Logs => "Common Logs",
+        .Audit => "Audit Logs",
+        .Drawings | .Tasks => "Task Logs",
+        .System => "System Info",
+        .Users => "Users",
+        .Codes => "Redemption Codes",
+        .Plans => "Subscriptions",
+        .Playground => "Playground",
+        .Chat(_) | .ChatJump => "Chat",
+        .Wallet => "Wallet",
+        .Profile => "Profile",
+        .Security => "Security & Access",
+        .About => "About",
+        .Agreement => "User Agreement",
+        .Privacy => "Privacy Policy",
+        .Square | .SquareModel => "Model Square",
+        .Later(i) => nav_items()[i].label.clone(),
+        .NotFound => "Page not found",
+    }
+}
+
+/// The page "System Info".
+pub struct SystemPage {
+    pub nodes: Vec<NodeRow> = []
+    pub nodes_ready: bool = false
+    pub nodes_busy: bool = false
+    pub nodes_error: str = ""
+    pub active: Vec<TaskRow> = []
+    pub active_ready: bool = false
+    pub active_busy: bool = false
+    pub active_error: str = ""
+    pub history: Vec<TaskRow> = []
+    pub history_ready: bool = false
+    pub history_busy: bool = false
+    pub kind: str = ""
+    pub status: str = ""
+    /// Numbers of the running refresh timers; older ones are ignored.
+    pub nodes_turn: u32 = 0
+    pub active_turn: u32 = 0
+}
+
+pub fn State.cleaning(s: State) -> bool {
+    if s.clean_task is .Some(t) { t.status == "pending" || t.status == "running" } else { false }
+}
+
+pub fn SystemPage.stale(p: SystemPage) -> i64 {
+    let n: i64 = 0
+    for one in p.nodes { if one.status == "stale" { n += 1 } }
+    n
+}
+
+pub fn is_public(r: Route) -> bool {
+    match r {
+        .Home | .Rankings | .Setup | .SignIn | .SignUp | .Forgot | .Otp | .Reset | .Callback(_) | .About | .Agreement | .Privacy | .Square | .SquareModel => true,
+        _ => false,
+    }
+}
+
+/// Roles at or above this one see the Admin pages.
+pub const ROLE_ADMIN: i64 = 10
+pub const ROLE_USER: i64 = 1
+pub const ROLE_ROOT: i64 = 100
+
+/// Pages only administrators can open.
+pub fn is_admin_page(r: Route) -> bool {
+    match r {
+        .Channels | .Users | .Codes | .Plans | .System | .DashUsers | .Models | .Vendors | .Deployments | .Plugins | .Sieves | .Settings(_) => true,
+        _ => false,
+    }
+}
+
+pub fn State.is_admin(s: State) -> bool { s.user.role >= ROLE_ADMIN }
+
+/// The first page after signing in.
+pub fn State.option_text(s: State, i: u64) -> str { if i < s.option_values.len() { s.option_values[i].clone() } else { "" } }
+
+/// Lines or commas, without blanks and repeats, as the server keeps them.
+pub fn comma_list(text: str) -> str {
+    let out: Vec<str> = []
+    for line in text.split("\n") { for part in line.split(",") {
+        let one = part.trim().clone()
+        if !one.is_empty() && !out.contains(one.clone()) { out.push(one) }
+    } }
+    joined(out, ",")
+}
+
+/// What the main domain on the page would be, and whether this address fits it.
+pub fn State.shown_domain(s: State) -> str {
+    let typed = s.option_text(s.option_place("passkey.rp_id")).trim().lower()
+    if typed.is_empty() { s.site.passkey_rp_id.trim().lower() } else { typed }
+}
+
+pub fn State.domain_fits(s: State) -> bool {
+    let d = s.shown_domain()
+    let host = host_of(s.origin).lower()
+    !d.is_empty() && (host == d || host.ends_with(".$d"))
+}
+
+/// The domain the help offers to fill in: the one in use, or this address.
+pub fn State.offered_domain(s: State) -> (str, bool) {
+    let at = s.option_place("passkey.rp_id")
+    let saved = if at < s.option_saved.len() { s.option_saved[at].trim().clone() } else { "" }
+    if !saved.is_empty() { return (saved, true) }
+    if !s.site.passkey_rp_id.is_empty() { return (s.site.passkey_rp_id.clone(), true) }
+    (host_of(s.origin), false)
+}
+
+/// Browsers want a name behind https, or localhost.
+pub fn State.can_hold_passkeys(s: State) -> bool {
+    let host = host_of(s.origin)
+    let digits = true
+    for part in host.split(".") { if (std.num.parse_i64(part) ?? -1) < 0 { digits = false } }
+    !host.is_empty() && !digits && (s.origin.starts_with("https://") || host == "localhost")
+}
+
+/// The value line `i` would be saved with.
+pub fn State.option_now(s: State, i: u64) -> str {
+    let item = s.option_items[i]
+    if item.part is .Table { return rows_json(columns(item), s.option_rows) }
+    if item.part is .Area && item.options == "lines" { return comma_list(s.option_text(i)) }
+    s.option_text(i)
+}
+
+pub fn State.settings_changed(s: State) -> bool {
+    for i in 0..s.option_values.len() { if s.option_now(i) != s.option_saved[i] { return true } }
+    false
+}
+
+/// Whether an administrator hid this menu entry or group.
+pub fn State.hides(s: State, name: str) -> bool { s.site.hidden.contains(name) || s.side_off.contains(name) }
+
+/// The groups and entries of the menu that people can hide for themselves: the original's name, the switch
+/// of `hides`, the title and a description.
+pub const SIDE_GROUPS: [(str, str, str, str); 3] = [
+    ("chat", "side.chat", "Chat Area", "Playground and chat functions"),
+    ("console", "side.console", "Console Area", "Data management and log viewing"),
+    ("personal", "side.personal", "Personal Center Area", "User personal functions"),
+]
+
+pub const SIDE_ITEMS: [(str, str, str, str); 11] = [
+    ("chat.playground", "side./playground", "Playground", "AI model testing environment"),
+    ("chat.chat", "side./chat", "Chat", "Chat session management"),
+    ("console.detail", "side./dashboard", "Dashboard", "System data statistics"),
+    ("console.token", "side./keys", "Token Management", "API token management"),
+    ("console.log", "side./usage-logs/common", "Usage Logs", "API usage records"),
+    ("console.audit", "side./usage-logs/audit", "Audit Logs", "Login, security and access records"),
+    ("console.midjourney", "side.drawing", "Drawing Logs", "Drawing task records"),
+    ("console.task", "side./usage-logs/task", "Task Logs", "System task records"),
+    ("personal.topup", "side./wallet", "Wallet Management", "Balance and top-up management"),
+    ("personal.personal", "side./profile", "Personal Settings", "Personal info settings"),
+    ("personal.security", "side./security", "Security & Access", "Manage your security settings and account access"),
+]
+
+/// The switches a person turned off, from their stored choice.
+pub fn side_switches(text: str) -> Vec<str> {
+    let all = std.json.decode<Map<str, Map<str, bool>>>(text) ?? return []
+    let off: Vec<str> = []
+    for (name, switch, _, _) in SIDE_GROUPS {
+        let group = all.get(name) ?? continue
+        if !(group.get("enabled") ?? true) { off.push(switch.clone()) }
+        for (item, key, _, _) in SIDE_ITEMS {
+            if item.starts_with("$name.") && !(group.get(item[name.len() + 1..item.len()]) ?? true) { off.push(key.clone()) }
+        }
+    }
+    off
+}
+
+/// The same in the original's form.
+pub fn side_json(off: Vec<str>) -> str {
+    let out = "{"
+    for (name, switch, _, _) in SIDE_GROUPS {
+        if out.len() > 1 { out.push(",") }
+        out.push("\"$name\":{\"enabled\":${!off.contains(switch)}")
+        for (item, key, _, _) in SIDE_ITEMS {
+            if item.starts_with("$name.") { out.push(",\"${item[name.len() + 1..item.len()]}\":${!off.contains(key)}") }
+        }
+        out.push("}")
+    }
+    out.push("}")
+    out
+}
+
+test "hidden menu entries" {
+    let off = side_switches("{\"console\":{\"enabled\":true,\"token\":false},\"personal\":{\"enabled\":false}}")
+    assert off.len() == 2
+    assert off.contains("side./keys")
+    assert off.contains("side.personal")
+    assert side_switches(side_json(off)).len() == 2
+    assert side_switches("").is_empty()
+}
+
+/// Whether the sidebar lists this page. One switch covers all dashboard pages, one all settings.
+pub fn State.shows(s: State, item: NavItem) -> bool {
+    let settings = item.path.starts_with("/system-settings")
+    if settings && s.user.role < ROLE_ROOT { return false }
+    let name = if settings { "/system-settings" } else if item.path.starts_with("/dashboard") { "/dashboard" } else { item.path.clone() }
+    if name == "/usage-logs/task" { return !s.hides("side.$name") || !s.hides("side.drawing") }
+    !s.hides("side.$name")
+}
+
+/// What the bell has to tell, as one text; "" for nothing.
+pub fn State.news(s: State) -> str {
+    let out = ""
+    for a in s.site.announcements { out.push("${json_text("${a.when} ${a.kind} ${a.content}")}\n") }
+    out
+}
+
+/// How many announcements, the notice included, wait to be read.
+pub fn State.unread(s: State) -> u64 {
+    let n: u64 = if s.notice.trim().is_empty() || s.notice.trim() == s.seen { 0 } else { 1 }
+    for line in s.news().split("\n") { if !line.is_empty() && !s.seen_news.split("\n").contains(line) { n += 1 } }
+    n
+}
+
+/// The server's address as other programs should use it.
+pub fn State.server(s: State) -> str { if s.site.server_address.trim().is_empty() { s.origin.clone() } else { s.site.server_address.trim().clone() } }
+
+/// A chat preset by its place in the list, or none.
+pub fn State.preset(s: State, i: u32) -> Option<Preset> {
+    let at = i.to_u64()
+    if at < s.site.chat_presets.len() && !s.site.chat_presets[at].url.trim().is_empty() { .Some(s.site.chat_presets[at].clone()) } else { .None }
+}
+
+/// Whether the sidebar has a preset to show. FluentRead is only offered in the menu of a key.
+pub fn State.has_side_chat(s: State) -> bool {
+    for p in s.site.chat_presets { if !p.url.trim().is_empty() && link_kind(p.url) != LinkKind.Fluent { return true } }
+    false
+}
+
+/// Whether people can sign in with this service, and the name to show for it.
+pub fn State.service_on(s: State, i: u32) -> bool {
+    match i {
+        0 => s.site.github_oauth,
+        1 => s.site.discord_oauth,
+        2 => s.site.oidc_enabled,
+        3 => s.site.linuxdo_oauth,
+        4 => s.site.telegram_oauth,
+        5 => s.site.wechat_login,
+        _ => i >= REALMS && (i - REALMS).to_u64() < s.site.custom_oauth_providers.len(),
+    }
+}
+
+/// The services that are on, in the order of `builtin`, and then those the root account added.
+pub fn State.services(s: State, builtin: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in builtin { if s.service_on(i) { out.push(i) } }
+    for n in 0..s.site.custom_oauth_providers.len() { out.push(REALMS + n.to_u32()) }
+    out
+}
+
+/// The service's name in addresses.
+pub fn State.service_slug(s: State, i: u32) -> str {
+    if i < 6 { return SERVICES[i.to_u64()].0.clone() }
+    if i >= REALMS && s.service_on(i) { return s.site.custom_oauth_providers[(i - REALMS).to_u64()].slug.clone() }
+    s.door.slug.clone()
+}
+
+/// The place of a service, by its name in addresses.
+pub fn State.service_at(s: State, slug: str) -> u32 {
+    for i in 0..SERVICES.len() { if SERVICES[i].0 == slug { return i.to_u32() } }
+    for n in 0..s.site.custom_oauth_providers.len() { if s.site.custom_oauth_providers[n].slug == slug { return REALMS + n.to_u32() } }
+    STRANGE
+}
+
+/// What follows `/oauth/` in an address, when a service may be called that.
+priv fn slug_in(path: str) -> str {
+    if !path.starts_with("/oauth/") { return "" }
+    let name = path[7..path.len()].clone()
+    for b in std.bytes.of_str(name) { if !((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45) { return "" } }
+    name
+}
+
+pub fn State.service_name(s: State, i: u32) -> str {
+    if i == 2 && !s.site.oidc_display_name.trim().is_empty() { return s.site.oidc_display_name.trim().clone() }
+    if i < 6 { return SERVICES[i.to_u64()].1.clone() }
+    if s.service_on(i) { s.site.custom_oauth_providers[(i - REALMS).to_u64()].name.clone() } else { "account" }
+}
+
+/// The domains of passkeys that fit the address of this page.
+pub fn State.pass_domains(s: State) -> Vec<str> {
+    let host = host_of(s.origin).lower()
+    let out: Vec<str> = []
+    for d in if s.pass.domains.is_empty() { s.site.passkey_rp_ids.clone() } else { s.pass.domains.clone() } {
+        let one = d.lower()
+        if host == one || host.ends_with(".$one") { out.push(d.clone()) }
+    }
+    out
+}
+
+pub fn State.pass_domain(s: State) -> str {
+    let all = s.pass_domains()
+    for want in [s.pass.picked.clone(), s.pass.using.clone()] { if all.contains(want.clone()) { return want.clone() } }
+    if all.is_empty() { "" } else { all[0].clone() }
+}
+
+/// `example.com`, from an address.
+pub fn host_of(url: str) -> str {
+    let from = if (try url.find("://")).ok() is .Some(i) { i + 3 } else { 0 }
+    let rest = url[from..url.len()].clone()
+    let end = rest.find("/") ?? rest.len()
+    let host = rest[0..end].clone()
+    let port = host.find(":") ?? host.len()
+    host[0..port].clone()
+}
+
+/// Whether requests that Turnstile guards can go out now.
+pub fn State.is_proven(s: State) -> bool {
+    !s.site.turnstile_check || (!s.site.turnstile_site_key.is_empty() && !s.guard.token.is_empty())
+}
+
+pub fn State.any_service(s: State) -> bool {
+    !s.services([5, 0, 1, 2, 3, 4]).is_empty()
+}
+
+/// The page of the service that asks for permission, coming back with `state`.
+pub fn State.service_url(s: State, i: u32, state: str) -> str {
+    let site = s.site
+    let back = web.percent_encode("${s.origin}/oauth/${s.service_slug(i)}")
+    let state = web.percent_encode(state)
+    match i {
+        0 => "https://github.com/login/oauth/authorize?client_id=${web.percent_encode(site.github_client_id)}&state=$state&scope=user:email",
+        1 => "https://discord.com/oauth2/authorize?client_id=${web.percent_encode(site.discord_client_id)}&redirect_uri=$back&response_type=code&scope=identify+openid&state=$state",
+        2 => "${site.oidc_authorization_endpoint}?client_id=${web.percent_encode(site.oidc_client_id)}&redirect_uri=$back&response_type=code&scope=openid%20profile%20email&state=$state",
+        3 => "https://connect.linux.do/oauth2/authorize?response_type=code&client_id=${web.percent_encode(site.linuxdo_client_id)}&state=$state",
+        _ => {
+            if i < REALMS || !s.service_on(i) { return "" }
+            let r = site.custom_oauth_providers[(i - REALMS).to_u64()]
+            let scope = if r.scopes.is_empty() { "" } else { "&scope=${web.percent_encode(r.scopes)}" }
+            "${r.authorization_endpoint}${if r.authorization_endpoint.contains("?") { "&" } else { "?" }}client_id=${web.percent_encode(r.client_id)}&redirect_uri=$back&response_type=code&state=$state$scope"
+        }
+    }
+}
+
+pub fn State.home(s: State) -> Route { .Overview }

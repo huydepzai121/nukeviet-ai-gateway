@@ -1,0 +1,1368 @@
+/// The page "Request processing": what it keeps, how the settings of a plugin become boxes and back, and what it asks.
+namespace console
+
+// ── The settings of a plugin ─────────────────────────────────────────────────
+
+/// How one setting is edited.
+@derive(Copy, Eq, Show)
+pub enum SvKind { Flag, Choice, Choices, Lines, Rows, Values, Json, Bytes, Number, Text, Area }
+
+/// One setting as the plugin describes it. Texts and values are still JSON.
+pub struct SvSpec {
+    pub name: str = "", pub title: str = "", pub about: str = "", pub kind: SvKind = .Text,
+    pub options: Vec<(str, str)> = [],
+    pub fallback: str = "", pub example: str = "", pub format: str = "", pub unit: str = "",
+    pub least: str = "", pub most: str = "", pub short: i64 = -1, pub long: i64 = -1, pub many: i64 = -1,
+    pub whole: bool = false, pub needed: bool = false,
+    /// Shown only while other settings have one of these values.
+    pub when: Vec<(str, Vec<str>)> = [],
+    pub items: Vec<SvSpec> = [], pub item_title: str = "",
+}
+
+/// What stands in the box of a setting. Half-typed text stays as it was typed.
+pub struct SvValue { pub text: str = "", pub unit: i64 = 1, pub on: bool = false, pub picked: Vec<str> = [], pub rows: Vec<SvRow> = [] }
+/// A line of a list. Its key stays the same when lines move.
+pub struct SvRow { pub key: i64, pub cells: Vec<SvValue> }
+
+/// A box: the setting, and for a list the key of the line and the place in it.
+@derive(Copy, Eq, Show)
+pub struct SvAt { pub field: u32, pub row: i64, pub cell: u32 }
+
+pub struct SvProblem { pub at: SvAt, pub text: str, pub value: str }
+
+pub const SV_UNITS: [(str, i64); 3] = [("B", 1), ("KB", 1000), ("MB", 1_000_000)]
+
+pub fn sv_specs(schema: str) -> Vec<SvSpec> {
+    let out: Vec<SvSpec> = []
+    if !schema.starts_with("{") { return out }
+    let b = bag(schema)
+    let needed = b.texts("required")
+    for (name, raw) in bag(b.raw("properties")).fields { out.push(sv_spec(name, raw, needed.contains(name))) }
+    out
+}
+
+priv fn sv_whole(raw: str) -> i64 { std.num.parse_i64(raw) ?? -1 }
+
+priv fn sv_flat(kind: str) -> bool { !kind.is_empty() && kind != "array" && kind != "object" }
+
+priv fn sv_named(values: str, titles: str) -> Vec<(str, str)> {
+    let names = json_items(titles)
+    let out: Vec<(str, str)> = []
+    let i: u64 = 0
+    for one in json_items(values) {
+        out.push((one.clone(), if i < names.len() { names[i].clone() } else { "" }))
+        i += 1
+    }
+    out
+}
+
+priv fn sv_spec(name: str, raw: str, needed: bool) -> SvSpec {
+    let b = bag(raw)
+    let kind = b.text("type")
+    let format = b.text("format")
+    let unit = b.text("unit")
+    let items = bag(b.raw("items"))
+    let below = bag(b.raw("additionalProperties")).text("type")
+    let options = sv_named(b.raw("enum"), b.raw("enumTitles"))
+    let inside: Vec<SvSpec> = []
+    let as_kind: SvKind = .Json
+    if kind == "boolean" { as_kind = .Flag }
+    else if !options.is_empty() && kind != "array" && kind != "object" { as_kind = .Choice }
+    else if kind == "number" || kind == "integer" { as_kind = if unit == "byte" { .Bytes } else { .Number } }
+    else if kind == "string" { as_kind = if format == "textarea" || format == "keywords" { .Area } else { .Text } }
+    else if kind == "array" && items.text("type") == "string" {
+        options = sv_named(items.raw("enum"), items.raw("enumTitles"))
+        as_kind = if options.is_empty() { .Lines } else { .Choices }
+    }
+    else if kind == "array" && items.text("type") == "object" {
+        let flat = true
+        for (_, f) in bag(items.raw("properties")).fields { if !sv_flat(bag(f).text("type")) { flat = false } }
+        if flat {
+            inside = sv_specs(b.raw("items"))
+            if !inside.is_empty() { as_kind = .Rows }
+        }
+    }
+    else if kind == "object" && b.raw("properties").is_empty() && sv_flat(below) {
+        inside = [SvSpec { name: "model", title: "\"Model\"", needed: true }, sv_spec("value", b.raw("additionalProperties"), true)]
+        as_kind = .Values
+    }
+    let when: Vec<(str, Vec<str>)> = []
+    for (other, values) in bag(b.raw("visibleWhen")).fields { when.push((other.clone(), json_items(values))) }
+    let examples = json_items(b.raw("examples"))
+    SvSpec {
+        name: name.clone(), title: b.raw("title"), about: b.raw("description"), kind: as_kind, options, fallback: b.raw("default"),
+        example: if examples.is_empty() { "" } else { examples[0].clone() }, format, unit, least: b.raw("minimum"), most: b.raw("maximum"),
+        short: sv_whole(b.raw("minLength")), long: sv_whole(b.raw("maxLength")), many: sv_whole(b.raw("maxItems")),
+        whole: kind == "integer", needed, when, items: inside, item_title: items.raw("title"),
+    }
+}
+
+/// A value as text: a JSON text without its quotes, anything else as it stands.
+pub fn sv_plain(raw: str) -> str { if raw.starts_with("\"") { json_string(raw) } else { raw.clone() } }
+
+/// The values a new instance, or a new line, starts with.
+pub fn sv_defaults(specs: [SvSpec]) -> str {
+    let out: Vec<(str, str)> = []
+    for f in specs { if !f.fallback.is_empty() { out.push((f.name.clone(), f.fallback.clone())) } }
+    json_object(out)
+}
+
+pub fn sv_draft(specs: [SvSpec], config: str, mut seed: i64) -> Vec<SvValue> {
+    let b = bag(config)
+    let out: Vec<SvValue> = []
+    for f in specs { out.push(sv_value(f, b.raw(f.name), mut seed)) }
+    out
+}
+
+priv fn sv_value(f: SvSpec, raw: str, mut seed: i64) -> SvValue {
+    let v = SvValue {}
+    match f.kind {
+        .Flag => v.on = raw == "true",
+        .Choice => v.text = raw.clone(),
+        .Choices => for one in json_items(raw) { v.picked.push(sv_plain(one)) },
+        .Lines => {
+            let lines: Vec<str> = []
+            for one in json_items(raw) { lines.push(sv_plain(one)) }
+            v.text = joined(lines, "\n")
+        }
+        .Rows => for one in json_items(raw) {
+            seed += 1
+            let key = seed
+            v.rows.push(SvRow { key, cells: sv_draft(f.items, one, mut seed) })
+        },
+        .Values => if raw.starts_with("{") {
+            for (model, one) in bag(raw).fields {
+                seed += 1
+                v.rows.push(SvRow { key: seed, cells: [SvValue { text: model.clone() }, sv_value(f.items[1], one, mut seed)] })
+            }
+        },
+        .Json => v.text = if raw.is_empty() { "" } else { pretty_json(raw) },
+        .Bytes => {
+            v.unit = 1000
+            if (try std.num.parse_i64(raw)).ok() is .Some(n) {
+                v.unit = 1
+                if n != 0 { for (_, scale) in SV_UNITS { if n % scale == 0 { v.unit = scale } } }
+                v.text = "${n / v.unit}"
+            }
+        }
+        _ => v.text = sv_plain(raw),
+    }
+    v
+}
+
+/// The value a box stands for while others look at it; an empty one counts as its default.
+priv fn sv_now(f: SvSpec, v: SvValue) -> str {
+    let now = match f.kind {
+        .Flag => "${v.on}",
+        .Choice => v.text.clone(),
+        .Number => v.text.trim().clone(),
+        _ => if v.text.is_empty() { "" } else { json_text(v.text) },
+    }
+    if now.is_empty() { f.fallback.clone() } else { now }
+}
+
+pub fn sv_shown(specs: [SvSpec], i: u64, draft: [SvValue]) -> bool {
+    for (other, values) in specs[i].when {
+        let now = ""
+        for j in 0..specs.len() { if specs[j].name == other { now = sv_now(specs[j], draft[j]) } }
+        if !values.contains(now) { return false }
+    }
+    true
+}
+
+/// A number of bytes in steps of a thousand.
+pub fn sv_bytes(bytes: f64) -> str {
+    let x = bytes
+    let at: u64 = 0
+    while x >= 1000.0 && at < 4 { x = x / 1000.0; at += 1 }
+    "${trim_decimal(x, 1)} ${["B", "KB", "MB", "GB", "TB"][at]}"
+}
+
+priv fn sv_address(text: str) -> bool {
+    let rest = if text.starts_with("https://") { text[8..text.len()].clone() } else if text.starts_with("http://") { text[7..text.len()].clone() } else { return false }
+    if rest.contains("#") || rest.contains(" ") { return false }
+    let host = rest.split("/")[0].split("?")[0].clone()
+    !host.is_empty() && !host.contains("@") && !host.starts_with(":")
+}
+
+/// Reads the text of a box: its value as JSON, or what is wrong with it and the number that goes into that sentence.
+priv fn sv_read_text(f: SvSpec, v: SvValue) -> (str, str, str) {
+    if f.kind == SvKind.Json { return if is_json(v.text) { (v.text.trim().clone(), "", "") } else { ("", "Invalid JSON", "") } }
+    if f.kind != SvKind.Number && f.kind != SvKind.Bytes {
+        if f.format == "url" && !sv_address(v.text) { return ("", "Enter a full address starting with http:// or https://", "") }
+        if f.short >= 0 || (f.long >= 0 && v.text.len().to_i64() > f.long) {
+            let n: i64 = 0
+            for _ in v.text.chars() { n += 1 }
+            if f.long >= 0 && n > f.long { return ("", "Enter at most {{count}} characters", "${f.long}") }
+            if n < f.short { return ("", "Enter at least {{count}} characters", "${f.short}") }
+        }
+        return (json_text(v.text), "", "")
+    }
+    let .Some(typed) = (try std.num.parse_f64(v.text.trim())).ok() else { return ("", "Enter a number", "") }
+    let n = if f.kind == SvKind.Bytes { typed * v.unit.to_f64() } else { typed }
+    let round = n.to_i64()
+    let even = round.to_f64() == n
+    if f.whole && !even { return ("", "Enter a whole number", "") }
+    for (raw, text) in [(f.least.clone(), "Enter at least {{value}}"), (f.most.clone(), "Enter at most {{value}}")] {
+        let .Some(edge) = (try std.num.parse_f64(raw)).ok() else { continue }
+        let past = if text == "Enter at least {{value}}" { n < edge } else { n > edge }
+        if past { return ("", text.clone(), if f.kind == SvKind.Bytes { sv_bytes(edge) } else { raw.clone() }) }
+    }
+    (if even { "$round" } else { "$n" }, "", "")
+}
+
+/// The draft as the settings that are saved. What the browser can tell is wrong lands in `problems`; hidden settings are kept and not checked.
+pub fn sv_config(specs: [SvSpec], draft: [SvValue], field: i64, row: i64, mut problems: Vec<SvProblem>) -> str {
+    let out: Vec<(str, str)> = []
+    for i in 0..specs.len() {
+        let f = specs[i]
+        let v = draft[i]
+        let at = if field < 0 { SvAt { field: i.to_u32(), row: 0, cell: 0 } } else { SvAt { field: field.to_u32(), row, cell: i.to_u32() } }
+        let found: Vec<SvProblem> = []
+        let empty = false
+        match f.kind {
+            .Flag => out.push((f.name.clone(), "${v.on}")),
+            .Choices => out.push((f.name.clone(), sv_texts(v.picked))),
+            .Choice => { empty = v.text.is_empty() || v.text == "\"\""; if !empty { out.push((f.name.clone(), v.text.clone())) } }
+            .Lines => {
+                let lines: Vec<str> = []
+                for one in v.text.split("\n") { if !one.trim().is_empty() { lines.push(one.trim().clone()) } }
+                if !lines.is_empty() { out.push((f.name.clone(), sv_texts(lines))) }
+            }
+            .Rows => {
+                let rows: Vec<str> = []
+                for r in v.rows { rows.push(sv_config(f.items, r.cells, i.to_i64(), r.key, mut found)) }
+                out.push((f.name.clone(), "[${joined(rows, ",")}]"))
+            }
+            .Values => {
+                let pairs: Vec<(str, str)> = []
+                let seen: Vec<str> = []
+                for r in v.rows {
+                    let one = bag(sv_config(f.items, r.cells, i.to_i64(), r.key, mut found))
+                    let model = one.text("model")
+                    if model.is_empty() || one.raw("value").is_empty() { continue }
+                    if seen.contains(model) { found.push(SvProblem { at: SvAt { field: i.to_u32(), row: r.key, cell: 0 }, text: "This model is already set", value: "" }); continue }
+                    seen.push(model.clone())
+                    pairs.push((model, one.raw("value")))
+                }
+                if !pairs.is_empty() { out.push((f.name.clone(), json_object(pairs))) }
+            }
+            _ => {
+                empty = v.text.trim().is_empty()
+                if !empty {
+                    let (value, text, more) = sv_read_text(f, v)
+                    if text.is_empty() { out.push((f.name.clone(), value)) } else { found.push(SvProblem { at, text, value: more }) }
+                }
+            }
+        }
+        if empty && f.needed { found.push(SvProblem { at, text: "This field is required", value: "" }) }
+        if sv_shown(specs, i, draft) { for p in found { problems.push(p.clone()) } }
+    }
+    json_object(out)
+}
+
+priv fn sv_texts(list: [str]) -> str {
+    let out: Vec<str> = []
+    for one in list { out.push(json_text(one)) }
+    "[${joined(out, ",")}]"
+}
+
+/// Whether a setting stands beside its title on one line.
+pub fn SvSpec.inline(f: SvSpec) -> bool {
+    match f.kind {
+        .Text => f.format != "url" && f.format != "regex" && f.long >= 0 && f.long <= 128,
+        .Flag | .Choice | .Number | .Bytes => true,
+        _ => false,
+    }
+}
+
+/// A list whose lines have a few short settings is edited as a table.
+pub fn SvSpec.table(f: SvSpec) -> bool {
+    if f.items.is_empty() || f.items.len() > 4 { return false }
+    for one in f.items {
+        let fits = match one.kind { .Text => one.format != "url" && one.format != "password", .Flag | .Choice | .Number => true, _ => false }
+        if !fits { return false }
+    }
+    true
+}
+
+priv fn SvSpec.lengthy(f: SvSpec) -> bool { f.format == "regex" || f.long < 0 || f.long > 64 }
+
+pub fn SvSpec.columns(f: SvSpec) -> str {
+    let out = "grid-template-columns:"
+    for one in f.items {
+        out.push(match one.kind { .Flag => " auto", .Choice => " 8.5rem", .Number => " 6.5rem", _ => if one.lengthy() { " minmax(8rem, 2fr)" } else { " minmax(6rem, 1fr)" } })
+    }
+    "$out auto;"
+}
+
+/// Whether a setting takes the whole width of the card of a line.
+pub fn SvSpec.wide(f: SvSpec) -> bool {
+    match f.kind { .Area | .Lines | .Json | .Choices => true, .Text => f.format == "url" || f.lengthy(), _ => false }
+}
+
+/// A small range of whole numbers is chosen on a scale.
+pub fn SvSpec.scale(f: SvSpec) -> Option<(i64, i64)> {
+    if !f.whole || f.kind != SvKind.Number || f.least.is_empty() || f.most.is_empty() { return .None }
+    let low = std.num.parse_i64(f.least) ?? return .None
+    let high = std.num.parse_i64(f.most) ?? return .None
+    if high - low <= 100 { .Some((low, high)) } else { .None }
+}
+
+/// The example shown in an empty box.
+pub fn SvSpec.hint(f: SvSpec) -> str {
+    let raw = if f.example.is_empty() && f.format == "url" { f.fallback.clone() } else { f.example.clone() }
+    if raw.is_empty() || f.kind == SvKind.Choice { return "" }
+    if f.kind == SvKind.Lines && raw.starts_with("[") {
+        let lines: Vec<str> = []
+        for one in json_items(raw) { lines.push(sv_plain(one)) }
+        return joined(lines, "\n")
+    }
+    if f.kind == SvKind.Bytes { return sv_bytes(std.num.parse_f64(raw) ?? 0.0) }
+    if raw.starts_with("{") || raw.starts_with("[") { return pretty_json(raw) }
+    sv_plain(raw)
+}
+
+pub fn SvSpec.unit_word(f: SvSpec) -> str { match f.unit { "pixel" => "px", "character" => "characters", "second" => "seconds", _ => "" } }
+
+priv fn State.sv_edge(s: State, f: SvSpec, raw: str) -> str {
+    let n = std.num.parse_f64(raw) ?? 0.0
+    if f.unit == "byte" { return sv_bytes(n) }
+    let text = if n.to_i64().to_f64() == n { grouped(n.to_i64()) } else { raw.clone() }
+    if f.unit_word().is_empty() { text } else { "$text ${s.tr(f.unit_word())}" }
+}
+
+/// The sentence about the numbers that are allowed.
+pub fn State.sv_range(s: State, f: SvSpec) -> str {
+    if (f.kind != SvKind.Number && f.kind != SvKind.Bytes) || f.scale() is .Some(_) { return "" }
+    if !f.least.is_empty() && !f.most.is_empty() { return s.say("Allowed range: {{min}} to {{max}}", [("min", s.sv_edge(f, f.least)), ("max", s.sv_edge(f, f.most))]) }
+    if !f.most.is_empty() { return s.say("At most {{value}}", [("value", s.sv_edge(f, f.most))]) }
+    if (std.num.parse_f64(f.least) ?? 0.0) > 0.0 { return s.say("At least {{value}}", [("value", s.sv_edge(f, f.least))]) }
+    ""
+}
+
+pub fn State.sv_title(s: State, f: SvSpec) -> str {
+    let own = s.worded(f.title)
+    if own.is_empty() { f.name.clone() } else { own }
+}
+
+/// What a line of a list is called.
+pub fn State.sv_item(s: State, f: SvSpec) -> str {
+    let own = if f.kind == SvKind.Values { "" } else { s.worded(f.item_title) }
+    if own.is_empty() { s.sv_title(f) } else { own }
+}
+
+pub fn State.sv_option(s: State, f: SvSpec, raw: str) -> str {
+    for (value, title) in f.options {
+        if value.clone() == raw { let own = s.worded(title); return if own.is_empty() { sv_plain(raw) } else { own } }
+    }
+    sv_plain(raw)
+}
+
+// ── What the page keeps ──────────────────────────────────────────────────────
+
+/// A saved instance. Its settings and its place stay JSON.
+pub struct SieveRow {
+    pub id: str = "", pub name: str = "", pub plugin: str = "", pub enabled: bool = true, pub global: bool = false,
+    pub groups: Vec<str> = [], pub models: Vec<str> = [], pub config: str = "{}", pub hash: str = "", pub scope: str = "",
+}
+
+priv fn read_sieve(raw: str) -> SieveRow {
+    let b = bag(raw)
+    let config = b.raw("config")
+    SieveRow {
+        id: b.text("id"), name: b.text("name"), plugin: b.text("plugin"), enabled: b.on("enabled"), global: b.on("global"),
+        groups: b.texts("groups"), models: b.texts("models"), config: if config.is_empty() { "{}" } else { config }, hash: b.text("media_read_hash"), scope: b.raw("plugin_scope"),
+    }
+}
+
+pub fn SieveRow.json(r: SieveRow) -> str {
+    let out = [
+        ("id", json_text(r.id)), ("name", json_text(r.name)), ("plugin", json_text(r.plugin)), ("enabled", "${r.enabled}"), ("global", "${r.global}"),
+        ("groups", sv_texts(r.groups)), ("models", sv_texts(r.models)), ("config", r.config.clone()),
+    ].to_vec()
+    if !r.hash.is_empty() { out.push(("media_read_hash", json_text(r.hash))) }
+    if !r.scope.is_empty() { out.push(("plugin_scope", r.scope.clone())) }
+    json_object(out)
+}
+
+/// The place a plugin suggests: models and kinds of channels.
+pub struct SvPlace { pub models: Vec<str> = [], pub kinds: Vec<i64> = [] }
+
+priv fn read_place(raw: str) -> SvPlace {
+    let b = bag(raw)
+    SvPlace { models: b.texts("models"), kinds: whole_numbers(if b.raw("channel_types").is_empty() { b.raw("channelTypes") } else { b.raw("channel_types") }) }
+}
+
+/// "" when the plugin suggests nothing.
+priv fn SvPlace.json(p: SvPlace) -> str {
+    if p.models.is_empty() && p.kinds.is_empty() { return "" }
+    let kinds: Vec<str> = []
+    for k in p.kinds { kinds.push("$k") }
+    json_object([("models", sv_texts(p.models)), ("channel_types", "[${joined(kinds, ",")}]")])
+}
+
+priv fn SvPlace.same_as(a: SvPlace, b: SvPlace) -> bool {
+    if a.models.len() != b.models.len() || a.kinds.len() != b.kinds.len() { return false }
+    for m in a.models { if !b.models.contains(m) { return false } }
+    for k in a.kinds { if !b.kinds.contains(k) { return false } }
+    true
+}
+
+/// A plugin that works on requests.
+pub struct SvPlugin {
+    /// Its key, name, picture and stages, as the page "Plugins" keeps them.
+    pub row: GearRow = GearRow {},
+    pub about: str = "", pub optional: bool = false, pub schema: str = "", pub samples: Vec<str> = [], pub place: str = "",
+}
+
+priv fn read_sv_plugins(body: str) -> Vec<SvPlugin> {
+    let out: Vec<SvPlugin> = []
+    for raw in json_items(raw_part(body, "data")) {
+        let b = bag(raw)
+        if !b.on("transform") { continue }
+        out.push(SvPlugin {
+            row: GearRow { key: b.text("key"), name: b.text("name"), names: b.raw("name_i18n"), icon: b.text("icon"), has_icon: b.on("hasIcon"), stages: b.texts("transform_hooks") },
+            about: b.raw("description"), optional: b.on("optional"), schema: b.raw("configSchema"), samples: json_items(b.raw("samples")), place: read_place(b.raw("scope")).json(),
+        })
+    }
+    out
+}
+
+/// Which requests an instance works on besides those of the channels that add it.
+@derive(Copy, Eq, Show)
+pub enum SvScope { Plugin, All, Groups, Channels }
+
+/// The formats a request can be tried in: what the gateway calls it, its label and a model.
+pub const SV_FORMATS: [(str, str, str); 4] = [
+    ("openai", "OpenAI Chat Completions", "gpt-4.1-mini"), ("openai_responses", "OpenAI Responses", "gpt-4.1-mini"),
+    ("claude", "Claude Messages", "claude-sonnet-4-5"), ("gemini", "Gemini", "gemini-2.5-flash"),
+]
+priv const SV_EFFORTS: [(str, str); 7] = [("none", "Off"), ("minimal", "Minimal"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"), ("max", "Max")]
+
+pub fn effort_word(effort: str) -> str {
+    for (k, name) in SV_EFFORTS { if k.clone() == effort { return name.clone() } }
+    effort.clone()
+}
+
+priv fn sv_path(format: str, model: str) -> str {
+    match format { "openai_responses" => "/v1/responses", "claude" => "/v1/messages", "gemini" => "/v1beta/models/$model:generateContent", _ => "/v1/chat/completions" }
+}
+
+/// A request in each format to start from.
+priv fn sv_example(format: u64, model: str) -> str {
+    let ask = "My email is alice@example.com. Summarize the attached sales notes in three bullet points."
+    let rule = "You are a concise assistant."
+    let m = json_text(model)
+    pretty_json(match format {
+        1 => "{\"model\":$m,\"instructions\":\"$rule\",\"input\":[{\"role\":\"user\",\"content\":\"$ask\"}],\"reasoning\":{\"effort\":\"low\"}}",
+        2 => "{\"model\":$m,\"max_tokens\":1024,\"system\":\"$rule\",\"messages\":[{\"role\":\"user\",\"content\":\"$ask\"}]}",
+        3 => "{\"systemInstruction\":{\"parts\":[{\"text\":\"$rule\"}]},\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"$ask\"}]}],\"generationConfig\":{\"maxOutputTokens\":1024}}",
+        _ => "{\"model\":$m,\"messages\":[{\"role\":\"system\",\"content\":\"$rule\"},{\"role\":\"user\",\"content\":\"$ask\"}],\"stream\":false}",
+    })
+}
+
+/// A text before and after, as runs that both share ('='), only the first has ('-') or only the second has ('+').
+/// Texts too long to compare have one '<' and one '>'.
+pub struct SvChange { pub reply: bool, pub parts: Vec<(str, str)> }
+
+pub struct SvTry {
+    pub paste: bool = false, pub sample: u64 = 0, pub format: u64 = 0, pub pasted: str = "", pub reply: str = "",
+    /// What is wrong with the pasted request.
+    pub wrong: str = "",
+    pub busy: bool = false, pub problem: str = "",
+    /// What was sent, the instance it ran with and the answer, "" before the first.
+    pub sent: str = "", pub sent_reply: str = "", pub with: str = "", pub result: str = "", pub changes: Vec<SvChange> = [],
+}
+
+pub struct SvDry {
+    pub format: u64 = 0, pub model: str = "gpt-4.1-mini", pub group: str = "", pub channel: str = "", pub body: str = "",
+    pub wrong: str = "", pub busy: bool = false, pub problem: str = "", pub sent: str = "", pub result: str = "", pub lines: Option<Vec<DiffLine>> = .None, pub long: bool = false,
+}
+
+pub struct SieveDesk {
+    pub list: Vec<SieveRow> = [], pub ready: bool = false, pub problem: str = "",
+    pub plugins: Vec<SvPlugin> = [], pub plugins_ready: bool = false, pub offers: Vec<str> = [],
+    /// Saving from the list, or from the editor.
+    pub saving: bool = false, pub keeping: bool = false,
+    /// The instance in the editor, or -1 for a new one, and its boxes.
+    pub at: i64 = -1, pub plugin: str = "", pub name: str = "", pub renaming: bool = false, pub on: bool = true, pub hash: str = "",
+    pub scope: SvScope = .All, pub groups: Vec<str> = [], pub models: Vec<str> = [], pub chosen: bool = false, pub all_chips: bool = false,
+    pub specs: Vec<SvSpec> = [], pub draft: Vec<SvValue> = [], pub seed: i64 = 0,
+    /// Boxes already typed in show what is wrong with them; the rest once a save was tried.
+    pub touched: Vec<SvAt> = [], pub tried: bool = false, pub refusal: str = "",
+    pub group_word: str = "", pub model_word: str = "",
+    pub trial: SvTry = SvTry {}, pub dry: SvDry = SvDry {},
+}
+
+pub fn SieveDesk.find(d: SieveDesk, key: str) -> Option<u64> {
+    for i in 0..d.plugins.len() { if d.plugins[i].row.key == key { return .Some(i) } }
+    .None
+}
+
+/// The plugin of a row for its picture and name, also one that is gone.
+pub fn SieveDesk.row_of(d: SieveDesk, key: str) -> GearRow {
+    if d.find(key) is .Some(i) { d.plugins[i].row.clone() } else { GearRow { key: key.clone(), name: key.clone() } }
+}
+
+/// The instance a channel names, when it still exists.
+pub fn SieveDesk.by_id(d: SieveDesk, id: str) -> Option<SieveRow> {
+    for r in d.list { if r.id == id { return .Some(r.clone()) } }
+    .None
+}
+
+/// Whether a plugin brought a picture.
+pub fn SieveDesk.pictured(d: SieveDesk, key: str) -> bool { d.row_of(key).has_icon }
+
+/// The name of the plugin an instance is made of.
+pub fn State.sieve_maker(s: State, r: SieveRow) -> str { s.gear_name(s.sieves.row_of(r.plugin)) }
+
+pub fn SieveDesk.used(d: SieveDesk, key: str) -> i64 {
+    let n: i64 = 0
+    for r in d.list { if r.plugin == key { n += 1 } }
+    n
+}
+
+/// The place that saving confirms: the one the plugin suggests now, or the one confirmed before.
+pub fn SieveDesk.place(d: SieveDesk) -> str {
+    if d.find(d.plugin) is .Some(i) { if !d.plugins[i].place.is_empty() { return d.plugins[i].place.clone() } }
+    d.old_place()
+}
+
+pub fn SieveDesk.old_place(d: SieveDesk) -> str { if d.at >= 0 { d.list[d.at.to_u64()].scope.clone() } else { "" } }
+
+pub fn SieveDesk.follows(d: SieveDesk) -> bool { d.scope == SvScope.Plugin && !d.place().is_empty() }
+
+/// Whether an instance confirmed another place than the plugin suggests now.
+pub fn SieveDesk.moved(d: SieveDesk, r: SieveRow) -> bool {
+    if r.scope.is_empty() { return false }
+    let .Some(i) = d.find(r.plugin) else { return false }
+    d.plugins[i].place.is_empty() || !read_place(r.scope).same_as(read_place(d.plugins[i].place))
+}
+
+pub fn SieveDesk.place_gone(d: SieveDesk) -> bool { if d.find(d.plugin) is .Some(i) { d.plugins[i].place.is_empty() } else { false } }
+
+pub fn SieveDesk.problems(d: SieveDesk) -> Vec<SvProblem> {
+    let out: Vec<SvProblem> = []
+    let _ = sv_config(d.specs, d.draft, -1, 0, mut out)
+    out
+}
+
+/// What to say under a box, once it is time to.
+pub fn State.sv_wrong(s: State, at: SvAt) -> str {
+    let d = s.sieves
+    if !d.tried && !d.touched.contains(at) { return "" }
+    for p in d.problems() { if p.at == at { return s.say(p.text, [("count", p.value.clone()), ("value", p.value.clone())]) } }
+    ""
+}
+
+/// A rule with nothing after `re:`.
+pub fn SieveDesk.empty_rule(d: SieveDesk) -> bool { !d.follows() && d.chosen && d.models.contains("re:") }
+
+/// The instance as it stands in the editor.
+priv fn State.sieve_now(s: State, config: str) -> SieveRow {
+    let d = s.sieves
+    let name = if d.name.trim().is_empty() { s.gear_name(d.row_of(d.plugin)) } else { d.name.trim() }
+    let follows = d.follows()
+    SieveRow {
+        id: if d.at >= 0 { d.list[d.at.to_u64()].id.clone() } else { "" }, name, plugin: d.plugin.clone(), enabled: d.on, config: config.clone(), hash: d.hash.clone(),
+        global: !follows && d.scope == SvScope.All, groups: if d.scope == SvScope.Groups { d.groups.clone() } else { [] },
+        models: if !follows && d.chosen { d.models.clone() } else { [] }, scope: if follows { d.place() } else { "" },
+    }
+}
+
+/// The instance to try, or "" while a setting is wrong.
+pub fn State.sieve_try(s: State) -> str {
+    let wrong: Vec<SvProblem> = []
+    let config = sv_config(s.sieves.specs, s.sieves.draft, -1, 0, mut wrong)
+    if wrong.is_empty() { s.sieve_now(config).json() } else { "" }
+}
+
+// ── Samples and results ──────────────────────────────────────────────────────
+
+priv const SV_REPLY_TEXT: str = "Yes, the soft colors and wide frame suit a phone wallpaper. I sent the full answer to alex@example.com; call +14155550123 if you would like a different crop."
+priv const SV_ASK_TEXT: str = "Would this photo work as a phone wallpaper? Email the answer to alex@example.com, or call +14155550123 if anything is unclear."
+/// Stands in a sample for a picture that the original draws; this page leaves it out.
+priv const SV_PICTURE: str = "\"[sample-image]\""
+
+priv fn main_language(tag: str) -> str {
+    let low = tag.trim().lower()
+    if low.starts_with("zh") { "zh" } else { low.replace("_", "-").split("-")[0].clone() }
+}
+
+/// The samples in the language of the page, or those for any language and the English ones.
+pub fn State.sv_samples(s: State, p: SvPlugin) -> Vec<str> {
+    let main = main_language(s.lang)
+    let own: Vec<str> = []
+    let any: Vec<str> = []
+    let en: Vec<str> = []
+    for one in p.samples {
+        let lang = bag(one).text("lang")
+        if lang.is_empty() { any.push(one.clone()) } else if main_language(lang) == main { own.push(one.clone()) } else if main_language(lang) == "en" { en.push(one.clone()) }
+    }
+    if !own.is_empty() { return own }
+    for one in en { any.push(one.clone()) }
+    if any.is_empty() { any.push("{\"name\":\"\",\"format\":\"openai\",\"body\":{\"model\":\"gpt-4.1-mini\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${json_text(s.tr(SV_ASK_TEXT))}}]}]}}") }
+    any
+}
+
+priv fn without_picture(raw: str) -> str {
+    if !raw.contains("[sample-image]") { return raw.clone() }
+    if raw.starts_with("[") {
+        let out: Vec<str> = []
+        for one in json_items(raw) { if one != SV_PICTURE { out.push(without_picture(one)) } }
+        return "[${joined(out, ",")}]"
+    }
+    if raw.starts_with("{") {
+        let out: Vec<(str, str)> = []
+        for (k, v) in bag(raw).fields { out.push((k.clone(), without_picture(v))) }
+        return json_object(out)
+    }
+    raw.clone()
+}
+
+pub fn sv_sample_body(sample: str) -> str { without_picture(bag(sample).raw("body")) }
+
+/// The texts of a request in their order.
+pub fn sv_told(raw: str, member: str, mut out: Vec<str>) {
+    if raw.starts_with("\"") {
+        let text = json_string(raw)
+        if (member == "text" || member == "content" || member == "input" || member == "system" || member == "instructions") && !text.trim().is_empty() { out.push(text) }
+    } else if raw.starts_with("[") { for one in json_items(raw) { sv_told(one, member, mut out) } }
+    else if raw.starts_with("{") { for (k, v) in bag(raw).fields { sv_told(v, k, mut out) } }
+}
+
+pub fn SvPlugin.reads_replies(p: SvPlugin) -> bool { p.row.stages.contains("reply") }
+
+pub fn State.sv_reply(s: State, sample: str) -> str {
+    let own = bag(sample).text("reply")
+    if own.is_empty() { s.tr(SV_REPLY_TEXT) } else { own }
+}
+pub fn State.sv_reply_hint(s: State) -> str { s.tr(SV_REPLY_TEXT) }
+
+/// Up to three texts at the same place that differ.
+priv fn changed_texts(before: str, after: str, mut out: Vec<(str, str)>) {
+    if out.len() == 3 { return }
+    if before.starts_with("\"") && after.starts_with("\"") {
+        let a = json_string(before)
+        let b = json_string(after)
+        if a != b && !a.starts_with("data:") && !b.starts_with("data:") { out.push((a, b)) }
+    } else if before.starts_with("[") && after.starts_with("[") {
+        let old = json_items(before)
+        let i: u64 = 0
+        for one in json_items(after) { if i < old.len() { changed_texts(old[i], one, mut out) }; i += 1 }
+    } else if before.starts_with("{") && after.starts_with("{") {
+        let old = bag(before)
+        for (k, v) in bag(after).fields { changed_texts(old.raw(k), v, mut out) }
+    }
+}
+
+priv fn is_han(n: u64) -> bool { (n >= 0x2E80 && n <= 0x2FDF) || (n >= 0x3040 && n <= 0x9FFF) || (n >= 0xAC00 && n <= 0xD7AF) || (n >= 0xF900 && n <= 0xFAFF) || (n >= 0x1100 && n <= 0x11FF) || n >= 0x20000 }
+
+priv fn part_of_word(n: u64) -> bool {
+    if n < 0x80 { return (n >= 48 && n <= 57) || (n >= 64 && n <= 90) || (n >= 97 && n <= 122) || n == 95 || n == 46 || n == 43 || n == 45 }
+    if n < 0xC0 { return n == 0xAA || n == 0xB5 || n == 0xBA }
+    !(n >= 0x2000 && n <= 0x2BFF) && !(n >= 0x3000 && n <= 0x303F) && !(n >= 0xFE00 && n <= 0xFF0F) && !(n >= 0xFF1A && n <= 0xFF20) && n != 0xD7 && n != 0xF7 && !(n >= 0x1F000 && n <= 0x1FFFF)
+}
+
+/// Words, numbers and addresses whole, runs of blanks, and any other letter alone.
+pub fn sv_words(text: str) -> Vec<str> {
+    let chars: Vec<u64> = []
+    let letters: Vec<str> = []
+    for c in text.chars() { chars.push(c.to_u64()); let one = ""; one.push_char(c); letters.push(one) }
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < chars.len() {
+        let end = i
+        while end < chars.len() && part_of_word(chars[end]) { end += 1 }
+        while end > i && (chars[end - 1] == 46 || is_han(chars[end - 1])) { end -= 1 }
+        if end == i { while end < chars.len() && sv_blank(chars[end]) { end += 1 } }
+        if end == i { end += 1 }
+        let one = ""
+        for j in i..end { one.push(letters[j]) }
+        out.push(one)
+        i = end
+    }
+    out
+}
+
+priv fn sv_blank(n: u64) -> bool { n == 32 || (n >= 9 && n <= 13) || n == 0xA0 || n == 0x3000 }
+
+pub fn sv_compare(before: str, after: str) -> Vec<(str, str)> {
+    let left = sv_words(before)
+    let right = sv_words(after)
+    if left.len() > 2000 || right.len() > 2000 { return [("<", before.clone()), (">", after.clone())] }
+    let width = right.len() + 1
+    let sizes: Vec<i32> = []
+    for _ in 0..(left.len() + 1) * width { sizes.push(0) }
+    let i = left.len()
+    while i > 0 {
+        i -= 1
+        let j = right.len()
+        while j > 0 {
+            j -= 1
+            let below = sizes[(i + 1) * width + j]
+            let next = sizes[i * width + j + 1]
+            sizes[i * width + j] = if left[i] == right[j] { sizes[(i + 1) * width + j + 1] + 1 } else if below > next { below } else { next }
+        }
+    }
+    let out: Vec<(str, str)> = []
+    let a: u64 = 0
+    let b: u64 = 0
+    while a < left.len() || b < right.len() {
+        let mark = "+"
+        if a < left.len() && b < right.len() && left[a] == right[b] { mark = "=" }
+        else if a < left.len() && (b == right.len() || sizes[(a + 1) * width + b] >= sizes[a * width + b + 1]) { mark = "-" }
+        let word = if mark == "+" { right[b].clone() } else { left[a].clone() }
+        if mark != "+" { a += 1 }
+        if mark != "-" { b += 1 }
+        let n = out.len()
+        if n > 0 && out[n - 1].0 == mark { out[n - 1].1.push(word) } else { out.push((mark, word)) }
+    }
+    out
+}
+
+priv fn SvTry.settle(mut t: SvTry) {
+    t.changes = []
+    let r = bag(t.result)
+    if r.raw("rejected").is_empty() {
+        let found: Vec<(str, str)> = []
+        changed_texts(t.sent, r.raw("body"), mut found)
+        for (a, b) in found { t.changes.push(SvChange { reply: false, parts: sv_compare(a, b) }) }
+        let reply = bag(r.raw("reply"))
+        if !r.raw("reply").is_empty() && !t.sent_reply.is_empty() && reply.raw("stopped").is_empty() && reply.text("text") != t.sent_reply { t.changes.push(SvChange { reply: true, parts: sv_compare(t.sent_reply, reply.text("text")) }) }
+    }
+}
+
+// ── Records ──────────────────────────────────────────────────────────────────
+
+pub fn sv_op(op: str) -> str { match op { "replace" => "Rewrite", "add" => "Add", "remove" => "Delete", "move" => "Move", "copy" => "Copy", "test" => "Check", _ => op.clone() } }
+
+/// What stands at a changed place: its kind, and how long it is.
+pub fn State.sv_kind(s: State, kind: str, length: str) -> str {
+    let n = if length.is_empty() { "" } else { grouped(std.num.parse_i64(length) ?? 0) }
+    if !n.is_empty() {
+        let long = match kind { "string" => "Text, {{value}} characters", "array" => "List, {{value}} items", "object" => "Object, {{value}} fields", _ => "" }
+        if !long.is_empty() { return s.say(long, [("value", n)]) }
+    }
+    s.tr(match kind { "string" => "Text", "number" => "Number", "boolean" => "Boolean", "array" => "List", "object" => "Object", "null" => "Empty", _ => kind.clone() })
+}
+
+pub fn State.sv_findings(s: State, raw: str) -> str {
+    let out: Vec<str> = []
+    for one in json_items(raw) {
+        let f = bag(one)
+        let kind = f.text("category")
+        let name = match kind { "email" => "Email address", "phone" => "Phone number", "id_card" => "ID card number", "bank_card" => "Bank card number", "api_key" => "API key", "ipv4" => "IP address", "custom" => "Custom rule", _ => "" }
+        out.push("${if name.is_empty() { kind } else { s.tr(name) }} × ${grouped(f.num("count"))}")
+    }
+    joined(out, ", ")
+}
+
+/// Asks for the pictures of the plugins an open log tells about. Only the owner may read them.
+pub fn show_worked_pictures(s: State, record: str, mut cmds: web.Cmds<Msg>) {
+    if s.user.role < 100 { return }
+    let urls: Vec<str> = []
+    for one in json_items(record) {
+        let key = bag(one).text("plugin")
+        let url = json_text(gear_picture(key))
+        if !key.is_empty() && !urls.contains(url) { urls.push(url) }
+    }
+    if !urls.is_empty() { cmds.port(GEAR_PICTURES, "{\"token\":${json_text(s.token)},\"user\":\"${s.user.id}\",\"urls\":[${joined(urls, ",")}]}") }
+}
+
+/// The names of the plugins that did something to a request, for the mark in the list of the logs.
+pub fn State.sv_doers(s: State, record: str) -> str {
+    let out: Vec<str> = []
+    for one in json_items(record) {
+        let e = bag(one)
+        if e.raw("plugin").is_empty() { continue }
+        let did = !json_items(e.raw("changes")).is_empty() || e.num("masked") > 0 || !json_items(e.raw("findings")).is_empty()
+        for part in ["headers", "reasoning_effort", "notice", "rejected"] { if !e.raw(part).is_empty() && e.raw(part) != "\"\"" { did = true } }
+        let name = if s.worded(e.raw("name")).is_empty() { e.text("plugin") } else { s.worded(e.raw("name")) }
+        if did && !out.contains(name) { out.push(name) }
+    }
+    joined(out, ", ")
+}
+
+// ── What the page does ───────────────────────────────────────────────────────
+
+@derive(Copy, Eq, Show)
+pub enum SieveField { Cell(SvAt), Name, GroupWord, ModelWord, Paste, Reply, DryModel, DryGroup, DryChannel, DryBody }
+
+@derive(Copy, Eq, Show)
+pub enum SieveMenu { Choice(SvAt), Unit(SvAt), Groups, Models, Format, DryFormat, DryGroup, Join }
+
+@derive(Copy, Eq, Show)
+pub enum SieveAsk { List, Plugins, Offers, Put(bool), Try, Dry }
+
+@derive(Copy, Eq, Show)
+pub enum SieveAct {
+    Retry
+    Add
+    Edit(u64)
+    Drop(u64)
+    Turn(u64)
+    /// Moves a line of the list by one place, up or down.
+    Move(u64, bool)
+    /// The editor: the plugin, the name, the switch and where it runs.
+    Pick(u64)
+    Others
+    Rename
+    Named
+    NameKey
+    On
+    Scope(SvScope)
+    Group(u64)
+    Chosen(bool)
+    Model(u64)
+    Unmodel(u64)
+    OwnModel
+    AllChips
+    /// Its settings.
+    Flip(SvAt)
+    Choose(SvAt, u64)
+    Unit(SvAt, u64)
+    Tick(u32, u64)
+    Row(u32)
+    RowMove(u32, u64, bool)
+    RowDrop(u32, u64)
+    CopyCell(SvAt)
+    TidyCell(SvAt)
+    Save
+    /// A channel's own list, in the channel form.
+    Join(u64)
+    JoinMove(u64, bool)
+    Leave(u64)
+    /// The panel that tries it.
+    Pane(bool)
+    Sample(u64)
+    Format(u64)
+    CopyPaste
+    TidyPaste
+    Run
+    /// The dry run of what is saved.
+    Dry
+    DryFormat(u64)
+    DryGroup(u64)
+    CopyDry
+    TidyDry
+    DryRun
+}
+
+pub const PASTE_COPIED: i64 = 91_001
+pub const DRY_COPIED: i64 = 91_002
+pub const CELL_COPIED: i64 = 91_010
+
+pub fn load_sieves(mut s: State, mut cmds: web.Cmds<Msg>) {
+    send(mut s, .Sieve(.List), "GET", "/api/request_plugin/instances", "", mut cmds)
+    send(mut s, .Sieve(.Plugins), "GET", "/api/task_plugin_options", "", mut cmds)
+    send(mut s, .Sieve(.Offers), "GET", "/api/channel/models_enabled", "", mut cmds)
+    if s.groups.len() < 2 { send(mut s, .Groups, "GET", "/api/group/", "", mut cmds) }
+}
+
+/// What the channel form needs: the instances and the plugins they are made of.
+pub fn ask_sieves(mut s: State, mut cmds: web.Cmds<Msg>) {
+    send(mut s, .Sieve(.List), "GET", "/api/request_plugin/instances", "", mut cmds)
+    send(mut s, .Sieve(.Plugins), "GET", "/api/task_plugin_options", "", mut cmds)
+}
+
+/// The rules of a channel with its list of instances changed and everything else kept.
+pub fn bound_setting(f: ChannelForm) -> str {
+    let fields: Vec<(str, str)> = []
+    for (k, v) in bag(f.setting).fields { if k != "request_plugins" { fields.push((k.clone(), v.clone())) } }
+    if !f.sieves.is_empty() {
+        let ids: Vec<str> = []
+        for id in f.sieves { ids.push(json_text(id)) }
+        fields.push(("request_plugins", "[${joined(ids, ",")}]"))
+    }
+    json_object(fields)
+}
+
+test "a channel keeps its other rules" {
+    let f = ChannelForm { setting: "{\"proxy\":\"x\",\"request_plugins\":[\"a\"]}", sieves: ["b", "a"] }
+    assert bound_setting(f) == "{\"proxy\":\"x\",\"request_plugins\":[\"b\",\"a\"]}"
+    f.sieves = []
+    assert bound_setting(f) == "{\"proxy\":\"x\"}"
+}
+
+/// The instances a channel has not added yet, by their place in the list.
+pub fn State.left_sieves(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.sieves.list.len() { if !s.channel_form.sieves.contains(s.sieves.list[i].id) { out.push(i) } }
+    out
+}
+
+pub fn SieveDesk.box_id(d: SieveDesk, at: SvAt) -> str {
+    if at.field.to_u64() >= d.specs.len() { return "sieve-box" }
+    let f = d.specs[at.field.to_u64()]
+    if at.row == 0 { "request-plugin-config-${f.name}" } else { "request-plugin-config-${f.name}-row-${at.row}-${f.items[at.cell.to_u64()].name}" }
+}
+
+pub fn SieveDesk.cell(d: SieveDesk, at: SvAt) -> SvValue {
+    if at.field.to_u64() >= d.draft.len() { return SvValue {} }
+    let v = d.draft[at.field.to_u64()]
+    if at.row == 0 { return v.clone() }
+    for r in v.rows { if r.key == at.row { return r.cells[at.cell.to_u64()].clone() } }
+    SvValue {}
+}
+
+pub fn SieveDesk.spec(d: SieveDesk, at: SvAt) -> SvSpec {
+    if at.field.to_u64() >= d.specs.len() { return SvSpec {} }
+    let f = d.specs[at.field.to_u64()]
+    if at.row == 0 { f.clone() } else { f.items[at.cell.to_u64()].clone() }
+}
+
+priv fn SieveDesk.put(mut d: SieveDesk, at: SvAt, move v: SvValue) {
+    let i = at.field.to_u64()
+    if i >= d.draft.len() { return }
+    if !d.touched.contains(at) { d.touched.push(at) }
+    if at.row == 0 { d.draft[i] = v; return }
+    for n in 0..d.draft[i].rows.len() { if d.draft[i].rows[n].key == at.row { d.draft[i].rows[n].cells[at.cell.to_u64()] = v; return } }
+}
+
+pub fn SvAt.mark(at: SvAt) -> str { "${at.field}-${at.row}-${at.cell}" }
+
+pub fn sieve_selector(m: SieveMenu) -> str {
+    match m {
+        .Choice(at) => "[data-box=\"${at.mark()}\"]",
+        .Unit(at) => "[data-box=\"${at.mark()}\"]",
+        .Groups => "#menu-sieve-groups",
+        .Models => "#menu-sieve-models",
+        .Format => "#menu-sieve-format",
+        .DryFormat => "#request-plugin-dry-run-format",
+        .DryGroup => "#request-plugin-dry-run-group",
+        .Join => "#channel-sieves",
+    }
+}
+
+pub fn State.sieve_text(s: State, f: SieveField) -> str {
+    let d = s.sieves
+    match f {
+        .Cell(at) => d.cell(at).text.clone(),
+        .Name => d.name.clone(),
+        .GroupWord => d.group_word.clone(),
+        .ModelWord => d.model_word.clone(),
+        .Paste => d.trial.pasted.clone(),
+        .Reply => d.trial.reply.clone(),
+        .DryModel => d.dry.model.clone(),
+        .DryGroup => d.dry.group.clone(),
+        .DryChannel => d.dry.channel.clone(),
+        .DryBody => d.dry.body.clone(),
+    }
+}
+
+pub fn sieve_typed(mut s: State, f: SieveField, move text: str, mut cmds: web.Cmds<Msg>) {
+    match f {
+        .Cell(at) => { let v = s.sieves.cell(at); v.text = text; s.sieves.put(at, v) }
+        .Name => s.sieves.name = text,
+        .GroupWord => { s.sieves.group_word = text; show_choices(mut s, .Sieve(.Groups), mut cmds) }
+        .ModelWord => {
+            // A comma ends a name, except inside a rule.
+            let rest = text.replace("，", ",")
+            loop {
+                if rest.trim_start().starts_with("re:") { break }
+                let .Ok(n) = (try rest.find(",")) else { break }
+                add_sieve_model(mut s, rest[0..n].clone())
+                rest = rest[n + 1..rest.len()].clone()
+            }
+            s.sieves.model_word = rest
+            show_choices(mut s, .Sieve(.Models), mut cmds)
+        }
+        .Paste => s.sieves.trial.pasted = text,
+        .Reply => s.sieves.trial.reply = text,
+        .DryModel => s.sieves.dry.model = text,
+        .DryGroup => { s.sieves.dry.group = text; show_choices(mut s, .Sieve(.DryGroup), mut cmds) }
+        .DryChannel => s.sieves.dry.channel = text,
+        .DryBody => s.sieves.dry.body = text,
+    }
+}
+
+priv fn add_sieve_model(mut s: State, name: str) {
+    let one = name.trim()
+    if !one.is_empty() && !s.sieves.models.contains(one) { s.sieves.models.push(one.clone()) }
+}
+
+/// The models to choose from: those of the channels and those chosen already.
+pub fn SieveDesk.all_models(d: SieveDesk) -> Vec<str> {
+    let out = d.offers.clone()
+    for m in d.models { if !out.contains(m) { out.push(m.clone()) } }
+    out
+}
+
+/// A word that is no choice yet and can be added.
+pub fn SieveDesk.new_model(d: SieveDesk) -> str {
+    let word = d.model_word.trim()
+    if d.all_models().contains(word) { "" } else { word.clone() }
+}
+
+pub fn State.sieve_groups(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in s.groups { if g != "auto" { out.push(g.clone()) } }
+    out
+}
+
+priv fn open_sieve(mut s: State, at: i64, plugin: str, mut cmds: web.Cmds<Msg>) {
+    let d = s.sieves
+    let r = if at >= 0 { d.list[at.to_u64()].clone() } else { SieveRow {} }
+    let specs: Vec<SvSpec> = []
+    let place = ""
+    if d.find(plugin) is .Some(i) { specs = sv_specs(d.plugins[i].schema); place = d.plugins[i].place.clone() }
+    let fresh = at < 0
+    let seed: i64 = 0
+    let draft = sv_draft(specs, if fresh { sv_defaults(specs) } else { r.config.clone() }, mut seed)
+    s.sieves.at = at
+    s.sieves.plugin = plugin.clone()
+    s.sieves.name = if !fresh { r.name.clone() } else if plugin.is_empty() { "" } else { s.gear_name(s.sieves.row_of(plugin)) }
+    s.sieves.renaming = false
+    s.sieves.on = r.enabled
+    s.sieves.hash = r.hash.clone()
+    s.sieves.scope = if fresh { if place.is_empty() { SvScope.All } else { SvScope.Plugin } } else if !r.scope.is_empty() { SvScope.Plugin } else if r.global { SvScope.All } else if r.groups.is_empty() { SvScope.Channels } else { SvScope.Groups }
+    s.sieves.groups = r.groups.clone()
+    s.sieves.models = r.models.clone()
+    s.sieves.chosen = !r.models.is_empty()
+    s.sieves.all_chips = false
+    s.sieves.specs = specs
+    s.sieves.draft = draft
+    s.sieves.seed = seed
+    s.sieves.touched = []
+    s.sieves.tried = false
+    s.sieves.refusal = ""
+    s.sieves.group_word = ""
+    s.sieves.model_word = ""
+    s.sieves.trial = SvTry { pasted: sv_example(0, SV_FORMATS[0].2) }
+    s.busy = false
+    s.dialog = .Sieve
+    cmds.focus_sel("[role=dialog]")
+}
+
+priv fn put_sieves(mut s: State, rows: [SieveRow], editor: bool, mut cmds: web.Cmds<Msg>) {
+    let out: Vec<str> = []
+    for r in rows { out.push(r.json()) }
+    if editor { s.sieves.keeping = true } else { s.sieves.saving = true }
+    send(mut s, .Sieve(.Put(editor)), "PUT", "/api/request_plugin/instances", "{\"instances\":[${joined(out, ",")}]}", mut cmds)
+}
+
+/// Deletes the instance the dialog asks about.
+pub fn drop_sieve(mut s: State, at: u64, mut cmds: web.Cmds<Msg>) {
+    let rows = s.sieves.list.clone()
+    if at >= rows.len() { return }
+    let _ = try rows.remove(at)
+    put_sieves(mut s, rows, false, mut cmds)
+}
+
+priv fn sieve_copied(mut s: State, mark: i64, text: str, mut cmds: web.Cmds<Msg>) {
+    cmds.clipboard_write(text)
+    s.copied = mark
+    cmds.timeout(TIMER_COPIED, 2000)
+}
+
+pub fn sieve_act(mut s: State, act: SieveAct, mut cmds: web.Cmds<Msg>) {
+    let open = s.menu
+    s.menu = .None
+    match act {
+        .Retry => { s.sieves.ready = false; s.sieves.problem = ""; load_sieves(mut s, mut cmds) }
+        .Add => open_sieve(mut s, -1, "", mut cmds),
+        .Edit(i) => if i < s.sieves.list.len() { let key = s.sieves.list[i].plugin.clone(); open_sieve(mut s, i.to_i64(), key, mut cmds) },
+        .Drop(i) => { s.busy = false; s.dialog = .DropSieve(i); cmds.focus_sel("#confirm-delete") }
+        .Turn(i) => {
+            let rows = s.sieves.list.clone()
+            if i >= rows.len() || s.sieves.saving { return }
+            rows[i].enabled = !rows[i].enabled
+            put_sieves(mut s, rows, false, mut cmds)
+        }
+        .Move(i, up) => {
+            let rows = s.sieves.list.clone()
+            let to = if up { i - 1 } else { i + 1 }
+            if to >= rows.len() || s.sieves.saving { return }
+            rows.swap(i, to)
+            put_sieves(mut s, rows, false, mut cmds)
+        }
+        .Pick(i) => if i < s.sieves.plugins.len() { let key = s.sieves.plugins[i].row.key.clone(); open_sieve(mut s, -1, key, mut cmds) },
+        .Others => s.sieves.plugin = "",
+        .Rename => { s.sieves.renaming = true; cmds.focus_sel("#sieve-name") }
+        .Named | .NameKey => {
+            if !s.sieves.renaming { return }
+            s.sieves.renaming = false
+            if s.sieves.name.trim().is_empty() { s.sieves.name = s.gear_name(s.sieves.row_of(s.sieves.plugin)) }
+        }
+        .On => s.sieves.on = !s.sieves.on,
+        .Scope(to) => s.sieves.scope = to,
+        .Group(i) => {
+            let all = s.sieve_groups()
+            if i >= all.len() { return }
+            let left: Vec<str> = []
+            for g in s.sieves.groups { if g != all[i] { left.push(g.clone()) } }
+            if left.len() == s.sieves.groups.len() { left.push(all[i].clone()); s.sieves.group_word = "" }
+            s.sieves.groups = left
+            // Chips move the list, so its place is measured again.
+            if open != Menu.None { show_choices(mut s, open, mut cmds) }
+        }
+        .Chosen(on) => s.sieves.chosen = on,
+        .Model(i) => {
+            let all = s.sieves.all_models()
+            if i >= all.len() { return }
+            let left: Vec<str> = []
+            for m in s.sieves.models { if m != all[i] { left.push(m.clone()) } }
+            if left.len() == s.sieves.models.len() { left.push(all[i].clone()); s.sieves.model_word = "" }
+            s.sieves.models = left
+            if open != Menu.None { show_choices(mut s, open, mut cmds) }
+        }
+        .Unmodel(i) => if i < s.sieves.models.len() { let _ = try s.sieves.models.remove(i) },
+        .OwnModel => {
+            let word = s.sieves.model_word.clone()
+            add_sieve_model(mut s, word)
+            s.sieves.model_word = ""
+            show_choices(mut s, .Sieve(.Models), mut cmds)
+        }
+        .AllChips => s.sieves.all_chips = !s.sieves.all_chips,
+        .Flip(at) => { let v = s.sieves.cell(at); v.on = !v.on; s.sieves.put(at, v) }
+        .Choose(at, n) => {
+            let f = s.sieves.spec(at)
+            if n >= f.options.len() { return }
+            let v = s.sieves.cell(at)
+            v.text = f.options[n].0.clone()
+            s.sieves.put(at, v)
+        }
+        .Unit(at, n) => { let v = s.sieves.cell(at); v.unit = SV_UNITS[n].1; s.sieves.put(at, v) }
+        .Tick(i, n) => {
+            let at = SvAt { field: i, row: 0, cell: 0 }
+            let f = s.sieves.spec(at)
+            let v = s.sieves.cell(at)
+            // The order of the plugin stays, whatever was chosen first.
+            let next: Vec<str> = []
+            for k in 0..f.options.len() {
+                let name = sv_plain(f.options[k].0)
+                if v.picked.contains(name) != (k == n) { next.push(name) }
+            }
+            v.picked = next
+            s.sieves.put(at, v)
+        }
+        .Row(i) => {
+            let at = i.to_u64()
+            if at >= s.sieves.specs.len() { return }
+            let f = s.sieves.specs[at].clone()
+            s.sieves.seed += 1
+            let key = s.sieves.seed
+            let seed = key
+            let cells = sv_draft(f.items, sv_defaults(f.items), mut seed)
+            s.sieves.draft[at].rows.push(SvRow { key, cells })
+        }
+        .Join(i) => {
+            s.menu = .None
+            if i < s.sieves.list.len() {
+                let id = s.sieves.list[i].id.clone()
+                if !s.channel_form.sieves.contains(id) { s.channel_form.sieves.push(id) }
+            }
+        }
+        .JoinMove(i, up) => {
+            let to = if up { i - 1 } else { i + 1 }
+            if to < s.channel_form.sieves.len() { s.channel_form.sieves.swap(i, to) }
+        }
+        .Leave(i) => if i < s.channel_form.sieves.len() { let _ = try s.channel_form.sieves.remove(i) },
+        .RowMove(i, n, up) => {
+            let to = if up { n - 1 } else { n + 1 }
+            if to < s.sieves.draft[i.to_u64()].rows.len() { s.sieves.draft[i.to_u64()].rows.swap(n, to) }
+        }
+        .RowDrop(i, n) => if n < s.sieves.draft[i.to_u64()].rows.len() { let _ = try s.sieves.draft[i.to_u64()].rows.remove(n) },
+        .CopyCell(at) => { let text = s.sieves.cell(at).text.clone(); sieve_copied(mut s, CELL_COPIED + at.field.to_i64(), text, mut cmds) }
+        .TidyCell(at) => {
+            let v = s.sieves.cell(at)
+            if !is_json(v.text) { toast(mut s, false, "Invalid JSON", mut cmds); return }
+            v.text = pretty_json(v.text)
+            s.sieves.put(at, v)
+        }
+        .Save => save_sieve(mut s, mut cmds),
+        .Pane(paste) => s.sieves.trial.paste = paste,
+        .Sample(i) => {
+            let t = s.sieves.trial.clone()
+            // The result of another sample would read as this one's.
+            s.sieves.trial = SvTry { sample: i, sent: "", sent_reply: "", with: "", result: "", problem: "", changes: [], busy: false, ..t }
+        }
+        .Format(i) => s.sieves.trial.format = i,
+        .CopyPaste => { let text = s.sieves.trial.pasted.clone(); sieve_copied(mut s, PASTE_COPIED, text, mut cmds) }
+        .TidyPaste => if is_json(s.sieves.trial.pasted) { s.sieves.trial.pasted = pretty_json(s.sieves.trial.pasted) } else { toast(mut s, false, "Invalid JSON", mut cmds) },
+        .Run => run_trial(mut s, mut cmds),
+        .Dry => {
+            s.sieves.dry = SvDry { body: sv_example(0, SV_FORMATS[0].2) }
+            s.busy = false
+            s.dialog = .SieveDry
+            cmds.focus_sel("[role=dialog]")
+        }
+        .DryFormat(i) => {
+            s.sieves.dry.format = i
+            s.sieves.dry.model = SV_FORMATS[i].2.clone()
+            s.sieves.dry.body = sv_example(i, SV_FORMATS[i].2)
+        }
+        .DryGroup(i) => { let all = s.sieve_groups(); if i < all.len() { s.sieves.dry.group = all[i].clone() } }
+        .CopyDry => { let text = s.sieves.dry.body.clone(); sieve_copied(mut s, DRY_COPIED, text, mut cmds) }
+        .TidyDry => if is_json(s.sieves.dry.body) { s.sieves.dry.body = pretty_json(s.sieves.dry.body) } else { toast(mut s, false, "Invalid JSON", mut cmds) },
+        .DryRun => run_dry(mut s, mut cmds),
+    }
+}
+
+priv fn save_sieve(mut s: State, mut cmds: web.Cmds<Msg>) {
+    cmds.prevent_default()
+    if s.sieves.keeping { return }
+    if !s.sieves.model_word.trim().is_empty() && s.sieves.chosen {
+        // Enter in the box of the models adds what was typed.
+        let word = s.sieves.model_word.clone()
+        add_sieve_model(mut s, word)
+        s.sieves.model_word = ""
+        return
+    }
+    let d = s.sieves
+    let gone = d.find(d.plugin) is .None
+    let wrong: Vec<SvProblem> = []
+    let config = if gone && d.at >= 0 { d.list[d.at.to_u64()].config.clone() } else { sv_config(d.specs, d.draft, -1, 0, mut wrong) }
+    if !wrong.is_empty() || (d.scope == SvScope.Groups && d.groups.is_empty()) || (!d.follows() && d.chosen && d.models.is_empty()) || d.empty_rule() {
+        s.sieves.tried = true
+        return
+    }
+    let row = s.sieve_now(config)
+    let rows = s.sieves.list.clone()
+    if s.sieves.at < 0 { rows.push(row) } else { rows[s.sieves.at.to_u64()] = row }
+    s.sieves.refusal = ""
+    put_sieves(mut s, rows, true, mut cmds)
+}
+
+priv fn is_object(text: str) -> bool { is_json(text) && text.trim().starts_with("{") }
+
+priv fn run_trial(mut s: State, mut cmds: web.Cmds<Msg>) {
+    let with = s.sieve_try()
+    if with.is_empty() || s.sieves.trial.busy { return }
+    let .Some(at) = s.sieves.find(s.sieves.plugin) else { return }
+    let p = s.sieves.plugins[at].clone()
+    let t = s.sieves.trial
+    let samples = s.sv_samples(p)
+    let sample = samples[std.num.min(t.sample, samples.len() - 1)].clone()
+    let body = sv_sample_body(sample)
+    let format = bag(sample).text("format")
+    let reply = if p.reads_replies() { s.sv_reply(sample) } else { "" }
+    if t.paste {
+        if !is_object(t.pasted) { s.sieves.trial.wrong = "Request body must be a JSON object."; return }
+        body = t.pasted.trim().clone()
+        format = SV_FORMATS[t.format].0.clone()
+        reply = if p.reads_replies() && !t.reply.trim().is_empty() { t.reply.clone() } else { "" }
+    }
+    let model = bag(body).text("model")
+    if model.trim().is_empty() { for f in SV_FORMATS { if f.0 == format { model = f.2.clone() } } }
+    s.sieves.trial.wrong = ""
+    s.sieves.trial.problem = ""
+    s.sieves.trial.busy = true
+    s.sieves.trial.result = ""
+    s.sieves.trial.sent = body.clone()
+    s.sieves.trial.sent_reply = reply.clone()
+    s.sieves.trial.with = with.clone()
+    let ask = [("format", json_text(format)), ("path", json_text(sv_path(format, model))), ("model", json_text(model)), ("body", body), ("instance", with)].to_vec()
+    if !reply.is_empty() { ask.push(("reply", json_text(reply))) }
+    send(mut s, .Sieve(.Try), "POST", "/api/request_plugin/dry_run", json_object(ask), mut cmds)
+}
+
+priv fn run_dry(mut s: State, mut cmds: web.Cmds<Msg>) {
+    let d = s.sieves.dry
+    let model = d.model.trim().clone()
+    if d.busy || model.is_empty() { return }
+    if !is_object(d.body) { s.sieves.dry.wrong = "Request body must be a JSON object."; return }
+    let channel = std.num.parse_i64(d.channel.trim()) ?? 0
+    if !d.channel.trim().is_empty() && channel <= 0 { s.sieves.dry.wrong = "Enter a valid channel ID."; return }
+    let format = SV_FORMATS[d.format].0.clone()
+    let ask = [("format", json_text(format)), ("path", json_text(sv_path(format, model))), ("model", json_text(model)), ("body", d.body.trim().clone())].to_vec()
+    if !d.group.trim().is_empty() { ask.push(("group", json_text(d.group.trim()))) }
+    if channel > 0 { ask.push(("channel_id", "$channel")) }
+    s.sieves.dry.sent = pretty_json(d.body)
+    s.sieves.dry.wrong = ""
+    s.sieves.dry.problem = ""
+    s.sieves.dry.result = ""
+    s.sieves.dry.busy = true
+    send(mut s, .Sieve(.Dry), "POST", "/api/request_plugin/dry_run", json_object(ask), mut cmds)
+}
+
+/// The change of a body line by line; `None` when nothing changed or the text is too long.
+priv fn SvDry.settle(mut d: SvDry) {
+    let body = bag(d.result).raw("body")
+    let after = if body.is_empty() { "null" } else { pretty_json(body) }
+    d.lines = if after == d.sent { .None } else { diff_lines(d.sent, after) }
+    d.long = after != d.sent && d.lines is .None
+}
+
+pub fn sieve_answer(mut s: State, ask: SieveAsk, r: Reply, body: str, mut cmds: web.Cmds<Msg>) {
+    let why = if r.message.is_empty() { "Operation failed" } else { r.message.clone() }
+    match ask {
+        .List => {
+            s.sieves.ready = r.success
+            s.sieves.problem = if r.success { "" } else { why }
+            if r.success { take_sieves(mut s, body) }
+        }
+        .Plugins => {
+            if !r.success { toast(mut s, false, why, mut cmds); return }
+            s.sieves.plugins = read_sv_plugins(body)
+            s.sieves.plugins_ready = true
+            let urls: Vec<str> = []
+            for p in s.sieves.plugins { if p.row.has_icon { urls.push(json_text(gear_picture(p.row.key))) } }
+            if !urls.is_empty() { cmds.port(GEAR_PICTURES, "{\"token\":${json_text(s.token)},\"user\":\"${s.user.id}\",\"urls\":[${joined(urls, ",")}]}") }
+        }
+        .Offers => if r.success { s.sieves.offers = []; for one in json_items(raw_part(body, "data")) { s.sieves.offers.push(json_string(one)) } },
+        .Put(editor) => {
+            s.sieves.keeping = false
+            s.sieves.saving = false
+            s.busy = false
+            if r.success {
+                take_sieves(mut s, body)
+                s.dialog = .None
+            } else if editor { s.sieves.refusal = why } else { toast(mut s, false, why, mut cmds) }
+        }
+        .Try => {
+            s.sieves.trial.busy = false
+            if !r.success { s.sieves.trial.problem = why; return }
+            s.sieves.trial.result = raw_part(body, "data")
+            s.sieves.trial.settle()
+        }
+        .Dry => {
+            s.sieves.dry.busy = false
+            if !r.success { s.sieves.dry.problem = why; return }
+            s.sieves.dry.result = raw_part(body, "data")
+            s.sieves.dry.settle()
+        }
+    }
+}
+
+priv fn take_sieves(mut s: State, body: str) {
+    let data = raw_part(body, "data")
+    let rows: Vec<SieveRow> = []
+    for one in json_items(if data.starts_with("{") { bag(data).raw("instances") } else { data }) { rows.push(read_sieve(one)) }
+    s.sieves.list = rows
+}
+
+// ── Checks ───────────────────────────────────────────────────────────────────
+
+priv const SV_TEST_SCHEMA: str = "{\"type\":\"object\",\"required\":[\"mode\"],\"properties\":{\"mode\":{\"type\":\"string\",\"enum\":[\"soft\",\"hard\"],\"default\":\"soft\"},\"size\":{\"type\":\"integer\",\"unit\":\"byte\",\"minimum\":1000,\"default\":512000},\"level\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":100,\"visibleWhen\":{\"mode\":[\"hard\"]}},\"rules\":{\"type\":\"array\",\"maxItems\":2,\"items\":{\"type\":\"object\",\"required\":[\"word\"],\"properties\":{\"word\":{\"type\":\"string\",\"maxLength\":4},\"strict\":{\"type\":\"boolean\",\"default\":false}}}},\"weights\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"number\"}},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}"
+
+test "settings become boxes and go back" {
+    let specs = sv_specs(SV_TEST_SCHEMA)
+    assert(specs.len() == 6)
+    assert(specs[0].kind == SvKind.Choice && specs[1].kind == SvKind.Bytes && specs[3].kind == SvKind.Rows && specs[4].kind == SvKind.Values && specs[5].kind == SvKind.Lines)
+    assert(specs[3].table() && specs[2].scale() is .Some(_))
+    assert(sv_defaults(specs) == "{\"mode\":\"soft\",\"size\":512000}")
+    let seed: i64 = 0
+    let draft = sv_draft(specs, "{\"mode\":\"soft\",\"size\":2000000,\"level\":500,\"rules\":[{\"word\":\"abc\",\"strict\":true}],\"weights\":{\"m\":0.5},\"tags\":[\"a\",\"b\"]}", mut seed)
+    assert(draft[1].text == "2" && draft[1].unit == 1_000_000)
+    let wrong: Vec<SvProblem> = []
+    // A level too high is no matter while it is hidden, and its value is not kept once it is wrong.
+    assert(sv_config(specs, draft, -1, 0, mut wrong) == "{\"mode\":\"soft\",\"size\":2000000,\"rules\":[{\"word\":\"abc\",\"strict\":true}],\"weights\":{\"m\":0.5},\"tags\":[\"a\",\"b\"]}")
+    assert(wrong.is_empty())
+    draft[0].text = "\"hard\""
+    draft[3].rows[0].cells[0].text = "abcde"
+    draft[1].text = "0.0001"
+    let _ = sv_config(specs, draft, -1, 0, mut wrong)
+    assert(wrong.len() == 3)
+    assert(wrong[0].text == "Enter a whole number" || wrong[0].text == "Enter at least {{value}}")
+    assert(wrong[1].text == "Enter at most {{value}}" && wrong[1].value == "100")
+    assert(wrong[2].text == "Enter at most {{count}} characters" && wrong[2].at.row == 1)
+}
+
+test "words that changed" {
+    assert(sv_words("Mail a.b@c.io, now. 你好x") == ["Mail", " ", "a.b@c.io", ",", " ", "now", ".", " ", "你好x"])
+    let parts = sv_compare("call +1415 after 5 pm.", "call *** after 5 pm.")
+    assert(parts == [("=", "call "), ("-", "+1415"), ("+", "***"), ("=", " after 5 pm.")])
+}

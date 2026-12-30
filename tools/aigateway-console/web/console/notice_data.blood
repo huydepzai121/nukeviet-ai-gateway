@@ -1,0 +1,79 @@
+/// The "Settings" card of the profile: how somebody is told, and about what.
+namespace console
+
+@derive(Copy, Eq, Show)
+pub enum NoticeWay { Email, Webhook, Bark, Gotify }
+
+pub const NOTICE_WAYS: [NoticeWay; 4] = [.Email, .Webhook, .Bark, .Gotify]
+
+pub fn NoticeWay.word(w: NoticeWay) -> str { match w { .Email => "email", .Webhook => "webhook", .Bark => "bark", .Gotify => "gotify" } }
+
+@derive(Copy, Eq, Show)
+pub enum NoticeStep { Way(NoticeWay), LowBalance, Channels, Upstream, Unpriced, Save }
+
+/// The part of a person's own choices that this card changes, as the server keeps it.
+@derive(std.Json)
+priv struct KeptWishes {
+    notify_type: str = ""
+    quota_warning_threshold: f64 = 0.0
+    quota_warning_enabled: Option<bool> = .None
+    webhook_url: str = ""
+    webhook_secret: str = ""
+    notification_email: str = ""
+    bark_url: str = ""
+    gotify_url: str = ""
+    gotify_token: str = ""
+    gotify_priority: i64 = 5
+    upstream_model_update_notify_enabled: Option<bool> = .None
+    channel_notify_enabled: Option<bool> = .None
+    accept_unset_model_ratio_model: bool = false
+}
+
+pub struct NoticeForm {
+    pub way: NoticeWay = .Email
+    pub email: str = ""
+    pub webhook: str = ""
+    pub secret: str = ""
+    pub bark: str = ""
+    pub gotify: str = ""
+    pub token: str = ""
+    pub priority: str = "5"
+    /// In the shown currency; empty for the default of the site.
+    pub line: str = ""
+    /// Switches that were never touched stay unset, so that their defaults keep applying.
+    pub low: Option<bool> = .None
+    pub channels: Option<bool> = .None
+    pub upstream: bool = false
+    pub unpriced: bool = false
+    pub busy: bool = false
+}
+
+pub fn NoticeForm.of(setting: str, purse: Purse) -> NoticeForm {
+    let k = std.json.decode<KeptWishes>(setting) ?? KeptWishes {}
+    let way: NoticeWay = .Email
+    for w in NOTICE_WAYS { if w.word() == k.notify_type { way = w } }
+    NoticeForm {
+        way, email: k.notification_email.clone(), webhook: k.webhook_url.clone(), secret: k.webhook_secret.clone(), bark: k.bark_url.clone(),
+        gotify: k.gotify_url.clone(), token: k.gotify_token.clone(), priority: "${k.gotify_priority}",
+        line: if k.quota_warning_threshold > 0.0 { purse.typed(k.quota_warning_threshold.to_i64()) } else { "" },
+        low: k.quota_warning_enabled, channels: k.channel_notify_enabled, upstream: k.upstream_model_update_notify_enabled ?? false, unpriced: k.accept_unset_model_ratio_model,
+    }
+}
+
+/// The body of the request that saves the form.
+pub fn NoticeForm.json(f: NoticeForm, purse: Purse) -> str {
+    let out = "{\"notify_type\":\"${f.way.word()}\",\"quota_warning_threshold\":${purse.quota(f.line) ?? 0},"
+    out.push("\"notification_email\":${json_text(f.email)},\"webhook_url\":${json_text(f.webhook)},\"webhook_secret\":${json_text(f.secret)},\"bark_url\":${json_text(f.bark)},")
+    out.push("\"gotify_url\":${json_text(f.gotify)},\"gotify_token\":${json_text(f.token)},\"gotify_priority\":${std.num.parse_i64(f.priority.trim()) ?? 0},")
+    if f.low is .Some(on) { out.push("\"quota_warning_enabled\":$on,") }
+    if f.channels is .Some(on) { out.push("\"channel_notify_enabled\":$on,") }
+    out.push("\"upstream_model_update_notify_enabled\":${f.upstream},\"accept_unset_model_ratio_model\":${f.unpriced}}")
+    out
+}
+
+test "choices never made stay unset" {
+    let f = NoticeForm.of("{\"notify_type\":\"gotify\",\"gotify_priority\":8,\"quota_warning_threshold\":99950,\"language\":\"vi\"}", Purse {})
+    assert f.way == .Gotify && f.priority == "8" && f.line == "0.1999"
+    assert f.json(Purse {}).contains("\"quota_warning_threshold\":99950,") && !f.json(Purse {}).contains("quota_warning_enabled")
+    assert NoticeForm.of("", Purse {}).json(Purse {}).contains("\"gotify_priority\":5,\"upstream")
+}

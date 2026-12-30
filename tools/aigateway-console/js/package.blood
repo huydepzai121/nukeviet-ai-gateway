@@ -1,0 +1,7 @@
+/// Runs the task plugins of New API: a small, synchronous JavaScript written in Blood. Pure: it reaches neither files nor the network.
+Package {
+    name: "js"
+    src: "."
+    caps: []
+    test_caps: []
+}

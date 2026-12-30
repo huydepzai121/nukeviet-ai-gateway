@@ -86,15 +86,15 @@ function nv_aigw_find_user(string $q): array
 }
 
 /**
- * Khối rule Apache đưa /v1/* và /v1beta/* về aigw.php, đặt ngoài khối NUKEVIET_* nên hệ thống không ghi đè khi lưu cấu hình rewrite
+ * Khối rule Apache đưa /v1/*, /v1beta/* và /console/* về aigw.php, đặt ngoài khối NUKEVIET_* nên hệ thống không ghi đè khi lưu cấu hình rewrite
  */
 function nv_aigw_apache_rule(): string
 {
-    return "#AIGATEWAY_START (module AI Gateway: base URL https://domain/v1)\n"
+    return "#AIGATEWAY_START (module AI Gateway: base URL https://domain/v1, giao diện https://domain/console)\n"
         . "<IfModule mod_rewrite.c>\n"
         . "  RewriteEngine On\n"
         . '  RewriteBase ' . NV_BASE_SITEURL . "\n"
-        . "  RewriteRule ^(v1(?:beta)?(?:/.*)?)$ aigw.php?_p=$1 [L,QSA]\n"
+        . "  RewriteRule ^((?:v1(?:beta)?|console)(?:/.*)?)$ aigw.php?_p=$1 [L,QSA]\n"
         . "</IfModule>\n"
         . "#AIGATEWAY_END\n";
 }
@@ -112,6 +112,9 @@ function nv_aigw_nginx_rule(): string
         . "location ^~ {$base}v1beta/ {\n"
         . "    rewrite ^{$base}v1beta/(.*)\$ {$base}aigw.php?_p=v1beta/\$1 last;\n"
         . "}\n"
+        . "location ~ ^{$base}console(/|\$) {\n"
+        . "    rewrite ^{$base}(console.*)\$ {$base}aigw.php?_p=\$1 last;\n"
+        . "}\n"
         . "location = {$base}aigw.php {\n"
         . "    include fastcgi_params;\n"
         . "    fastcgi_param SCRIPT_FILENAME \$document_root{$base}aigw.php;\n"
@@ -122,7 +125,7 @@ function nv_aigw_nginx_rule(): string
 }
 
 /**
- * Trạng thái rule rewrite trong .htaccess: null nếu máy chủ không phải Apache, false khi chưa có hoặc là bản cũ thiếu /v1beta
+ * Trạng thái rule rewrite trong .htaccess: null nếu máy chủ không phải Apache, false khi chưa có hoặc là bản cũ thiếu /v1beta, /console
  */
 function nv_aigw_apache_rule_exists(): ?bool
 {
@@ -133,7 +136,7 @@ function nv_aigw_apache_rule_exists(): ?bool
     }
     $file = NV_ROOTDIR . '/.htaccess';
 
-    return file_exists($file) and str_contains((string) file_get_contents($file), 'aigw.php?_p=$1');
+    return file_exists($file) and str_contains((string) file_get_contents($file), '|console)(?:/.*)?)$ aigw.php?_p=$1');
 }
 
 /**

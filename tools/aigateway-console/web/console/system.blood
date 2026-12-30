@@ -1,0 +1,756 @@
+/// The page "System Info": the servers that share the database, and the runs of background tasks.
+namespace console
+
+pub const TASK_KINDS: [(str, str); 14] = [
+    ("log_cleanup", "Log cleanup"), ("channel_test", "Batch channel test"), ("channel_balance", "Batch balance update"),
+    ("model_update", "Batch upstream model update"), ("midjourney_poll", "Drawing task polling"), ("async_task_poll", "Async task polling"),
+    ("system_task_cleanup", "Task history cleanup"), ("sync_options", "Settings sync"), ("sync_channels", "Channel sync"),
+    ("sync_authz", "Permission sync"), ("sync_plugins", "Plugin sync"), ("sync_oauth_providers", "Login provider sync"),
+    ("sync_models", "Model sync"), ("sync_subscription_plans", "Subscription plan sync"),
+]
+
+/// Titles and widths of the columns.
+priv const NODE_COLUMNS: [(str, str); 12] = [
+    ("Instances", "min-w-[240px] px-4 text-left"), ("Status", "w-[110px] px-2 text-left"), ("Role", "w-[100px] px-2 text-left"),
+    ("Sync status", "w-[110px] px-2 text-left"), ("CPU", "w-[96px] px-2 text-left"), ("Memory", "w-[96px] px-2 text-left"),
+    ("Storage", "w-[96px] px-2 text-left"), ("Version", "w-[100px] px-2 text-left"), ("Runtime", "w-[140px] px-2 text-left"),
+    ("Started", "w-[170px] px-2 text-left"), ("Last Seen", "w-[170px] px-2 text-left"), ("Actions", "w-[90px] px-2 pr-4 text-right"),
+]
+priv const TASK_COLUMNS: [(str, str); 6] = [
+    ("Type", "w-[260px] px-4"), ("Status", "w-[130px] px-2"), ("Progress", "w-[180px] px-2"), ("Executor", "min-w-[260px] px-2"),
+    ("Updated", "w-[190px] px-2"), ("Detail", "w-[220px] px-2 pr-4"),
+]
+priv const SYNC_TOPICS: [str; 7] = ["Permissions", "Channels", "Models", "Login providers", "Settings", "Plugins", "Subscription Plans"]
+
+priv const NODES_PANEL: str = "bg-card overflow-hidden rounded-lg border shadow-xs"
+priv const NODES_PANEL_HEAD: str = "flex flex-col gap-3 border-b px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5"
+priv const NODES_TH: str = "text-foreground align-middle font-medium whitespace-nowrap [&:has([role=checkbox])]:pr-0 h-9 text-xs"
+priv const NODES_TD: str = "p-2 whitespace-nowrap [&:has([role=checkbox])]:pr-0 py-2.5 align-middle"
+priv const TASK_TD: str = "p-2 whitespace-nowrap [&:has([role=checkbox])]:pr-0 py-3 align-middle"
+priv const TD_TIME: str = "p-2 [&:has([role=checkbox])]:pr-0 text-muted-foreground align-middle text-xs whitespace-nowrap"
+priv const HINT_BUTTON: str = "inline-flex shrink-0 rounded-full focus-visible:ring-2 focus-visible:outline-none"
+
+priv fn state_colour(status: str) -> str {
+    match status {
+        "online" | "succeeded" => " bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300",
+        "stale" | "pending" => " bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300",
+        "running" => " bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300 [&_span]:bg-sky-500",
+        _ => " bg-destructive/10 text-destructive dark:bg-destructive/20",
+    }
+}
+
+priv fn state_dot(status: str) -> str {
+    match status {
+        "online" | "succeeded" => "bg-emerald-500", "stale" | "pending" => "bg-amber-500", "running" => "bg-sky-500", _ => "bg-destructive",
+    }
+}
+
+pub fn task_name(kind: str) -> str {
+    for (key, name) in TASK_KINDS { if key == kind { return name.clone() } }
+    kind.clone()
+}
+
+/// `7.2%`, without a needless `.0`.
+priv fn percent_text(x: f64) -> str { "${trim_decimal(x, 1)}%" }
+
+pub fn size_text(bytes: i64) -> str {
+    let x = bytes.to_f64()
+    let at: u64 = 0
+    while x >= 1024.0 && at < 4 { x = x / 1024.0; at += 1 }
+    "${trim_decimal(x, if at == 0 || x >= 100.0 { 0 } else { 1 })} ${["B", "KB", "MB", "GB", "TB"][at]}"
+}
+
+/// A ring that fills with `percent`.
+priv fn load_ring(percent: f64, mut v: web.View<Msg>) {
+    let p = if percent < 0.0 { 0.0 } else if percent > 100.0 { 100.0 } else { percent }
+    let round = 61.261_056_745_000_964
+    let colour = if p >= 90.0 { "text-red-500" } else if p >= 70.0 { "text-amber-500" } else { "text-emerald-500" }
+    v.svg_el("svg") { v =>
+        v.attr("width", "22")
+        v.attr("height", "22")
+        v.attr("viewBox", "0 0 22 22")
+        v.attr("class", "shrink-0 -rotate-90")
+        v.attr("aria-hidden", "true")
+        for full in [true, false] {
+            v.svg_el("circle") { v =>
+                v.attr("cx", "11")
+                v.attr("cy", "11")
+                v.attr("r", "9.75")
+                v.attr("fill", "none")
+                v.attr("stroke-width", "2.5")
+                v.attr("stroke", "currentColor")
+                if full { v.attr("class", "text-muted") } else {
+                    v.attr("stroke-linecap", "round")
+                    v.attr("stroke-dasharray", trim_decimal(round, 3))
+                    v.attr("stroke-dashoffset", trim_decimal(round - round * p / 100.0, 3))
+                    v.attr("class", "transition-[stroke-dashoffset] duration-500 $colour")
+                }
+            }
+        }
+    }
+}
+
+test "sizes read like the original" {
+    assert size_text(0) == "0 B"
+    assert size_text(19_082_137_600) == "17.8 GB"
+    assert size_text(270_553_174_016) == "252 GB"
+    assert task_name("log_cleanup") == "Log cleanup"
+    assert task_name("new_kind") == "new_kind"
+}
+
+pub fn draw_system(s: State, mut v: web.View<Msg>) {
+    box(mut v, "shrink-0 px-3 pt-3 pb-2.5 sm:px-4 sm:pt-5 sm:pb-3") { v =>
+        box(mut v, TITLE_ROW) { v =>
+            box(mut v, "min-w-0 flex-1") { v =>
+                v.h2 { v =>
+                    v.class("truncate text-base font-bold tracking-tight sm:text-lg")
+                    span(mut v, "inline-flex min-w-0 items-center gap-2") { v =>
+                        leaf(mut v, "span", "truncate", "System Info")
+                        v.span { v =>
+                            v.class(BADGE_OUTLINE_SMALL)
+                            v.attr("data-slot", "badge")
+                            v.attr("data-variant", "outline")
+                            v.text("Root")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    box(mut v, "min-h-0 flex-1 overflow-auto px-3 pt-1 pb-3 sm:px-4 sm:pt-1.5 sm:pb-4") { v =>
+        box(mut v, "space-y-4") { v =>
+            nodes_panel(s, mut v)
+            tasks_panel(s, mut v)
+        }
+    }
+}
+
+priv fn panel_name(icon_name: str, title: str, text: str, mut v: web.View<Msg>) {
+    box(mut v, "min-w-0") { v =>
+        box(mut v, "flex items-center gap-2") { v =>
+            span(mut v, "bg-muted text-muted-foreground inline-flex size-7 items-center justify-center rounded-md") { v =>
+                icon(mut v, icon_name, "24", "size-4")
+            }
+            box(mut v, "min-w-0") { v =>
+                leaf(mut v, "h3", "text-sm font-semibold", title)
+                leaf(mut v, "p", "text-muted-foreground mt-0.5 text-xs", text)
+            }
+        }
+    }
+}
+
+priv fn refresh_button(id: str, busy: bool, msg: Msg, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(BTN_SMALL)
+        v.attr("type", "button")
+        v.attr("id", id)
+        v.attr("data-slot", "button")
+        v.attr("aria-label", "Refresh")
+        v.disabled(busy)
+        v.on_click(msg)
+        icon(mut v, "refresh-cw", "24", if busy { "start size-3.5 animate-spin" } else { "start size-3.5" })
+        if busy {
+            v.text("Refreshing...")
+        } else {
+            v.text("Refresh")
+        }
+    }
+}
+
+priv fn bones(n: i64, mut v: web.View<Msg>) {
+    box(mut v, "space-y-2 p-4 sm:p-5") { v =>
+        for _ in 0..n {
+            v.div { v =>
+                v.class("bg-muted animate-pulse h-9 w-full rounded-md")
+                v.attr("data-slot", "skeleton")
+            }
+        }
+    }
+}
+
+priv fn trouble(title: str, text: str, msg: Msg, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("flex min-h-[220px] flex-col items-center justify-center gap-2 p-6 text-center")
+        v.attr("role", "alert")
+        leaf(mut v, "p", "text-sm font-medium", title)
+        leaf(mut v, "p", "text-muted-foreground max-w-sm text-sm", text)
+        v.button { v =>
+            v.class(BTN_SMALL)
+            v.attr("type", "button")
+            v.attr("data-slot", "button")
+            v.on_click(msg)
+            v.text("Retry")
+        }
+    }
+}
+
+priv fn nodes_panel(s: State, mut v: web.View<Msg>) {
+    let p = s.sys
+    v.section { v =>
+        v.class(NODES_PANEL)
+        box(mut v, NODES_PANEL_HEAD) { v =>
+            panel_name("server-cog", "Instances", "Nodes reporting from this deployment and their latest heartbeat.", mut v)
+            box(mut v, "flex shrink-0 flex-wrap items-center gap-2 sm:justify-end") { v =>
+                v.span { v =>
+                    v.class("text-muted-foreground text-xs")
+                    v.attr("aria-live", "polite")
+                    v.text("Auto-refreshing every 30s")
+                }
+                if p.stale() > 0 {
+                    v.button { v =>
+                        v.class(BTN_SMALL_DANGER)
+                        v.attr("type", "button")
+                        v.attr("id", "drop-nodes")
+                        v.attr("data-slot", "button")
+                        v.disabled(s.busy)
+                        v.on_click(.AskDelete(.DropNodes))
+                        icon(mut v, "trash2", "24", "start size-3.5")
+                        v.text("Delete all stale")
+                    }
+                }
+                refresh_button("reload-nodes", p.nodes_busy && p.nodes_ready, .NodesReload, mut v)
+            }
+        }
+        v.div { v =>
+            v.attr("aria-busy", if p.nodes_busy { "true" } else { "false" })
+            if !p.nodes_ready {
+                bones(3, mut v)
+            } else if !p.nodes_error.is_empty() {
+                trouble("We could not load instances.", p.nodes_error, .NodesReload, mut v)
+            } else if p.nodes.is_empty() {
+                box(mut v, "px-4 py-10 text-center sm:px-5") { v =>
+                    box(mut v, "bg-muted mx-auto mb-3 flex size-10 items-center justify-center rounded-lg") { v =>
+                        icon(mut v, "server-cog", "24", "text-muted-foreground size-5")
+                    }
+                    leaf(mut v, "p", "text-muted-foreground text-sm", "No instances have reported yet.")
+                }
+            } else {
+                box(mut v, "p-4 sm:p-5") { v =>
+                    box(mut v, "overflow-x-auto rounded-md border") { v =>
+                        v.div { v =>
+                            v.class("relative w-full overflow-x-auto overflow-y-hidden")
+                            v.attr("data-slot", "table-container")
+                            v.table { v =>
+                                v.class(NODES_TABLE)
+                                v.attr("data-slot", "table")
+                                v.thead { v =>
+                                    v.class("[&_tr]:border-b")
+                                    v.attr("data-slot", "table-header")
+                                    v.tr { v =>
+                                        v.class(NODES_HEAD_ROW)
+                                        v.attr("data-slot", "table-row")
+                                        for (name, wide) in NODE_COLUMNS {
+                                            v.th { v =>
+                                                v.class("$NODES_TH $wide")
+                                                v.attr("data-slot", "table-head")
+                                                v.text(name)
+                                            }
+                                        }
+                                    }
+                                }
+                                v.tbody { v =>
+                                    v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+                                    v.attr("data-slot", "table-body")
+                                    for i in 0..p.nodes.len() {
+                                        node_row(s, i, mut v)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn state_badge(status: str, mut v: web.View<Msg>) {
+    v.span { v =>
+        v.class("$STATE_BADGE${state_colour(status)}")
+        v.attr("data-slot", "badge")
+        v.attr("data-variant", "secondary")
+        v.span { v =>
+            v.class("size-1.5 rounded-full ${state_dot(status)}")
+            v.attr("aria-hidden", "true")
+        }
+        v.text(status)
+    }
+}
+
+priv fn node_row(s: State, i: u64, mut v: web.View<Msg>) {
+    let n = s.sys.nodes[i]
+    let name = if n.info.node.name.is_empty() { n.node_name.clone() } else { n.info.node.name.clone() }
+    let up = n.status == "online"
+    let r = n.info.resources
+    let run = if n.info.runtime.goos.is_empty() { "-" } else { "${n.info.runtime.goos}/${n.info.runtime.goarch}" }
+    v.tr { v =>
+        v.class(NODES_ROW)
+        v.key("node-${n.node_name}")
+        v.attr("data-slot", "table-row")
+        v.td { v =>
+            v.class("$NODES_TD px-4")
+            v.attr("data-slot", "table-cell")
+            box(mut v, "flex min-w-0 items-center gap-2") { v =>
+                v.span { v =>
+                    v.class("size-2 shrink-0 rounded-full ${state_dot(n.status)}")
+                    v.attr("aria-hidden", "true")
+                }
+                box(mut v, "min-w-0") { v =>
+                    box(mut v, "flex min-w-0 items-center gap-1.5") { v =>
+                        v.span { v =>
+                            v.class("truncate text-sm font-medium")
+                            v.attr("data-no-lang", "")
+                            v.text(name)
+                        }
+                        if n.info.node.should_configure_manually {
+                            v.button { v =>
+                                v.class(HINT_BUTTON)
+                                v.attr("type", "button")
+                                v.attr("id", "menu-node-$i")
+                                v.attr("data-slot", "popover-trigger")
+                                v.attr("aria-label", "Configure NODE_NAME")
+                                v.on_click(.OpenMenu(.NodeHint(i)))
+                                v.span { v =>
+                                    v.class(NODE_WARNING)
+                                    v.attr("data-slot", "badge")
+                                    v.attr("data-variant", "outline")
+                                    icon(mut v, "triangle-alert", "24", "size-3")
+                                }
+                            }
+                        }
+                    }
+                    leaf(mut v, "div", "text-muted-foreground truncate font-mono text-[11px]", if n.info.host.hostname.is_empty() { "-" } else { n.info.host.hostname.clone() })
+                }
+            }
+        }
+        v.td { v =>
+            v.class(NODES_TD)
+            v.attr("data-slot", "table-cell")
+            state_badge(n.status, mut v)
+        }
+        v.td { v =>
+            v.class(NODES_TD)
+            v.attr("data-slot", "table-cell")
+            v.button { v =>
+                v.class(HINT_BUTTON)
+                v.attr("type", "button")
+                v.attr("data-slot", "tooltip-trigger")
+                v.attr("aria-label", "Node role")
+                v.attr("title", if n.info.role.is_master { "Master instances run scheduled background tasks." } else { "Worker instances do not run master-only background tasks." })
+                v.span { v =>
+                    v.class(BADGE_OUTLINE)
+                    v.attr("data-slot", "badge")
+                    v.attr("data-variant", "outline")
+                    v.text(if n.info.role.is_master { "master" } else { "worker" })
+                }
+            }
+        }
+        v.td { v =>
+            v.class(NODES_TD)
+            v.attr("data-slot", "table-cell")
+            if up {
+                v.button { v =>
+                    v.class(HINT_BUTTON)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "tooltip-trigger")
+                    v.attr("title", sync_words(s))
+                    v.span { v =>
+                        v.class("$STATE_BADGE${state_colour("online")}")
+                        v.attr("data-slot", "badge")
+                        v.attr("data-variant", "secondary")
+                        v.span { v =>
+                            v.class("size-1.5 rounded-full bg-emerald-500")
+                            v.attr("aria-hidden", "true")
+                        }
+                        v.text("Synced")
+                    }
+                }
+            } else {
+                leaf(mut v, "span", "text-muted-foreground text-xs", "-")
+            }
+        }
+        v.td { v =>
+            v.class(NODES_TD)
+            v.attr("data-slot", "table-cell")
+            usage(r.cpu.usage_percent, mut v)
+        }
+        v.td { v =>
+            v.class(NODES_TD)
+            v.attr("data-slot", "table-cell")
+            usage(r.memory.usage_percent, mut v)
+        }
+        v.td { v =>
+            v.class(NODES_TD)
+            v.attr("data-slot", "table-cell")
+            v.button { v =>
+                v.class("block w-full rounded-sm text-left focus-visible:ring-2 focus-visible:outline-none")
+                v.attr("type", "button")
+                v.attr("data-slot", "tooltip-trigger")
+                v.attr("title", "${s.tr("Used")}: ${size_text(r.storage.used_bytes)}\n${s.tr("Free")}: ${size_text(r.storage.free_bytes)}\n${s.tr("Total")}: ${size_text(r.storage.total_bytes)}")
+                usage(r.storage.used_percent, mut v)
+            }
+        }
+        v.td { v =>
+            v.class(NODES_TD)
+            v.attr("data-slot", "table-cell")
+            leaf(mut v, "div", "truncate font-mono text-xs", if n.info.runtime.version.is_empty() { "-" } else { n.info.runtime.version.clone() })
+        }
+        v.td { v =>
+            v.class(NODES_TD)
+            v.attr("data-slot", "table-cell")
+            leaf(mut v, "div", "truncate font-mono text-xs", run)
+        }
+        v.td { v =>
+            v.class("$TD_TIME py-2.5")
+            v.attr("data-slot", "table-cell")
+            v.text(clock_text(s, n.started_at, "%Y-%m-%d %H:%M:%S"))
+        }
+        v.td { v =>
+            v.class("$TD_TIME py-2.5")
+            v.attr("data-slot", "table-cell")
+            v.attr("title", clock_text(s, n.last_seen_at, "%Y-%m-%d %H:%M:%S"))
+            v.text(long_ago(s.now - n.last_seen_at))
+        }
+        v.td { v =>
+            v.class("$NODES_TD pr-4 text-right")
+            v.attr("data-slot", "table-cell")
+            if up {
+                leaf(mut v, "span", "text-muted-foreground text-xs", "-")
+            } else {
+                v.button { v =>
+                    v.class(NODE_DROP)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.attr("aria-label", "Delete stale instance")
+                    v.attr("title", "Delete stale instance")
+                    v.disabled(s.busy)
+                    v.on_click(.AskDelete(.DropNode(i)))
+                    icon(mut v, "trash2", "24", "size-3")
+                }
+            }
+        }
+    }
+}
+
+priv fn sync_words(s: State) -> str {
+    let out: Vec<str> = []
+    for t in SYNC_TOPICS { out.push("${s.tr(t)}: ${s.tr("Synced")}") }
+    std.text.join(out, "\n")
+}
+
+priv fn usage(percent: f64, mut v: web.View<Msg>) {
+    box(mut v, "flex items-center gap-2") { v =>
+        load_ring(percent, mut v)
+        leaf(mut v, "span", "font-mono text-[11px] tabular-nums", percent_text(percent))
+    }
+}
+
+pub fn draw_node_hint(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("isolate z-50")
+        v.attr("style", s.popup_style(false, false))
+        v.div { v =>
+            v.class(NODE_POPUP)
+            if true { v.attr("data-open", "") }
+            v.attr("data-side", "bottom")
+            v.attr("data-align", "start")
+            v.attr("role", "dialog")
+            v.attr("data-slot", "popover-content")
+            v.div { v =>
+                v.class("flex flex-col gap-0.5 text-sm")
+                v.attr("data-slot", "popover-header")
+                v.h2 { v =>
+                    v.class("font-medium")
+                    v.attr("data-slot", "popover-title")
+                    v.text("Configure NODE_NAME")
+                }
+                v.p { v =>
+                    v.class("text-muted-foreground")
+                    v.attr("data-slot", "popover-description")
+                    v.text("This instance is using an automatic hostname. Set NODE_NAME to a stable unique value for multi-instance management.")
+                }
+            }
+            box(mut v, "space-y-2 text-xs") { v =>
+                box(mut v, "") { v =>
+                    leaf(mut v, "div", "mb-1 font-medium", "Example")
+                    leaf(mut v, "code", "bg-muted block rounded-md px-2 py-1.5 font-mono text-[11px] break-all", "NODE_NAME=new-api-master-1")
+                }
+                leaf(mut v, "p", "text-muted-foreground", "Use a different stable value for each instance, then restart the service.")
+            }
+        }
+    }
+}
+
+priv fn tasks_panel(s: State, mut v: web.View<Msg>) {
+    let p = s.sys
+    let live = !p.active.is_empty()
+    v.section { v =>
+        v.class(NODES_PANEL)
+        box(mut v, NODES_PANEL_HEAD) { v =>
+            panel_name("list-checks", "System Tasks", "Recent maintenance tasks running across instances and their execution status.", mut v)
+            box(mut v, "flex shrink-0 items-center gap-3") { v =>
+                v.span { v =>
+                    v.class("text-muted-foreground inline-flex items-center gap-1.5 text-xs")
+                    v.attr("aria-live", "polite")
+                    v.span { v =>
+                        v.class(if live { "size-1.5 rounded-full bg-emerald-500" } else { "size-1.5 rounded-full bg-muted-foreground/40" })
+                        v.attr("aria-hidden", "true")
+                    }
+                    if live {
+                        v.text("Auto-refreshing every 8s")
+                    } else {
+                        v.text("Live refresh pauses when no task is running")
+                    }
+                }
+                refresh_button("reload-tasks", p.active_busy && p.active_ready, .TasksReload, mut v)
+            }
+        }
+        v.div { v =>
+            v.attr("aria-busy", if p.active_busy { "true" } else { "false" })
+            if !p.active_ready {
+                bones(4, mut v)
+            } else if !p.active_error.is_empty() {
+                trouble("We could not load system tasks.", p.active_error, .TasksReload, mut v)
+            } else {
+                box(mut v, "space-y-4 p-4 sm:p-5") { v =>
+                    box(mut v, "") { v =>
+                        box(mut v, "mb-2 flex items-center justify-between gap-3") { v =>
+                            box(mut v, "") { v =>
+                                leaf(mut v, "h4", "text-sm font-medium", "Active Tasks")
+                                leaf(mut v, "p", "text-muted-foreground mt-0.5 text-xs", "Tasks currently pending or running.")
+                            }
+                            v.span { v =>
+                                v.class(BADGE_OUTLINE)
+                                v.attr("data-slot", "badge")
+                                v.attr("data-variant", "outline")
+                                v.text("${p.active.len()}")
+                            }
+                        }
+                        if live {
+                            task_table(s, p.active, mut v)
+                        } else {
+                            leaf(mut v, "div", "text-muted-foreground rounded-md border border-dashed px-4 py-6 text-center text-sm", "No active system tasks.")
+                        }
+                    }
+                }
+            }
+        }
+        box(mut v, "p-4 pt-0 sm:p-5 sm:pt-0") { v =>
+            task_history(s, mut v)
+        }
+    }
+}
+
+priv fn task_history(s: State, mut v: web.View<Msg>) {
+    let p = s.sys
+    let chosen = !p.kind.is_empty() || !p.status.is_empty()
+    let idle = p.history_busy || s.paging.total == 0 || s.busy
+    box(mut v, "space-y-3") { v =>
+        box(mut v, "") { v =>
+            leaf(mut v, "h4", "text-sm font-medium", "Task History")
+            leaf(mut v, "p", "text-muted-foreground mt-0.5 text-xs", "Recently completed or failed system task runs.")
+        }
+        box(mut v, "flex flex-wrap items-center gap-2 sm:gap-3") { v =>
+            v.div { v =>
+                v.class("group/native-select relative w-fit has-[select:disabled]:opacity-50 max-w-full")
+                v.attr("data-slot", "native-select-wrapper")
+                v.attr("data-size", "default")
+                v.select { v =>
+                    v.class(NATIVE_SELECT)
+                    v.attr("id", "task-kind")
+                    v.attr("data-slot", "native-select")
+                    v.attr("data-size", "default")
+                    v.attr("aria-label", "Type")
+                    v.on_input(.Type(.TaskKind))
+                    v.option { v =>
+                        v.class("bg-[Canvas] text-[CanvasText]")
+                        v.attr("data-slot", "native-select-option")
+                        v.attr("value", "")
+                        if p.kind.is_empty() { v.attr("selected", "") }
+                        v.text("All Types")
+                    }
+                    for (key, name) in TASK_KINDS {
+                        v.option { v =>
+                            v.class("bg-[Canvas] text-[CanvasText]")
+                            v.attr("data-slot", "native-select-option")
+                            v.attr("value", key)
+                            if p.kind == key { v.attr("selected", "") }
+                            v.text(name)
+                        }
+                    }
+                }
+                icon(mut v, "caret", "24", "text-muted-foreground pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 select-none")
+            }
+            v.div { v =>
+                v.class("group/native-select relative w-fit has-[select:disabled]:opacity-50 max-w-full")
+                v.attr("data-slot", "native-select-wrapper")
+                v.attr("data-size", "default")
+                v.select { v =>
+                    v.class(NATIVE_SELECT)
+                    v.attr("id", "task-status")
+                    v.attr("data-slot", "native-select")
+                    v.attr("data-size", "default")
+                    v.attr("aria-label", "Status")
+                    v.on_input(.Type(.TaskStatus))
+                    v.option { v =>
+                        v.class("bg-[Canvas] text-[CanvasText]")
+                        v.attr("data-slot", "native-select-option")
+                        v.attr("value", "")
+                        if p.status.is_empty() { v.attr("selected", "") }
+                        v.text("All Status")
+                    }
+                    for key in ["succeeded", "failed"] {
+                        v.option { v =>
+                            v.class("bg-[Canvas] text-[CanvasText]")
+                            v.attr("data-slot", "native-select-option")
+                            v.attr("value", key)
+                            if p.status == key { v.attr("selected", "") }
+                            v.text(key)
+                        }
+                    }
+                }
+                icon(mut v, "caret", "24", "text-muted-foreground pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 select-none")
+            }
+            if chosen {
+                v.button { v =>
+                    v.class(BTN_SMALL)
+                    v.attr("type", "button")
+                    v.attr("id", "reset-tasks")
+                    v.attr("data-slot", "button")
+                    v.on_click(.TasksReset)
+                    v.text("Reset")
+                }
+            }
+            box(mut v, "ms-auto flex shrink-0 items-center gap-1.5 sm:gap-2") { v =>
+                v.button { v =>
+                    v.class(BTN_SMALL_DANGER)
+                    v.attr("type", "button")
+                    v.attr("id", "clean-tasks")
+                    v.attr("data-slot", "button")
+                    v.disabled(idle)
+                    v.on_click(.AskDelete(.CleanTasks))
+                    v.text("Clean task history")
+                }
+            }
+        }
+        v.div { v =>
+            v.attr("aria-busy", if p.history_busy { "true" } else { "false" })
+            if !p.history_ready {
+                v.div { v =>
+                    v.class("bg-muted animate-pulse h-24 w-full rounded-md")
+                    v.attr("data-slot", "skeleton")
+                }
+            } else {
+                if p.history.is_empty() {
+                    box(mut v, "flex min-h-32 flex-col items-center justify-center gap-2 rounded-md border border-dashed p-6 text-center") { v =>
+                        leaf(mut v, "p", "text-sm font-medium", "No historical system tasks.")
+                    }
+                } else {
+                    task_table(s, p.history, mut v)
+                }
+                box(mut v, "mt-3") { v =>
+                    page_nav(s, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn task_table(s: State, rows: [TaskRow], mut v: web.View<Msg>) {
+    box(mut v, "overflow-hidden rounded-md border") { v =>
+        v.div { v =>
+            v.class("relative w-full overflow-x-auto overflow-y-hidden")
+            v.attr("data-slot", "table-container")
+            v.table { v =>
+                v.class(TASKS_TABLE)
+                v.attr("data-slot", "table")
+                v.thead { v =>
+                    v.class("[&_tr]:border-b")
+                    v.attr("data-slot", "table-header")
+                    v.tr { v =>
+                        v.class(NODES_HEAD_ROW)
+                        v.attr("data-slot", "table-row")
+                        for (name, wide) in TASK_COLUMNS {
+                            v.th { v =>
+                                v.class("$NODES_TH text-left $wide")
+                                v.attr("data-slot", "table-head")
+                                v.text(name)
+                            }
+                        }
+                    }
+                }
+                v.tbody { v =>
+                    v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+                    v.attr("data-slot", "table-body")
+                    for t in rows {
+                        task_line(s, t, mut v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn task_line(s: State, t: TaskRow, mut v: web.View<Msg>) {
+    let share = if t.state is .Some(x) { std.num.min(std.num.max(x.progress, 0), 100) } else { 0 }
+    v.tr { v =>
+        v.class(NODES_ROW)
+        v.key("task-${t.id}")
+        v.attr("data-slot", "table-row")
+        v.td { v =>
+            v.class("$TASK_TD px-4")
+            v.attr("data-slot", "table-cell")
+            box(mut v, "space-y-0.5") { v =>
+                leaf(mut v, "div", "font-medium", task_name(t.kind))
+                leaf(mut v, "div", "text-muted-foreground font-mono text-[11px]", if t.kind == "midjourney_poll" { "drawing_task_poll" } else { t.kind.clone() })
+            }
+        }
+        v.td { v =>
+            v.class(TASK_TD)
+            v.attr("data-slot", "table-cell")
+            state_badge(t.status, mut v)
+        }
+        v.td { v =>
+            v.class(TASK_TD)
+            v.attr("data-slot", "table-cell")
+            box(mut v, "flex items-center gap-2") { v =>
+                v.div { v =>
+                    v.class("flex flex-wrap gap-3 w-24 [&_[data-slot=progress-indicator]]:${state_dot(t.status)}")
+                    v.attr("aria-valuemax", "100")
+                    v.attr("aria-valuemin", "0")
+                    v.attr("aria-valuenow", "$share")
+                    v.attr("aria-valuetext", "$share%")
+                    v.attr("role", "progressbar")
+                    v.attr("data-slot", "progress")
+                    v.div { v =>
+                        v.class(PROGRESS_TRACK)
+                        v.attr("data-slot", "progress-track")
+                        v.div { v =>
+                            v.class("bg-primary h-full transition-all")
+                            v.attr("data-slot", "progress-indicator")
+                            v.attr("style", "inset-inline-start: 0px; height: inherit; width: $share%;")
+                        }
+                    }
+                }
+                leaf(mut v, "span", "text-muted-foreground w-10 text-right text-xs tabular-nums", if t.state.is_none() { "-" } else { "$share%" })
+            }
+        }
+        v.td { v =>
+            v.class(TASK_RUNNER)
+            v.attr("data-slot", "table-cell")
+            v.text(if t.locked_by.is_empty() { "-" } else { t.locked_by.clone() })
+        }
+        v.td { v =>
+            v.class("$TD_TIME py-3")
+            v.attr("data-slot", "table-cell")
+            v.attr("title", clock_text(s, t.updated_at, "%Y-%m-%d %H:%M:%S"))
+            v.text(long_ago(s.now - t.updated_at))
+        }
+        v.td { v =>
+            v.class(TASK_ERROR)
+            v.attr("data-slot", "table-cell")
+            v.attr("title", t.error)
+            v.text(if t.error.is_empty() { "-" } else { t.error.clone() })
+        }
+    }
+}

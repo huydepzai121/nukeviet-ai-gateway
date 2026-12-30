@@ -1,0 +1,65 @@
+/// Long lists of words, looked for in a text all at once.
+namespace js
+
+pub struct WordList {
+    pub field: str,
+    pub words: Vec<str> = [],
+    /// The longest word, in the units in which JavaScript counts.
+    pub longest: u64 = 0,
+    exact: Map<u64, Vec<u64>> = Map.new(),
+    loose: Map<u64, Vec<u64>> = Map.new(),
+    small: Vec<str> = [],
+}
+
+/// The most words that one search tells of.
+priv const MOST_FOUND: u64 = 32
+
+/// How many units JavaScript counts in a text.
+pub fn units(t: str) -> u64 { let n: u64 = 0; for c in t.chars() { n += if c >= 0x10000 { 2 } else { 1 } }; n }
+
+/// The first bytes of a word as one number; its length counts, too.
+priv fn start_of(b: [u8], at: u64, n: u64) -> u64 { let v = n; for i in 0..n { v = v * 256 + b[at + i].to_u64() }; v }
+
+pub fn WordList.of(field: str, text: str) -> WordList {
+    let l = WordList { field: field.clone() }
+    let seen: Map<str, bool> = Map.new()
+    for line in text.split("\n") {
+        let w = line.trim().clone()
+        if w.is_empty() || seen.get_view(w) is .Some(_) { continue }
+        seen.insert(w.clone(), true)
+        l.longest = std.num.max(l.longest, units(w))
+        let low = w.lower()
+        let i = l.words.len()
+        for (exact, t) in [(true, w.clone()), (false, low.clone())] {
+            let b = std.bytes.of_str(t)
+            let key = start_of(b, 0, std.num.min(b.len(), 3))
+            if exact { l.exact.push_entry(key, i) } else { l.loose.push_entry(key, i) }
+        }
+        l.words.push(w)
+        l.small.push(low)
+    }
+    l
+}
+
+
+/// The words of the list that the text holds.
+pub fn WordList.find(l: WordList, text: str, exact: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if l.words.is_empty() { return out }
+    let own = if exact { text.clone() } else { text.lower() }
+    let b = std.bytes.of_str(own)
+    for at in 0..b.len() {
+        for n in 1..4 {
+            if at + n > b.len() { break }
+            let key = start_of(b, at, n)
+            let hits: Vec<u64> = (if exact { l.exact.get_cloned(key) } else { l.loose.get_cloned(key) }) ?? continue
+            for i in hits {
+                let w = std.bytes.of_str(if exact { l.words[i] } else { l.small[i] })
+                if at + w.len() > b.len() || !b[at..at + w.len()].eq(w) || out.contains(l.words[i]) { continue }
+                out.push(l.words[i].clone())
+                if out.len() == MOST_FOUND { return out }
+            }
+        }
+    }
+    out
+}

@@ -1,0 +1,716 @@
+/// Sign-in providers that the root account adds: their list and form, and the dialog about the accounts linked
+/// to a person.
+namespace console
+
+/// The page in the settings.
+pub fn draw_realms(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(ALERT_PLAIN)
+        v.attr("data-slot", "alert")
+        v.attr("role", "alert")
+        v.div { v =>
+            v.class(ALERT_HEADING)
+            v.attr("data-slot", "alert-title")
+            v.text("Callback URL format")
+        }
+        v.div { v =>
+            v.class(GUIDE_TEXT)
+            v.attr("data-slot", "alert-description")
+            leaf(mut v, "p", "", "Use this callback URL pattern when registering a custom OAuth provider.")
+            back_line(s, "OAuth callback URL", "", false, mut v)
+        }
+    }
+    box(mut v, "flex items-center justify-between") { v =>
+        leaf(mut v, "p", "text-muted-foreground text-sm", "Manage custom OAuth providers for user authentication")
+        v.button { v =>
+            v.class(BTN_SMALL_PRIMARY)
+            v.attr("id", "realm-add")
+            v.attr("type", "button")
+            v.attr("data-slot", "button")
+            v.on_click(.Realm(.Add))
+            icon(mut v, "plus", "24", "mr-1.5 h-4 w-4")
+            v.text("Add Provider")
+        }
+    }
+    box(mut v, "overflow-hidden rounded-md border") { v =>
+        v.div { v =>
+            v.class("relative w-full overflow-x-auto overflow-y-hidden")
+            v.attr("data-slot", "table-container")
+            v.table { v =>
+                v.class(TABLE)
+                v.attr("data-slot", "table")
+                v.thead { v =>
+                    v.class("[&_tr]:border-b")
+                    v.attr("data-slot", "table-header")
+                    v.tr { v =>
+                        v.class(HEAD_ROW)
+                        v.attr("data-slot", "table-row")
+                        for label in ["Icon", "Name", "Slug", "Status", "Client ID"] {
+                            v.th { v =>
+                                v.class(TH_FACTS)
+                                v.attr("data-slot", "table-head")
+                                v.text(label)
+                            }
+                        }
+                        v.th { v =>
+                            v.class("text-foreground h-10 px-2 align-middle font-medium whitespace-nowrap [&:has([role=checkbox])]:pr-0 text-right")
+                            v.attr("data-slot", "table-head")
+                            v.text("Actions")
+                        }
+                    }
+                }
+                v.tbody { v =>
+                    v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+                    v.attr("data-slot", "table-body")
+                    for r in s.realms.list {
+                        v.tr { v =>
+                            v.class(HEAD_ROW)
+                            v.key("${r.id}")
+                            v.attr("data-slot", "table-row")
+                            v.td { v =>
+                                v.class(TD_FACTS)
+                                v.attr("data-slot", "table-cell")
+                                box(mut v, "block max-w-full min-w-0 truncate") { v =>
+                                    v.div { v =>
+                                        v.class("truncate")
+                                        v.attr("translate", "no")
+                                        if r.icon.is_empty() {
+                                            leaf(mut v, "span", "text-muted-foreground text-sm", "--")
+                                        } else {
+                                            leaf(mut v, "span", "text-lg", r.icon)
+                                        }
+                                    }
+                                }
+                            }
+                            v.td { v =>
+                                v.class(GP_TD_BOLD)
+                                v.attr("data-slot", "table-cell")
+                                box(mut v, "block max-w-full min-w-0 truncate") { v =>
+                                    v.div { v =>
+                                        v.class("truncate")
+                                        v.attr("translate", "no")
+                                        v.attr("title", r.name)
+                                        v.text(r.name)
+                                    }
+                                }
+                            }
+                            v.td { v =>
+                                v.class(TD_FACTS)
+                                v.attr("data-slot", "table-cell")
+                                v.div { v =>
+                                    v.class(GROUP_CELL)
+                                    v.attr("data-slot", "badge-cell")
+                                    v.attr("translate", "no")
+                                    badge(CARD_BADGE_OFF, r.slug, mut v)
+                                }
+                            }
+                            v.td { v =>
+                                v.class(TD_FACTS)
+                                v.attr("data-slot", "table-cell")
+                                v.div { v =>
+                                    v.class(GROUP_CELL)
+                                    v.attr("data-slot", "badge-cell")
+                                    badge(if r.enabled { CARD_BADGE_OK } else { CARD_BADGE_OFF }, if r.enabled { "Enabled" } else { "Disabled" }, mut v)
+                                }
+                            }
+                            v.td { v =>
+                                v.class(TD_CLIENT)
+                                v.attr("data-slot", "table-cell")
+                                box(mut v, "block max-w-full min-w-0 truncate") { v =>
+                                    v.div { v =>
+                                        v.class("truncate")
+                                        v.attr("translate", "no")
+                                        v.attr("title", r.client_id)
+                                        v.text(r.client_id)
+                                    }
+                                }
+                            }
+                            v.td { v =>
+                                v.class(TD_END)
+                                v.attr("data-slot", "table-cell")
+                                box(mut v, "flex justify-end gap-1") { v =>
+                                    v.button { v =>
+                                        v.class(ROW_ICON)
+                                        v.attr("type", "button")
+                                        v.attr("data-slot", "button")
+                                        v.attr("aria-label", "Edit")
+                                        v.on_click(.Realm(.Edit(r.id)))
+                                        icon(mut v, "pencil", "24", "")
+                                    }
+                                    v.button { v =>
+                                        v.class(KEY_MENU)
+                                        v.attr("type", "button")
+                                        v.attr("id", "menu-realm-${r.id}")
+                                        v.attr("data-slot", "dropdown-menu-trigger")
+                                        v.attr("aria-label", "Open menu")
+                                        v.attr("aria-haspopup", "menu")
+                                        v.on_click(.OpenMenu(.Realm(.Row(r.id))))
+                                        icon(mut v, "ellipsis", "24", "")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if s.realms.list.is_empty() {
+                        v.tr { v =>
+                            v.class(HEAD_ROW)
+                            v.attr("data-slot", "table-row")
+                            v.td { v =>
+                                v.class("p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0 h-24 text-center")
+                                v.attr("data-slot", "table-cell")
+                                v.attr("colspan", "6")
+                                v.text(if s.realms.loading { "Loading..." } else { "No custom OAuth providers configured yet." })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The address to register, with a button that copies it.
+priv fn back_line(s: State, label: str, slug: str, form: bool, mut v: web.View<Msg>) {
+    box(mut v, "flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between") { v =>
+        leaf(mut v, "span", "text-muted-foreground shrink-0", label)
+        span(mut v, "flex min-w-0 items-center gap-2") { v =>
+            v.code { v =>
+                v.class("bg-muted text-foreground min-w-0 rounded px-1.5 py-0.5 text-xs break-all")
+                v.attr("translate", "no")
+                v.text(s.realm_back(slug))
+            }
+            v.button { v =>
+                v.class(COPY_CODE)
+                v.attr("type", "button")
+                v.attr("aria-label", "Copy callback URL")
+                v.attr("title", "Copy callback URL")
+                v.on_click(.Realm(.CopyBack(form)))
+                icon(mut v, "copy", "24", "")
+            }
+        }
+    }
+}
+
+pub fn draw_realm_menu(s: State, m: RealmMenu, mut v: web.View<Msg>) {
+    match m {
+        .Row(id) => {
+            v.div { v =>
+                v.class("isolate z-50 outline-none")
+                v.attr("style", s.popup_style(true, false))
+                v.div { v =>
+                    v.class(MENU_SMALL)
+                    v.attr("role", "menu")
+                    if true { v.attr("data-open", "") }
+                    v.attr("data-side", "bottom")
+                    v.attr("data-align", "end")
+                    v.attr("data-slot", "dropdown-menu-content")
+                    menu_item(.AskDelete(.DropRealm(id)), "Delete", "trash2", MENU_DANGER, mut v)
+                }
+            }
+        }
+        .Preset => {
+            v.div { v =>
+                v.class("isolate z-50")
+                v.attr("style", s.popup_style(false, false))
+                v.div { v =>
+                    v.class(SELECT_POPUP)
+                    if true { v.attr("data-open", "") }
+                    v.attr("role", "presentation")
+                    v.attr("data-slot", "combobox-content")
+                    v.attr("data-side", "bottom")
+                    v.div { v =>
+                        v.class("scroll-my-1 p-1")
+                        v.attr("role", "listbox")
+                        for n in 0..REALM_PRESETS.len() {
+                            select_row(.Realm(.Preset(n)), REALM_PRESETS[n].name, s.realms.preset == n.to_i64(), mut v)
+                        }
+                    }
+                }
+            }
+        }
+        .Style => {
+            v.div { v =>
+                v.class("isolate z-50")
+                v.attr("style", s.popup_style(false, false))
+                v.div { v =>
+                    v.class(SELECT_POPUP)
+                    if true { v.attr("data-open", "") }
+                    v.attr("role", "presentation")
+                    v.attr("data-slot", "select-content")
+                    v.attr("data-side", "bottom")
+                    v.div { v =>
+                        v.class("scroll-my-1 p-1")
+                        v.attr("role", "listbox")
+                        for n in 0..REALM_STYLES.len() {
+                            select_row(.Realm(.Style(n.to_i64())), REALM_STYLES[n], s.realms.form.auth_style == n.to_i64(), mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── The form ─────────────────────────────────────────────────────────────────
+
+priv fn realm_input(s: State, f: RealmField, label: str, hint: str, help: str, mut v: web.View<Msg>) {
+    let problem = if s.realms.tried { s.realms.form.problem(f) } else { "" }
+    v.div { v =>
+        v.class("grid gap-2")
+        v.attr("data-slot", "form-item")
+        v.label { v =>
+            v.class(LABEL)
+            v.attr("data-slot", "form-label")
+            v.attr("data-error", if problem.is_empty() { "false" } else { "true" })
+            v.attr("for", f.id())
+            v.text(label)
+        }
+        v.input { v =>
+            v.class(INPUT)
+            v.attr("id", f.id())
+            v.attr("type", if f == RealmField.Secret { "password" } else { "text" })
+            v.attr("autocomplete", if f == RealmField.Secret { "new-password" } else { "off" })
+            v.attr("placeholder", hint)
+            v.attr("data-slot", "form-control")
+            v.attr("aria-invalid", if problem.is_empty() { "false" } else { "true" })
+            v.prop_str("value", s.realm_text(f))
+            v.on_input(.Type(.Realm(f)))
+        }
+        if !help.is_empty() {
+            help_text(help, mut v)
+        }
+        field_error(problem, mut v)
+    }
+}
+
+priv fn realm_rule(mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("bg-border shrink-0 data-horizontal:h-px data-horizontal:w-full data-vertical:w-px data-vertical:self-stretch")
+        v.attr("data-orientation", "horizontal")
+        if true { v.attr("data-horizontal", "") }
+        v.attr("role", "separator")
+        v.attr("aria-orientation", "horizontal")
+        v.attr("data-slot", "separator")
+    }
+}
+
+pub fn draw_realm_form(s: State, mut v: web.View<Msg>) {
+    let r = s.realms.form
+    let fresh = r.id == 0
+    let title = if fresh { "Add OAuth Provider" } else { "Edit OAuth Provider" }
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(REALM_BOX)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", title)
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--dialog-content-height: auto;")
+        dialog_head("", title, if fresh { "Configure a new custom OAuth provider for user authentication." } else { "Update the configuration for this custom OAuth provider." }, mut v)
+        box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+            box(mut v, DIALOG_BODY_WIDE) { v =>
+                v.form { v =>
+                    v.class(SET_FORM)
+                    v.attr("id", "realm-form")
+                    if fresh {
+                        realm_presets(s, mut v)
+                    }
+                    v.div { v =>
+                        v.class(ALERT_PLAIN)
+                        v.attr("data-slot", "alert")
+                        v.attr("role", "alert")
+                        v.div { v =>
+                            v.class(ALERT_HEADING)
+                            v.attr("data-slot", "alert-title")
+                            v.text("OAuth callback URL")
+                        }
+                        v.div { v =>
+                            v.class(GUIDE_TEXT)
+                            v.attr("data-slot", "alert-description")
+                            leaf(mut v, "p", "", "This callback URL updates from the slug field and is the value to register with your provider.")
+                            back_line(s, "Authorization callback URL", r.slug, true, mut v)
+                        }
+                    }
+                    box(mut v, "space-y-4") { v =>
+                        leaf(mut v, "h4", "text-sm font-medium", "Basic Info")
+                        v.div { v =>
+                            v.class("flex min-w-0 flex-row items-center justify-between gap-4 py-2.5")
+                            v.attr("data-slot", "form-item")
+                            v.attr("data-settings-form-span", "full")
+                            box(mut v, "min-w-0 space-y-0.5") { v =>
+                                v.label { v =>
+                                    v.class(LABEL)
+                                    v.attr("data-slot", "form-label")
+                                    v.text("Enabled")
+                                }
+                                help_text("Allow users to sign in with this provider", mut v)
+                            }
+                            switch(r.enabled, "Enabled", .Realm(.Flip), mut v)
+                        }
+                        box(mut v, "grid grid-cols-1 gap-4 sm:grid-cols-2") { v =>
+                            realm_input(s, .Name, "Provider Name", "e.g. My GitLab", "", mut v)
+                            realm_input(s, .Slug, "Slug", "e.g. my-gitlab", "Used in URLs and API routes", mut v)
+                        }
+                        realm_input(s, .Icon, "Icon", "Icon identifier (e.g. github, gitlab)", "Optional icon identifier for the login button", mut v)
+                    }
+                    realm_rule(mut v)
+                    box(mut v, "space-y-4") { v =>
+                        leaf(mut v, "h4", "text-sm font-medium", "Credentials")
+                        box(mut v, "grid grid-cols-1 gap-4 sm:grid-cols-2") { v =>
+                            realm_input(s, .Client, "Client ID", "OAuth Client ID", "", mut v)
+                            realm_input(s, .Secret, "Client Secret", "OAuth Client Secret", "", mut v)
+                        }
+                        v.div { v =>
+                            v.class("grid gap-2")
+                            v.attr("data-slot", "form-item")
+                            v.label { v =>
+                                v.class(LABEL)
+                                v.attr("data-slot", "form-label")
+                                v.attr("for", "menu-realm-style")
+                                v.text("Auth Style")
+                            }
+                            v.button { v =>
+                                v.class(SELECT_WHOLE)
+                                v.attr("type", "button")
+                                v.attr("id", "menu-realm-style")
+                                v.attr("role", "combobox")
+                                v.attr("aria-label", "Auth Style")
+                                v.attr("aria-expanded", if s.menu == Menu.Realm(.Style) { "true" } else { "false" })
+                                v.attr("data-slot", "form-control")
+                                v.attr("data-size", "default")
+                                v.on_click(.OpenMenu(.Realm(.Style)))
+                                v.span { v =>
+                                    v.class("flex flex-1 text-left")
+                                    v.attr("data-slot", "select-value")
+                                    v.text(REALM_STYLES[std.num.clamp(r.auth_style, 0, 2).to_u64()])
+                                }
+                                icon(mut v, "caret", "24", "text-muted-foreground pointer-events-none size-4")
+                            }
+                            help_text("How client credentials are sent to the token endpoint", mut v)
+                        }
+                    }
+                    realm_rule(mut v)
+                    box(mut v, "space-y-4") { v =>
+                        box(mut v, "flex items-center justify-between") { v =>
+                            leaf(mut v, "h4", "text-sm font-medium", "Endpoints")
+                            v.button { v =>
+                                v.class(BTN_SMALL)
+                                v.attr("type", "button")
+                                v.attr("id", "realm-find")
+                                v.attr("data-slot", "button")
+                                v.disabled(s.realms.finding)
+                                v.on_click(.Realm(.Find))
+                                icon(mut v, "search", "24", "mr-1.5 h-3.5 w-3.5")
+                                v.text({if s.realms.finding { "Discovering..." } else { "Auto-discover" }})
+                            }
+                        }
+                        realm_input(s, .Known, "Well-Known URL", "https://provider.com/.well-known/openid-configuration", "OIDC discovery URL. Click \"Auto-discover\" to fetch endpoints automatically.", mut v)
+                        realm_input(s, .Ask, "Authorization Endpoint", "https://provider.com/oauth/authorize", "", mut v)
+                        realm_input(s, .Token, "Token Endpoint", "https://provider.com/oauth/token", "", mut v)
+                        realm_input(s, .Person, "User Info Endpoint", "https://provider.com/api/user", "", mut v)
+                        realm_input(s, .Scopes, "Scopes", "e.g. openid profile email", "Space-separated OAuth scopes", mut v)
+                    }
+                    realm_rule(mut v)
+                    box(mut v, "space-y-4") { v =>
+                        leaf(mut v, "h4", "text-sm font-medium", "Field Mapping")
+                        help_text("Map fields from the user info response to local user attributes. Supports nested paths (e.g. ocs.data.id).", mut v)
+                        box(mut v, "grid grid-cols-1 gap-4 sm:grid-cols-2") { v =>
+                            realm_input(s, .IdPart, "User ID Field", "id", "", mut v)
+                            realm_input(s, .NamePart, "Username Field", "login", "", mut v)
+                            realm_input(s, .ShownPart, "Display Name Field", "name", "", mut v)
+                            realm_input(s, .MailPart, "Email Field", "email", "", mut v)
+                        }
+                    }
+                    realm_rule(mut v)
+                    box(mut v, "space-y-4") { v =>
+                        leaf(mut v, "h4", "text-sm font-medium", "Advanced")
+                        v.div { v =>
+                            v.class("grid gap-2")
+                            v.attr("data-slot", "form-item")
+                            v.label { v =>
+                                v.class(LABEL)
+                                v.attr("data-slot", "form-label")
+                                v.attr("for", "realm-policy")
+                                v.text("Access Policy (JSON)")
+                            }
+                            help_text("Evaluate fields from the provider user info response. Conditions and nested groups use and/or logic.", mut v)
+                            json_code(r.access_policy, "realm-policy", "access_policy", "Optional JSON policy to restrict access based on user info fields", true, s.copied == POLICY_COPIED, .Realm(.CopyPolicy), .Realm(.TidyPolicy), .Realm(.Policy), mut v)
+                            help_text("Supported operators: eq, ne, gt, gte, lt, lte, in, not_in, contains, not_contains, exists, not_exists. Leave empty to allow all users.", mut v)
+                            box(mut v, "flex flex-wrap gap-2") { v =>
+                                v.button { v =>
+                                    v.class(BTN_TINY)
+                                    v.attr("type", "button")
+                                    v.attr("data-slot", "button")
+                                    v.on_click(.Realm(.Rule(0)))
+                                    v.text("Fill template: level and active")
+                                }
+                                v.button { v =>
+                                    v.class(BTN_TINY)
+                                    v.attr("type", "button")
+                                    v.attr("data-slot", "button")
+                                    v.on_click(.Realm(.Rule(1)))
+                                    v.text("Fill template: organization or role")
+                                }
+                            }
+                        }
+                        v.div { v =>
+                            v.class("grid gap-2")
+                            v.attr("data-slot", "form-item")
+                            v.label { v =>
+                                v.class(LABEL)
+                                v.attr("data-slot", "form-label")
+                                v.attr("for", "realm-denied")
+                                v.text("Access Denied Message")
+                            }
+                            v.input { v =>
+                                v.class(INPUT)
+                                v.attr("id", "realm-denied")
+                                v.attr("type", "text")
+                                v.attr("autocomplete", "off")
+                                v.attr("placeholder", s.tr("e.g. Requires level {{required}}; your current level is {{current}}"))
+                                v.attr("data-slot", "form-control")
+                                v.prop_str("value", r.access_denied_message)
+                                v.on_input(.Type(.Realm(.Denied)))
+                            }
+                            help_text("Available variables: {{provider}}, {{field}}, {{op}}, {{required}}, {{current}}, and paths such as {{current.roles}}.", mut v)
+                            box(mut v, "flex flex-wrap gap-2") { v =>
+                                v.button { v =>
+                                    v.class(BTN_TINY)
+                                    v.attr("type", "button")
+                                    v.attr("data-slot", "button")
+                                    v.on_click(.Realm(.Told(0)))
+                                    v.text("Fill template: level message")
+                                }
+                                v.button { v =>
+                                    v.class(BTN_TINY)
+                                    v.attr("type", "button")
+                                    v.attr("data-slot", "button")
+                                    v.on_click(.Realm(.Told(1)))
+                                    v.text("Fill template: organization message")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        v.div { v =>
+            v.class(DIALOG_BAR)
+            v.attr("data-slot", "dialog-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.disabled(s.busy)
+                v.on_click(.CloseDialog)
+                v.text("Cancel")
+            }
+            v.button { v =>
+                v.class(BTN_PRIMARY)
+                v.attr("type", "button")
+                v.attr("id", "dialog-ok")
+                v.attr("data-slot", "button")
+                v.disabled(s.busy)
+                v.on_click(.Realm(.Save))
+                v.text(if s.busy { "Saving..." } else if fresh { "Create Provider" } else { "Update Provider" })
+            }
+        }
+        dialog_cross(.CloseDialog, mut v)
+    }
+}
+
+priv fn realm_presets(s: State, mut v: web.View<Msg>) {
+    let now = if s.realms.preset < 0 { "" } else { REALM_PRESETS[s.realms.preset.to_u64()].name.clone() }
+    v.div { v =>
+        v.class("bg-muted/20 min-w-0 rounded-xl border px-3 py-2.5 space-y-3 border-dashed")
+        v.attr("data-settings-form-span", "full")
+        leaf(mut v, "p", "text-sm font-medium", "Quick Setup from Preset")
+        box(mut v, "grid grid-cols-1 gap-3 sm:grid-cols-2") { v =>
+            box(mut v, "space-y-1.5") { v =>
+                v.label { v =>
+                    v.class(LABEL_LINE)
+                    v.attr("data-slot", "label")
+                    v.attr("for", "menu-realm-preset")
+                    v.text("Preset Template")
+                }
+                box(mut v, "min-w-0 w-full") { v =>
+                    combo_box("menu-realm-preset", "Select preset", now, "Select preset", .Realm(.Preset), false, mut v)
+                }
+                v.span { v =>
+                    v.class("sr-only")
+                    v.attr("aria-hidden", "true")
+                }
+            }
+            box(mut v, "space-y-1.5") { v =>
+                v.label { v =>
+                    v.class(LABEL_LINE)
+                    v.attr("data-slot", "label")
+                    v.attr("for", "realm-base")
+                    v.text("Base URL")
+                }
+                v.input { v =>
+                    v.class(INPUT)
+                    v.attr("id", "realm-base")
+                    v.attr("type", "text")
+                    v.attr("autocomplete", "off")
+                    v.attr("data-slot", "input")
+                    v.attr("placeholder", "https://your-server.example.com")
+                    v.prop_str("value", s.realms.base)
+                    v.on_input(.Type(.Realm(.Base)))
+                }
+            }
+        }
+    }
+}
+
+// ── Linked accounts ──────────────────────────────────────────────────────────
+
+pub fn draw_ties(s: State, mut v: web.View<Msg>) {
+    let title = "Account Binding Management"
+    let u = s.ties.user
+    let lines = s.tie_list()
+    let bound: u64 = 0
+    for one in lines { if one.bound { bound += 1 } }
+    let shown = if s.ties.all { lines.len() } else { bound }
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(DIALOG_STEPS)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", title)
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--dialog-content-height: auto;")
+        v.div { v =>
+            v.class("flex flex-col gap-2 flex-shrink-0 text-start")
+            v.attr("data-slot", "dialog-header")
+            v.h2 { v =>
+                v.class("text-base leading-none font-medium flex items-center gap-2")
+                v.attr("data-slot", "dialog-title")
+                icon(mut v, "link2", "24", "h-5 w-5")
+                v.text(title)
+            }
+            v.p { v =>
+                v.class("text-muted-foreground *:[a]:hover:text-foreground text-sm *:[a]:underline *:[a]:underline-offset-3 sr-only")
+                v.attr("data-slot", "dialog-description")
+                v.text("Manage account bindings for this user")
+            }
+        }
+        box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+            box(mut v, DIALOG_BODY_WIDE) { v =>
+                if s.ties.waits > 0 {
+                    box(mut v, "flex items-center justify-center py-8") { v =>
+                        icon(mut v, "loader-circle", "24", "text-muted-foreground h-6 w-6 animate-spin")
+                    }
+                } else {
+                    box(mut v, "space-y-3") { v =>
+                        box(mut v, "flex items-center justify-between") { v =>
+                            v.p { v =>
+                                v.class("text-muted-foreground text-sm")
+                                v.attr("translate", "no")
+                                v.text("${u.username} (ID: ${u.id})")
+                            }
+                            v.button { v =>
+                                v.class(SQ_RESET)
+                                v.attr("type", "button")
+                                v.attr("id", "ties-all")
+                                v.attr("data-slot", "button")
+                                v.attr("title", if s.ties.all { "Show only bound providers" } else { "Show all providers including unbound" })
+                                v.on_click(.Realm(.TiesAll))
+                                icon(mut v, if s.ties.all { "eye-off" } else { "eye" }, "24", "h-3.5 w-3.5")
+                                v.text({if s.ties.all { "Bound Only" } else { "Show All" }})
+                            }
+                        }
+                        realm_rule(mut v)
+                        v.div { v =>
+                            v.class("relative max-h-[50vh]")
+                            v.attr("role", "presentation")
+                            v.attr("data-slot", "scroll-area")
+                            v.attr("style", "position: relative; display: flex; flex-direction: column;")
+                            v.div { v =>
+                                v.class(SCROLL_VIEW)
+                                v.attr("role", "presentation")
+                                v.attr("data-slot", "scroll-area-viewport")
+                                v.attr("style", "overflow-y: auto; scrollbar-width: none;")
+                                if shown == 0 {
+                                    leaf(mut v, "p", "text-muted-foreground py-4 text-center text-sm", if s.ties.all { "No providers available" } else { "This user has no bindings" })
+                                } else {
+                                    box(mut v, "grid grid-cols-1 gap-2 pr-3 lg:grid-cols-2") { v =>
+                                        for i in 0..lines.len() {
+                                            if s.ties.all || lines[i].bound {
+                                                tie_card(lines[i], i, mut v)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        leaf(mut v, "p", "text-muted-foreground text-xs", "${s.tr("Bound")}: $bound / ${lines.len()}")
+                    }
+                }
+            }
+        }
+        dialog_cross(.CloseDialog, mut v)
+    }
+    if s.ties.asking >= 0 && s.ties.asking.to_u64() < lines.len() {
+        confirm_dialog(s, "Confirm Unbind", s.say("Are you sure you want to unbind {{provider}} for this user? The user will no longer be able to log in via this method.", [("provider", lines[s.ties.asking.to_u64()].label.clone())]), "Confirm Unbind", mut v)
+    }
+}
+
+priv fn tie_card(one: TieLine, at: u64, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("flex items-center justify-between rounded-md border px-3 py-2.5${if one.bound { "" } else { " opacity-50" }}")
+        v.key("${one.id}")
+        box(mut v, "flex min-w-0 items-center gap-2.5") { v =>
+            box(mut v, "text-muted-foreground shrink-0") { v =>
+                if one.picture.starts_with("https://") || one.picture.starts_with("http://") || one.picture.starts_with("/") {
+                    v.el("img") { v =>
+                        v.class("h-4 w-4 rounded-sm object-contain")
+                        v.attr("src", one.picture)
+                        v.attr("alt", "")
+                    }
+                } else if one.picture.is_empty() {
+                    icon(mut v, one.icon, "24", if one.icon.starts_with("brand-") { "[&>path]:stroke-current h-4 w-4" } else { "h-4 w-4" })
+                }
+            }
+            box(mut v, "min-w-0") { v =>
+                box(mut v, "flex items-center gap-1.5") { v =>
+                    v.span { v =>
+                        v.class("text-sm font-medium")
+                        v.attr("translate", "no")
+                        v.text(one.label)
+                    }
+                    if !one.on {
+                        badge(CARD_BADGE_OFF, "Disabled", mut v)
+                    }
+                }
+                leaf(mut v, "p", "text-muted-foreground max-w-[140px] truncate text-xs", if one.bound { one.value.clone() } else { "Not bound" })
+            }
+        }
+        if one.bound {
+            v.button { v =>
+                v.class(TIE_DROP)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.attr("aria-label", "Unbind")
+                v.on_click(.Realm(.Loose(at)))
+                icon(mut v, "unlink", "24", "h-3.5 w-3.5")
+            }
+        }
+    }
+}

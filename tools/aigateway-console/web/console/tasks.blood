@@ -1,0 +1,1553 @@
+/// Task logs: pictures ordered from Midjourney and videos or songs made by tasks, with their results.
+namespace console
+
+pub const DRAW_COLUMNS: [(str, i64); 10] = [
+    ("Submit Time", 180), ("Channel", 150), ("Type", 150), ("Task ID", 150), ("Duration", 150), ("Submit Result", 150), ("Progress", 150), ("Image", 150), ("Prompt", 200), ("Fail Reason", 150),
+]
+pub const JOB_COLUMNS: [(str, i64); 10] = [
+    ("Submit Time", 180), ("Channel", 150), ("User", 150), ("Plugin", 150), ("Task ID", 150), ("Duration", 150), ("Status", 150), ("Progress", 150), ("Artifacts", 120), ("Details", 220),
+]
+
+/// Whether the table on this page has the column. Some are for administrators.
+pub fn State.shows_work(s: State, name: str) -> bool {
+    let admin = s.is_admin() && !s.log.mine
+    let guarded = name == "Channel" || name == "User" || name == "Plugin" || name == "Submit Result"
+    (admin || !guarded) && !s.hides_column(if s.route == Route.Drawings { "draw" } else { "task" }, name)
+}
+
+/// The columns of the open page with their widths.
+pub fn State.work_columns(s: State) -> Vec<(str, i64)> {
+    let out: Vec<(str, i64)> = []
+    for (name, w) in if s.route == Route.Drawings { DRAW_COLUMNS } else { JOB_COLUMNS } { if s.shows_work(name) { out.push((name.clone(), w)) } }
+    out
+}
+
+/// What an order for a picture is called, its text colour and its icon.
+priv fn drawing_kind(action: str) -> (str, str, str) {
+    match action {
+        "IMAGINE" => ("Draw", "text-chart-1", "image"),
+        "UPSCALE" => ("Upscale", "text-warning", "maximize2"),
+        "VIDEO" => ("Video", "text-warning", "video"),
+        "EDITS" => ("Edit", "text-warning", "paintbrush"),
+        "VARIATION" => ("Vary", "text-chart-4", "shuffle"),
+        "HIGH_VARIATION" => ("Vary (Strong)", "text-chart-4", "shuffle"),
+        "LOW_VARIATION" => ("Vary (Subtle)", "text-chart-4", "shuffle"),
+        "PAN" => ("Pan", "text-chart-2", "move"),
+        "DESCRIBE" => ("Describe", "text-warning", "file-text"),
+        "BLEND" => ("Blend", "text-chart-3", "blend"),
+        "UPLOAD" => ("Upload", "text-chart-1", "upload"),
+        "SHORTEN" => ("Shorten", "text-chart-5", "scissors"),
+        "REROLL" => ("Reroll", "text-chart-1", "refresh-cw"),
+        "INPAINT" => ("Inpaint", "text-chart-2", "wand-sparkles"),
+        "SWAP_FACE" => ("Swap Face", "text-chart-4", "user-round"),
+        "ZOOM" => ("Zoom", "text-success", "zoom-in"),
+        "CUSTOM_ZOOM" => ("Custom Zoom", "text-success", "zoom-in"),
+        _ => ("Unknown", "text-muted-foreground", "help-circle"),
+    }
+}
+
+/// The name and text colour of a state, of a picture or of a task.
+priv fn work_state(status: str, picture: bool) -> (str, str) {
+    match status {
+        "SUCCESS" => ("Success", "text-success"),
+        "NOT_START" => ("Not Started", "text-muted-foreground"),
+        "SUBMITTED" => ("Queued", "text-warning"),
+        "IN_PROGRESS" => ("In Progress", "text-chart-1"),
+        "FAILURE" => ("Failed", "text-destructive"),
+        "MODAL" => (if picture { "Waiting" } else { "MODAL" }, if picture { "text-warning" } else { "text-muted-foreground" }),
+        "QUEUED" => (if picture { "Unknown" } else { "Queued" }, if picture { "text-muted-foreground" } else { "text-warning" }),
+        "UNKNOWN" => ("Unknown", "text-muted-foreground"),
+        "" => (if picture { "Unknown" } else { "Submitting" }, "text-muted-foreground"),
+        _ => (if picture { "Unknown" } else { status.clone() }, "text-muted-foreground"),
+    }
+}
+
+priv fn accepted_state(code: i64) -> (str, str) {
+    match code {
+        1 => ("Submitted", "text-success"),
+        21 => ("Waiting", "text-chart-3"),
+        22 => ("Duplicate", "text-warning"),
+        0 => ("Not Submitted", "text-warning"),
+        _ => ("Unknown", "text-muted-foreground"),
+    }
+}
+
+/// What a task does. The original names only the older spellings of these.
+priv fn task_action(action: str) -> str {
+    match action {
+        "MUSIC" => "Generate Music",
+        "LYRICS" => "Generate Lyrics",
+        "generate" => "Image to Video",
+        "textGenerate" => "Text to Video",
+        "firstTailGenerate" => "First/Last Frame to Video",
+        "referenceGenerate" => "Reference Video",
+        "remixGenerate" => "Video Remix",
+        _ => "Unknown",
+    }
+}
+
+priv fn toned(class: str, tone: str) -> str { class.replace("text-success", tone) }
+
+/// The text colours the original gives to tags, picked by the letters of the tag.
+priv const TAG_TONES: [str; 15] = [
+    "text-warning", "text-chart-1", "text-chart-2", "text-success", "text-muted-foreground", "text-chart-1", "text-info", "text-chart-3", "text-warning", "text-chart-5",
+    "text-chart-4", "text-destructive", "text-chart-2", "text-chart-4", "text-warning",
+]
+
+pub fn channel_class(id: i64) -> str {
+    let sum: u64 = 0
+    let name = "$id"
+    for i in 0..name.len() { sum += name.byte(i).to_u64() }
+    LOG_CHANNEL.replace("text-muted-foreground", TAG_TONES[sum % TAG_TONES.len()])
+}
+
+/// A field as a phone shows it.
+priv const FIELD_CELL: str = "min-w-0 overflow-hidden leading-tight [&_button]:max-w-full [&_span]:max-w-full"
+priv const FIELD_FIRST_LINE: str = " [&_.flex-col]:min-w-0 [&_.flex-col>*:not(:first-child)]:hidden"
+
+priv fn is_video(t: JobRow) -> bool { t.plugin() is .None && t.platform != "suno" && t.legacy_video_available }
+
+/// How the results of a finished task open: "", "audio", "video" or "files".
+priv fn results_way(t: JobRow) -> str {
+    if t.status != "SUCCESS" { "" } else if t.plugin() is .None && t.platform == "suno" { "audio" } else if is_video(t) { "video" } else { "files" }
+}
+
+priv fn result_kind(kind: str) -> (str, str) {
+    match kind { "image" => ("Image", "svg-image01"), "video" => ("Video", "svg-1c41"), "audio" => ("Audio", "svg-music01"), _ => ("File", "svg-ae33") }
+}
+
+priv fn clip_length(seconds: f64) -> str {
+    let n = seconds.to_i64()
+    "${n / 60}:${if n % 60 < 10 { "0" } else { "" }}${n % 60}"
+}
+
+pub fn draw_work_logs(s: State, mut v: web.View<Msg>) {
+    let pictures = s.route == Route.Drawings
+    box(mut v, "shrink-0 px-3 pt-3 pb-2.5 sm:px-4 sm:pt-5 sm:pb-3") { v =>
+        box(mut v, TITLE_ROW) { v =>
+            box(mut v, "min-w-0 flex-1") { v =>
+                leaf(mut v, "h2", "truncate text-base font-bold tracking-tight sm:text-lg", "Task Logs")
+            }
+            if s.is_admin() {
+                box(mut v, TITLE_ACTIONS) { v =>
+                    v.div { v =>
+                        v.class("group/tabs flex gap-2 data-horizontal:flex-col")
+                        v.attr("data-slot", "tabs")
+                        v.attr("data-orientation", "horizontal")
+                        v.attr("data-horizontal", "")
+                        v.div { v =>
+                            v.class(TABS_LIST)
+                            v.attr("role", "tablist")
+                            v.attr("data-slot", "tabs-list")
+                            v.attr("data-variant", "default")
+                            v.button { v =>
+                                v.class(TAB)
+                                v.attr("type", "button")
+                                v.attr("role", "tab")
+                                v.attr("aria-selected", if s.log.mine { "false" } else { "true" })
+                                if !s.log.mine { v.attr("data-active", "") }
+                                v.attr("data-slot", "tabs-trigger")
+                                v.on_click(.LogMine(false))
+                                v.text("All")
+                            }
+                            v.button { v =>
+                                v.class(TAB)
+                                v.attr("type", "button")
+                                v.attr("role", "tab")
+                                v.attr("aria-selected", if s.log.mine { "true" } else { "false" })
+                                if s.log.mine { v.attr("data-active", "") }
+                                v.attr("data-slot", "tabs-trigger")
+                                v.on_click(.LogMine(true))
+                                v.text("Only Mine")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    box(mut v, PAGE_BODY) { v =>
+        box(mut v, "flex h-full min-h-0 flex-col gap-4") { v =>
+            if !s.hides("side.drawing") && !s.hides("side./usage-logs/task") {
+                v.div { v =>
+                    v.class("group/tabs flex gap-2 data-horizontal:flex-col")
+                    v.attr("data-slot", "tabs")
+                    v.attr("data-orientation", "horizontal")
+                    v.attr("data-horizontal", "")
+                    v.div { v =>
+                        v.class(TABS_LIST_WRAP)
+                        v.attr("role", "tablist")
+                        v.attr("data-slot", "tabs-list")
+                        v.attr("data-variant", "default")
+                        v.button { v =>
+                            v.class(TAB)
+                            v.attr("type", "button")
+                            v.attr("role", "tab")
+                            v.attr("aria-selected", if pictures { "true" } else { "false" })
+                            if pictures { v.attr("data-active", "") }
+                            v.attr("data-slot", "tabs-trigger")
+                            v.on_click(.WorkTab(true))
+                            v.text("Drawing Logs")
+                        }
+                        v.button { v =>
+                            v.class(TAB)
+                            v.attr("type", "button")
+                            v.attr("role", "tab")
+                            v.attr("aria-selected", if pictures { "false" } else { "true" })
+                            if !pictures { v.attr("data-active", "") }
+                            v.attr("data-slot", "tabs-trigger")
+                            v.on_click(.WorkTab(false))
+                            v.text("Task Logs")
+                        }
+                    }
+                }
+            }
+            box(mut v, "min-h-0 flex-1") { v =>
+                box(mut v, "flex h-full min-h-0 flex-col gap-2.5 sm:gap-3") { v =>
+                    let count = if pictures { s.works.drawings.len() } else { s.works.tasks.len() }
+                    if s.mobile {
+                        work_phone_filters(s, mut v)
+                        box(mut v, "min-h-0 flex-1 overflow-y-auto") { v =>
+                            if count == 0 {
+                                no_logs(s, mut v)
+                            } else {
+                                box(mut v, "border-border/50 bg-card overflow-hidden rounded-lg border") { v =>
+                                    for i in 0..count {
+                                        if pictures {
+                                            drawing_card(s, i, mut v)
+                                        } else {
+                                            task_card(s, i, mut v)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        work_filters(s, mut v)
+                        box(mut v, LOG_TABLE_BOX) { v =>
+                            box(mut v, "flex flex-col h-full min-h-0") { v =>
+                                box(mut v, TABLE_SCROLL) { v =>
+                                    work_table(s, count, mut v)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pager(s, mut v)
+}
+
+priv fn work_id_input(s: State, mut v: web.View<Msg>) {
+    let hint = if s.route == Route.Drawings { "Filter by MjProxy task ID" } else { "Filter by task ID" }
+    box(mut v, FILTER_CELL) { v =>
+        v.input { v =>
+            v.class(FILTER_INPUT)
+            v.attr("type", "text")
+            v.attr("autocomplete", "off")
+            v.attr("placeholder", hint)
+            v.attr("aria-label", "Task ID")
+            v.attr("data-slot", "input")
+            v.prop_str("value", s.log.request)
+            v.on_input(.Type(.LogRequest))
+        }
+    }
+}
+
+priv fn work_inputs(s: State, mut v: web.View<Msg>) {
+    work_id_input(s, mut v)
+    if s.is_admin() && !s.log.mine {
+        log_input(s, .LogChannel, "Channel ID", mut v)
+    }
+}
+
+priv fn work_filters(s: State, mut v: web.View<Msg>) {
+    v.form { v =>
+        v.class("bg-card/50 rounded-lg border p-2.5 sm:p-3")
+        v.on_submit(.LogSearch)
+        box(mut v, "flex flex-wrap items-start gap-2") { v =>
+            box(mut v, LOG_FILTERS) { v =>
+                date_button(s, mut v)
+                work_inputs(s, mut v)
+            }
+        }
+        box(mut v, "mt-2 flex flex-wrap items-center gap-2") { v =>
+            box(mut v, LOG_ACTIONS) { v =>
+                v.button { v =>
+                    v.class(BTN_OUTLINE)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.disabled(s.log.is_default())
+                    v.on_click(.LogReset)
+                    v.text("Reset")
+                }
+                v.button { v =>
+                    v.class(BTN_PRIMARY)
+                    v.attr("type", "submit")
+                    v.attr("data-slot", "button")
+                    v.text("Search")
+                }
+                view_button(s, mut v)
+            }
+        }
+    }
+}
+
+priv fn work_phone_filters(s: State, mut v: web.View<Msg>) {
+    let n: i64 = (if s.log.request.is_empty() { 0 } else { 1 }) + (if s.log.channel.is_empty() { 0 } else { 1 })
+    v.form { v =>
+        v.class("bg-card/50 flex min-w-0 flex-col rounded-lg border p-2.5 gap-2")
+        v.attr("data-slot", "collapsible")
+        if s.filters_open { v.attr("data-open", "") }
+        v.on_submit(.LogSearch)
+        if s.filters_open {
+            v.div { v =>
+                v.attr("data-slot", "collapsible-content")
+                v.attr("data-open", "")
+                box(mut v, "grid gap-2") { v =>
+                    box(mut v, "grid gap-2") { v =>
+                        date_button(s, mut v)
+                    }
+                }
+            }
+        }
+        box(mut v, "flex items-center justify-end gap-1.5") { v =>
+            v.button { v =>
+                v.class(FOLD_BUTTON)
+                v.attr("type", "button")
+                v.attr("data-slot", "collapsible-trigger")
+                v.attr("aria-expanded", if s.filters_open { "true" } else { "false" })
+                v.attr("aria-label", if s.filters_open { "Collapse" } else { "Expand" })
+                v.on_click(.ToggleFilters)
+                icon(mut v, "chevron-down", "24", if s.filters_open { "transition-transform duration-200 size-3.5 rotate-180" } else { "transition-transform duration-200 size-3.5" })
+            }
+            v.div { v =>
+                v.class("flex items-center justify-end gap-1.5")
+                v.attr("role", "group")
+                v.attr("aria-label", "Actions")
+                v.button { v =>
+                    v.class(if n > 0 { EXPAND_BUTTON.replace("text-muted-foreground hover:text-foreground", "text-primary hover:text-primary") } else { EXPAND_BUTTON.clone() })
+                    v.attr("type", "button")
+                    v.attr("data-slot", "drawer-trigger")
+                    v.attr("aria-label", "Filter")
+                    v.on_click(.AskDelete(.WorkFilters))
+                    v.text("Filter")
+                    count_mark(n, mut v)
+                }
+                v.button { v =>
+                    v.class(BTN_PRIMARY)
+                    v.attr("type", "submit")
+                    v.attr("data-slot", "button")
+                    v.text("Search")
+                }
+                view_button(s, mut v)
+            }
+        }
+    }
+}
+
+pub fn draw_work_drawer(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(DRAWER_OVERLAY)
+        v.attr("data-state", "open")
+        v.attr("data-slot", "drawer-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.form { v =>
+        v.class(FILTER_DRAWER)
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Filter")
+        v.attr("data-state", "open")
+        v.attr("data-vaul-drawer-direction", "bottom")
+        v.attr("data-slot", "drawer-content")
+        v.on_submit(.LogSearch)
+        leaf(mut v, "div", DRAWER_BAR, "")
+        box(mut v, "mx-auto flex w-full max-w-md flex-1 flex-col overflow-hidden") { v =>
+            v.div { v =>
+                v.class(FILTER_DRAWER_HEAD)
+                v.attr("data-slot", "drawer-header")
+                v.h2 { v =>
+                    v.class("text-foreground text-base font-medium")
+                    v.attr("data-slot", "drawer-title")
+                    v.text("Filter")
+                }
+                v.p { v =>
+                    v.class("text-muted-foreground text-sm")
+                    v.attr("data-slot", "drawer-description")
+                    v.text("Adjust filters, then search to refresh the logs.")
+                }
+            }
+            box(mut v, "flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 py-3") { v =>
+                work_inputs(s, mut v)
+            }
+            v.div { v =>
+                v.class("mt-auto flex-col p-4 border-border/70 grid grid-cols-2 gap-2 border-t px-4 py-3")
+                v.attr("data-slot", "drawer-footer")
+                v.button { v =>
+                    v.class(BTN_OUTLINE)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.disabled(s.log.is_default())
+                    v.on_click(.LogReset)
+                    v.text("Reset")
+                }
+                v.button { v =>
+                    v.class(BTN_PRIMARY)
+                    v.attr("type", "submit")
+                    v.attr("data-slot", "button")
+                    v.text("Search")
+                }
+            }
+        }
+    }
+}
+
+priv fn work_table(s: State, count: u64, mut v: web.View<Msg>) {
+    let columns = s.work_columns()
+    let total = total_width(columns)
+    v.table { v =>
+        v.class(TABLE)
+        v.attr("data-slot", "table")
+        v.attr("style", "min-width: max(100%, ${total}px); table-layout: auto; width: 100%;")
+        v.el("colgroup") { v =>
+            for c in columns {
+                v.el("col") { v =>
+                    v.attr("style", "width: ${c.1.to_f64() * 100.0 / total.to_f64()}%;")
+                }
+            }
+        }
+        v.thead { v =>
+            v.class(THEAD)
+            v.attr("data-slot", "table-header")
+            v.tr { v =>
+                v.class(HEAD_ROW)
+                v.attr("data-slot", "table-row")
+                for c in columns {
+                    v.th { v =>
+                        v.class(TH)
+                        v.attr("data-slot", "table-head")
+                        v.attr("style", "width: ${c.1}px;")
+                        leaf(mut v, "div", "", c.0)
+                    }
+                }
+            }
+        }
+        v.tbody { v =>
+            v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+            v.attr("data-slot", "table-body")
+            if count == 0 {
+                table_note(s, "No Logs Found", "No usage logs available. Logs will appear here once API calls are made.", mut v)
+            }
+            for i in 0..count {
+                v.tr { v =>
+                    v.class(LOG_ROW)
+                    v.key("work-$i")
+                    v.attr("data-slot", "table-row")
+                    for c in columns {
+                        v.td { v =>
+                            v.class(LOG_TD.replace("py-2", "py-3.5"))
+                            v.attr("data-slot", "table-cell")
+                            work_cell(s, i, c.0, mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn total_width(columns: [(str, i64)]) -> i64 {
+    let n = 0
+    for (_, w) in columns { n += w }
+    n
+}
+
+priv fn work_cell(s: State, i: u64, name: str, mut v: web.View<Msg>) {
+    if s.route == Route.Drawings { if i < s.works.drawings.len() { drawing_cell(s, i, name, mut v) } } else if i < s.works.tasks.len() { task_cell(s, i, name, mut v) }
+}
+
+priv fn no_value(mut v: web.View<Msg>) {
+    leaf(mut v, "span", "text-muted-foreground/60 text-xs", "-")
+}
+
+priv fn work_channel(id: i64, mut v: web.View<Msg>) {
+    if id == 0 {
+        no_value(mut v)
+    } else {
+        copy_badge(channel_class(id), "#$id", "$id", mut v)
+    }
+}
+
+priv fn work_duration(seconds: f64, limit: f64, mut v: web.View<Msg>) {
+    if seconds <= 0.0 {
+        no_value(mut v)
+    } else {
+        badge(if seconds > limit { TIME_BAD } else { TIME_GOOD }, "${std.text.fmt_f64_fixed(seconds, 1)}s", mut v)
+    }
+}
+
+priv fn work_progress(text: str, mut v: web.View<Msg>) {
+    if text.is_empty() {
+        no_value(mut v)
+    } else {
+        leaf(mut v, "span", "border-border/60 bg-muted/30 inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-xs", text)
+    }
+}
+
+priv fn drawing_cell(s: State, i: u64, name: str, mut v: web.View<Msg>) {
+    let d = s.works.drawings[i]
+    match name {
+        "Submit Time" => drawing_time(s, d, mut v),
+        "Channel" => work_channel(d.channel_id, mut v),
+        "Type" => drawing_type(d, mut v),
+        "Task ID" => drawing_id(d, mut v),
+        "Duration" => work_duration(if d.submit_time > 0 && d.finish_time > 0 { (d.finish_time - d.submit_time).to_f64() / 1000.0 } else { 0.0 }, 60.0, mut v),
+        "Submit Result" => {
+            let (label, tone) = accepted_state(d.code)
+            badge(toned(BADGE_SUCCESS, tone), label, mut v)
+        }
+        "Progress" => work_progress(d.progress, mut v),
+        "Image" => drawing_image(i, d.image_url, mut v),
+        "Prompt" => drawing_prompt(i, d.prompt, mut v),
+        _ => drawing_failure(i, d.fail_reason, mut v),
+    }
+}
+
+priv fn drawing_time(s: State, d: DrawingRow, mut v: web.View<Msg>) {
+    let state = work_state(d.status, true)
+    box(mut v, "flex min-w-0 flex-col gap-0.5") { v =>
+        leaf(mut v, "span", "truncate font-mono text-xs tabular-nums", clock_text(s, d.submit_time / 1000, "%Y-%m-%d %H:%M:%S"))
+        badge(toned(CARD_BADGE_OK, state.1), state.0, mut v)
+    }
+}
+
+priv fn drawing_type(d: DrawingRow, mut v: web.View<Msg>) {
+    let kind = drawing_kind(d.action)
+    v.span { v =>
+        v.class(toned(BADGE_SUCCESS, kind.1))
+        v.attr("data-slot", "status-badge")
+        v.attr("title", kind.0)
+        icon(mut v, kind.2, "24", "size-3.5 shrink-0")
+        leaf(mut v, "span", "min-w-0 truncate leading-normal", kind.0)
+    }
+}
+
+priv fn drawing_id(d: DrawingRow, mut v: web.View<Msg>) {
+    if d.mj_id.is_empty() {
+        no_value(mut v)
+    } else {
+        box(mut v, "flex max-w-[160px] flex-col gap-0.5") { v =>
+            copy_badge(TASK_ID_CHIP, d.mj_id, d.mj_id, mut v)
+        }
+    }
+}
+
+priv fn drawing_image(i: u64, url: str, mut v: web.View<Msg>) {
+    if url.is_empty() {
+        no_value(mut v)
+    } else {
+        v.button { v =>
+            v.class("group text-left text-xs")
+            v.attr("type", "button")
+            v.attr("title", "Click to view image")
+            v.on_click(.AskDelete(.DrawingImage(i)))
+            leaf(mut v, "span", "text-foreground truncate leading-snug group-hover:underline", "View")
+        }
+    }
+}
+
+priv fn drawing_prompt(i: u64, text: str, mut v: web.View<Msg>) {
+    if text.is_empty() {
+        no_value(mut v)
+    } else {
+        v.button { v =>
+            v.class("group flex max-w-[220px] items-center text-left text-xs")
+            v.attr("type", "button")
+            v.attr("title", "Click to view full prompt")
+            v.on_click(.AskDelete(.DrawingPrompt(i)))
+            leaf(mut v, "span", "text-muted-foreground truncate leading-snug group-hover:underline", text)
+        }
+    }
+}
+
+priv fn drawing_failure(i: u64, text: str, mut v: web.View<Msg>) {
+    if text.is_empty() {
+        no_value(mut v)
+    } else {
+        v.button { v =>
+            v.class("group flex max-w-[200px] items-center gap-1 text-left text-xs")
+            v.attr("type", "button")
+            v.attr("title", "Click to view full error message")
+            v.on_click(.AskDelete(.DrawingFailure(i)))
+            leaf(mut v, "span", "truncate leading-snug text-red-600 group-hover:underline dark:text-red-400", text)
+        }
+    }
+}
+
+priv fn task_cell(s: State, i: u64, name: str, mut v: web.View<Msg>) {
+    let t = s.works.tasks[i]
+    match name {
+        "Submit Time" => task_time(s, t, mut v),
+        "Channel" => work_channel(t.channel_id, mut v),
+        "User" => person_button(s, t.user_id, if t.username.is_empty() { if t.user_id > 0 { "${t.user_id}" } else { "?" } } else { t.username.clone() }, "text-muted-foreground truncate text-sm hover:underline", mut v),
+        "Plugin" => task_plugin(t, mut v),
+        "Task ID" => job_name(s, t, mut v),
+        "Duration" => work_duration(if t.submit_time > 0 && t.finish_time > 0 { (t.finish_time - t.submit_time).to_f64() } else { 0.0 }, 300.0, mut v),
+        "Status" => {
+            let (label, tone) = work_state(t.status, false)
+            badge(toned(BADGE_SUCCESS, tone), label, mut v)
+        }
+        "Progress" => work_progress(t.progress, mut v),
+        "Artifacts" => task_results_cell(i, t, mut v),
+        _ => task_details_cell(i, t, mut v),
+    }
+}
+
+priv fn task_time(s: State, t: JobRow, mut v: web.View<Msg>) {
+    box(mut v, "flex min-w-0 flex-col gap-0.5") { v =>
+        leaf(mut v, "span", "truncate font-mono text-xs tabular-nums", clock_text(s, t.submit_time, "%Y-%m-%d %H:%M:%S"))
+        if t.finish_time > 0 {
+            leaf(mut v, "span", "text-muted-foreground/60 truncate font-mono text-[11px] tabular-nums", clock_text(s, t.finish_time, "%Y-%m-%d %H:%M:%S"))
+        } else {
+            leaf(mut v, "span", "text-muted-foreground/50 text-[11px]", "-")
+        }
+    }
+}
+
+pub fn person_button(s: State, id: i64, name: str, class: str, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class("flex items-center gap-1.5 text-left")
+        v.attr("type", "button")
+        v.on_click(.OpenPerson(id))
+        v.span { v =>
+            v.class(LOG_AVATAR)
+            v.attr("data-slot", "avatar")
+            v.attr("data-size", "default")
+            if s.hide_names {
+                v.span { v =>
+                    v.class("$LOG_AVATAR_TEXT bg-muted text-muted-foreground")
+                    v.attr("data-slot", "avatar-fallback")
+                    v.text("•")
+                }
+            } else {
+                v.span { v =>
+                    v.class(LOG_AVATAR_TEXT)
+                    v.attr("data-slot", "avatar-fallback")
+                    v.attr("style", avatar_style(name))
+                    v.text(initial(name))
+                }
+            }
+        }
+        leaf(mut v, "span", class, if s.hide_names { "••••" } else { name.clone() })
+    }
+}
+
+priv fn task_plugin(t: JobRow, mut v: web.View<Msg>) {
+    if t.plugin() is .Some(p) {
+        box(mut v, "flex max-w-[170px] flex-col gap-0.5") { v =>
+            leaf(mut v, "span", "truncate text-xs font-medium", if p.name.is_empty() { p.key.clone() } else { p.name.clone() })
+            leaf(mut v, "span", "text-muted-foreground truncate font-mono text-[11px]", if p.version.is_empty() { p.key.clone() } else { "${p.key} @ ${p.version}" })
+            if !p.maker().is_empty() {
+                leaf(mut v, "span", "text-muted-foreground text-[11px]", p.maker())
+            }
+        }
+    } else {
+        no_value(mut v)
+    }
+}
+
+priv fn job_name(s: State, t: JobRow, mut v: web.View<Msg>) {
+    if t.task_id.is_empty() {
+        no_value(mut v)
+    } else {
+        box(mut v, "flex max-w-[170px] flex-col gap-0.5") { v =>
+            copy_badge(TASK_ID_CHIP, t.task_id, t.task_id, mut v)
+            leaf(mut v, "span", "text-muted-foreground/60 truncate text-[11px]", "${t.platform} · ${s.tr(task_action(t.action))}")
+        }
+    }
+}
+
+priv fn task_results_cell(i: u64, t: JobRow, mut v: web.View<Msg>) {
+    match results_way(t) {
+        "" => no_value(mut v),
+        "audio" => audio_link(i, mut v),
+        "video" => video_link(i, mut v),
+        _ => files_button(i, mut v),
+    }
+}
+
+priv fn audio_link(i: u64, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class("group flex items-center gap-1 text-left text-xs")
+        v.attr("type", "button")
+        v.on_click(.OpenResults(i))
+        icon(mut v, "svg-music01", "24", "text-muted-foreground size-3")
+        leaf(mut v, "span", "text-foreground leading-snug group-hover:underline", "Click to preview audio")
+    }
+}
+
+priv fn video_link(i: u64, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class("text-foreground text-xs hover:underline")
+        v.attr("type", "button")
+        v.on_click(.OpenResults(i))
+        v.text("Click to preview video")
+    }
+}
+
+priv fn files_button(i: u64, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(BTN_TINY)
+        v.attr("type", "button")
+        v.attr("data-slot", "button")
+        v.on_click(.OpenResults(i))
+        icon(mut v, "svg-ae33", "24", "")
+        v.text("Artifacts")
+    }
+}
+
+priv fn task_details_cell(i: u64, t: JobRow, mut v: web.View<Msg>) {
+    box(mut v, "flex max-w-[220px] flex-col items-start gap-1") { v =>
+        v.button { v =>
+            v.class("text-foreground inline-flex items-center gap-1 text-xs font-medium hover:underline")
+            v.attr("type", "button")
+            v.on_click(.AskDelete(.TaskDetails(i)))
+            icon(mut v, "svg-4587", "24", "size-3")
+            v.text("View details")
+        }
+        if !t.fail_reason.is_empty() {
+            leaf(mut v, "span", "max-w-full truncate text-xs text-red-600 dark:text-red-400", t.fail_reason)
+        }
+    }
+}
+
+priv fn phone_field(s: State, i: u64, label: str, first_line: bool, mut v: web.View<Msg>) {
+    if s.shows_work(label) {
+        box(mut v, "bg-muted/20 min-w-0 rounded-md px-2 py-1.5") { v =>
+            leaf(mut v, "div", "text-muted-foreground mb-1 text-[11px] leading-none font-medium select-none", label)
+            box(mut v, if first_line { "$FIELD_CELL$FIELD_FIRST_LINE" } else { FIELD_CELL.clone() }) { v =>
+                work_cell(s, i, label, mut v)
+            }
+        }
+    }
+}
+
+priv fn phone_last_field(s: State, i: u64, label: str, mut v: web.View<Msg>) {
+    if s.shows_work(label) {
+        box(mut v, "min-w-0 rounded-md col-span-2 bg-transparent px-0 py-0") { v =>
+            leaf(mut v, "div", "text-muted-foreground mb-1 text-[11px] leading-none font-medium select-none", label)
+            box(mut v, FIELD_CELL) { v =>
+                work_cell(s, i, label, mut v)
+            }
+        }
+    }
+}
+
+priv fn phone_head(s: State, i: u64, left: str, right: str, mut v: web.View<Msg>) {
+    box(mut v, "flex min-w-0 items-start justify-between gap-3") { v =>
+        box(mut v, "$FIELD_CELL flex-1") { v =>
+            if s.shows_work(left) {
+                work_cell(s, i, left, mut v)
+            } else {
+                leaf(mut v, "span", "text-muted-foreground/50", "-")
+            }
+        }
+        box(mut v, "$FIELD_CELL shrink-0 text-right") { v =>
+            if s.shows_work(right) {
+                work_cell(s, i, right, mut v)
+            } else {
+                leaf(mut v, "span", "text-muted-foreground/50", "-")
+            }
+        }
+    }
+}
+
+priv fn drawing_card(s: State, i: u64, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("border-border/40 border-b border-l-2 border-l-transparent p-3 transition-colors last:border-b-0")
+        v.key("work-$i")
+        box(mut v, "space-y-2.5") { v =>
+            phone_head(s, i, "Type", "Submit Result", mut v)
+            box(mut v, "grid grid-cols-2 gap-1.5") { v =>
+                phone_field(s, i, "Submit Time", false, mut v)
+                phone_field(s, i, "Task ID", false, mut v)
+                phone_field(s, i, "Duration", true, mut v)
+                phone_field(s, i, "Image", false, mut v)
+                phone_field(s, i, "Prompt", true, mut v)
+                phone_last_field(s, i, "Fail Reason", mut v)
+            }
+        }
+    }
+}
+
+priv fn task_card(s: State, i: u64, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("border-border/40 border-b border-l-2 border-l-transparent p-3 transition-colors last:border-b-0")
+        v.key("work-$i")
+        box(mut v, "space-y-2.5") { v =>
+            phone_head(s, i, "Task ID", "Status", mut v)
+            box(mut v, "grid grid-cols-2 gap-1.5") { v =>
+                phone_field(s, i, "Submit Time", false, mut v)
+                phone_field(s, i, "User", true, mut v)
+                phone_field(s, i, "Plugin", false, mut v)
+                phone_field(s, i, "Channel", true, mut v)
+                phone_field(s, i, "Duration", true, mut v)
+                phone_field(s, i, "Progress", false, mut v)
+                phone_field(s, i, "Artifacts", false, mut v)
+                phone_last_field(s, i, "Details", mut v)
+            }
+        }
+    }
+}
+
+// ── Dialogs ──
+
+priv fn close_mark(mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(DIALOG_X)
+        v.attr("type", "button")
+        v.attr("data-slot", "dialog-close")
+        v.on_click(.CloseDialog)
+        icon(mut v, "close", "24", "")
+        leaf(mut v, "span", "sr-only", "Close")
+    }
+}
+
+priv fn text_with_copy(label: str, text: str, bad: bool, mut v: web.View<Msg>) {
+    box(mut v, "space-y-2") { v =>
+        v.label { v =>
+            v.class(TEXT_LABEL)
+            v.attr("data-slot", "label")
+            v.text(label)
+        }
+        box(mut v, if bad { "bg-muted/50 relative rounded-md border border-red-200 p-3" } else { "bg-muted/50 relative rounded-md border p-3" }) { v =>
+            v.button { v =>
+                v.class(TEXT_COPY)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.attr("title", "Copy to clipboard")
+                v.attr("aria-label", "Copy to clipboard")
+                v.attr("data-bw-hook", "copy")
+                v.attr("data-copy", text)
+                icon(mut v, "copy", "24", "size-4")
+            }
+            leaf(mut v, "p", if bad { "overflow-wrap-anywhere pr-10 text-sm leading-relaxed break-all whitespace-pre-wrap text-red-600" } else { "pr-10 text-sm leading-relaxed break-words whitespace-pre-wrap" }, text)
+        }
+    }
+}
+
+pub fn draw_drawing_prompt(s: State, i: u64, mut v: web.View<Msg>) {
+    if i < s.works.drawings.len() {
+        let d = s.works.drawings[i]
+        v.div { v =>
+            v.class(OVERLAY_DIALOG)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "presentation")
+            v.attr("data-slot", "dialog-overlay")
+            v.on_click(.CloseDialog)
+        }
+        v.div { v =>
+            v.class(DIALOG_STEPS)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "dialog")
+            v.attr("aria-modal", "true")
+            v.attr("aria-label", "Prompt Details")
+            v.attr("tabindex", "-1")
+            v.attr("data-slot", "dialog-content")
+            v.attr("style", "--dialog-content-height: auto;")
+            dialog_head("", "Prompt Details", "View the complete prompt and its English translation", mut v)
+            box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+                box(mut v, DIALOG_BODY_WIDE) { v =>
+                    v.div { v =>
+                        v.class("relative max-h-[500px] pr-4")
+                        v.attr("role", "presentation")
+                        v.attr("data-slot", "scroll-area")
+                        v.div { v =>
+                            v.class(SCROLL_VIEW)
+                            v.attr("role", "presentation")
+                            v.attr("data-slot", "scroll-area-viewport")
+                            v.attr("style", "overflow: auto;")
+                            box(mut v, "space-y-4 py-4") { v =>
+                                text_with_copy("Prompt", d.prompt, false, mut v)
+                                if !d.prompt_en.is_empty() {
+                                    text_with_copy("Prompt (EN)", d.prompt_en, false, mut v)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            close_mark(mut v)
+        }
+    }
+}
+
+pub fn draw_drawing_failure(s: State, i: u64, mut v: web.View<Msg>) {
+    if i < s.works.drawings.len() {
+        v.div { v =>
+            v.class(OVERLAY_DIALOG)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "presentation")
+            v.attr("data-slot", "dialog-overlay")
+            v.on_click(.CloseDialog)
+        }
+        v.div { v =>
+            v.class(DIALOG_STEPS)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "dialog")
+            v.attr("aria-modal", "true")
+            v.attr("aria-label", "Fail Reason Details")
+            v.attr("tabindex", "-1")
+            v.attr("data-slot", "dialog-content")
+            v.attr("style", "--dialog-content-height: auto;")
+            dialog_head("", "Fail Reason Details", "View the complete error message and details", mut v)
+            box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+                box(mut v, DIALOG_BODY_WIDE) { v =>
+                    v.div { v =>
+                        v.class("relative max-h-[500px] pr-4")
+                        v.attr("role", "presentation")
+                        v.attr("data-slot", "scroll-area")
+                        v.div { v =>
+                            v.class(SCROLL_VIEW)
+                            v.attr("role", "presentation")
+                            v.attr("data-slot", "scroll-area-viewport")
+                            v.attr("style", "overflow: auto;")
+                            box(mut v, "space-y-4 py-4") { v =>
+                                text_with_copy("Error Message", s.works.drawings[i].fail_reason, true, mut v)
+                            }
+                        }
+                    }
+                }
+            }
+            close_mark(mut v)
+        }
+    }
+}
+
+pub fn draw_drawing_image(s: State, i: u64, mut v: web.View<Msg>) {
+    if i < s.works.drawings.len() {
+        let d = s.works.drawings[i]
+        let ready = s.works.good.contains("picture")
+        v.div { v =>
+            v.class(OVERLAY_DIALOG)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "presentation")
+            v.attr("data-slot", "dialog-overlay")
+            v.on_click(.CloseDialog)
+        }
+        v.div { v =>
+            v.class(PICTURE_DIALOG)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "dialog")
+            v.attr("aria-modal", "true")
+            v.attr("aria-label", "Image Preview")
+            v.attr("tabindex", "-1")
+            v.attr("data-slot", "dialog-content")
+            v.attr("style", "--dialog-content-height: auto;")
+            dialog_head("", "Image Preview", if d.mj_id.is_empty() { "View the generated image" } else { "${s.tr("Task ID:")} ${d.mj_id}" }, mut v)
+            box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+                box(mut v, DIALOG_BODY_WIDE) { v =>
+                    v.div { v =>
+                        v.class("relative max-h-[600px]")
+                        v.attr("role", "presentation")
+                        v.attr("data-slot", "scroll-area")
+                        v.div { v =>
+                            v.class(SCROLL_VIEW)
+                            v.attr("role", "presentation")
+                            v.attr("data-slot", "scroll-area-viewport")
+                            v.attr("style", "overflow: auto;")
+                            box(mut v, "py-4") { v =>
+                                box(mut v, "bg-muted/50 relative flex min-h-[300px] items-center justify-center rounded-lg border") { v =>
+                                    if !ready {
+                                        v.div { v =>
+                                            v.class("bg-muted animate-pulse absolute inset-0 h-full w-full rounded-lg")
+                                            v.attr("data-slot", "skeleton")
+                                        }
+                                    }
+                                    v.el("img") { v =>
+                                        v.class(if ready { "max-h-[550px] w-full rounded-lg object-contain opacity-100" } else { "max-h-[550px] w-full rounded-lg object-contain opacity-0" })
+                                        v.attr("alt", "Generated image")
+                                        v.attr("data-bw-hook", "media")
+                                        v.attr("data-name", "picture")
+                                        v.attr("src", d.image_url)
+                                    }
+                                    if s.works.bad.contains("picture") {
+                                        box(mut v, "absolute inset-0 flex items-center justify-center") { v =>
+                                            leaf(mut v, "p", "text-muted-foreground text-sm", "Failed to load image")
+                                        }
+                                    }
+                                }
+                                box(mut v, "bg-muted mt-4 rounded-md p-3") { v =>
+                                    leaf(mut v, "p", "text-muted-foreground font-mono text-xs break-all", d.image_url)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            close_mark(mut v)
+        }
+    }
+}
+
+priv fn detail(label: str, text: str, mono: bool, mut v: web.View<Msg>) {
+    box(mut v, "grid min-w-0 grid-cols-[6rem_minmax(0,1fr)] gap-2 text-sm sm:grid-cols-[8rem_minmax(0,1fr)]") { v =>
+        leaf(mut v, "span", "text-muted-foreground text-xs", label)
+        leaf(mut v, "span", if mono { "min-w-0 text-xs break-all sm:wrap-break-word font-mono" } else { "min-w-0 text-xs break-all sm:wrap-break-word" }, if text.is_empty() { "-" } else { text.clone() })
+    }
+}
+
+priv fn detail_maybe(label: str, text: str, mono: bool, mut v: web.View<Msg>) {
+    if !text.is_empty() {
+        detail(label, text, mono, mut v)
+    }
+}
+
+priv fn at_or_dash(s: State, at: i64) -> str { if at > 0 { clock_text(s, at, "%Y-%m-%d %H:%M:%S") } else { "-" } }
+
+pub fn draw_task_details(s: State, i: u64, mut v: web.View<Msg>) {
+    if i < s.works.tasks.len() {
+        let t = s.works.tasks[i]
+        let state = work_state(t.status, false)
+        v.div { v =>
+            v.class(OVERLAY_DIALOG)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "presentation")
+            v.attr("data-slot", "dialog-overlay")
+            v.on_click(.CloseDialog)
+        }
+        v.div { v =>
+            v.class(TASK_DIALOG)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "dialog")
+            v.attr("aria-modal", "true")
+            v.attr("aria-label", "Task Details")
+            v.attr("tabindex", "-1")
+            v.attr("data-slot", "dialog-content")
+            v.attr("style", "--dialog-content-height: min(72dvh, 720px);")
+            v.div { v =>
+                v.class("flex flex-col gap-2 flex-shrink-0 text-start")
+                v.attr("data-slot", "dialog-header")
+                v.h2 { v =>
+                    v.class("text-base leading-none font-medium")
+                    v.attr("data-slot", "dialog-title")
+                    span(mut v, "flex items-center gap-2") { v =>
+                        v.text("Task Details")
+                        badge(toned(CARD_BADGE_OK, state.1), state.0, mut v)
+                    }
+                }
+                v.p { v =>
+                    v.class("text-muted-foreground *:[a]:hover:text-foreground text-sm *:[a]:underline *:[a]:underline-offset-3")
+                    v.attr("data-slot", "dialog-description")
+                    v.text("View the complete details for this task")
+                }
+            }
+            box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+                box(mut v, LOG_DIALOG_BODY) { v =>
+                    box(mut v, "space-y-3") { v =>
+                        v.section { v =>
+                            v.class("min-w-0 space-y-1.5")
+                            v.label { v =>
+                                v.class(DETAILS_LABEL)
+                                v.attr("data-slot", "label")
+                                v.text("Basic Information")
+                            }
+                            box(mut v, "bg-muted/30 min-w-0 space-y-1.5 rounded-md border p-2.5") { v =>
+                                detail("Task ID", t.task_id, true, mut v)
+                                detail("Platform", t.platform, true, mut v)
+                                detail("Action", task_action(t.action), false, mut v)
+                                detail("Progress", t.progress, true, mut v)
+                                detail("Submit Time", at_or_dash(s, t.submit_time), true, mut v)
+                                detail("Start Time", at_or_dash(s, t.start_time), true, mut v)
+                                detail("Finish Time", at_or_dash(s, t.finish_time), true, mut v)
+                                detail_maybe("Original Model", t.properties.origin_model_name, true, mut v)
+                                detail_maybe("Actual Model", t.properties.upstream_model_name, true, mut v)
+                                detail_maybe("Fail Reason", t.fail_reason, false, mut v)
+                            }
+                        }
+                        if s.is_admin() && !s.log.mine {
+                            task_admin_part(s, t, mut v)
+                            if s.user.role >= ROLE_ROOT {
+                                if t.root_info is .Some(r) {
+                                    task_root_part(r, mut v)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            close_mark(mut v)
+        }
+    }
+}
+
+priv fn task_admin_part(s: State, t: JobRow, mut v: web.View<Msg>) {
+    v.section { v =>
+        v.class("min-w-0 space-y-1.5")
+        v.label { v =>
+            v.class(DETAILS_LABEL)
+            v.attr("data-slot", "label")
+            icon(mut v, "svg-471c", "24", "size-3.5 text-blue-500")
+            v.text("Admin Only")
+        }
+        box(mut v, "bg-muted/30 min-w-0 space-y-1.5 rounded-md border p-2.5") { v =>
+            detail("User", if t.username.is_empty() { "${t.user_id}" } else { t.username.clone() }, false, mut v)
+            detail("Channel", "#${t.channel_id}", true, mut v)
+            detail("Group", t.group, false, mut v)
+            detail("Quota", s.log_quota(t.quota), true, mut v)
+            if t.admin_info is .Some(a) {
+                detail_maybe("Request ID", a.request_id, true, mut v)
+                detail_maybe("Request Path", a.request_path, true, mut v)
+            }
+            if t.plugin() is .Some(p) {
+                detail("Task Plugin", if p.name.is_empty() { p.key.clone() } else { p.name.clone() }, false, mut v)
+                detail("Plugin key", p.key, true, mut v)
+                detail("Version", p.version, true, mut v)
+                detail_maybe("Plugin author", p.maker(), false, mut v)
+            }
+        }
+    }
+}
+
+priv fn task_root_part(r: RootInfo, mut v: web.View<Msg>) {
+    v.section { v =>
+        v.class("min-w-0 space-y-1.5")
+        v.label { v =>
+            v.class(DETAILS_LABEL)
+            v.attr("data-slot", "label")
+            icon(mut v, "svg-379d", "24", "size-3.5 text-amber-500")
+            v.text("Root Diagnostics")
+        }
+        box(mut v, "bg-muted/30 min-w-0 space-y-1.5 rounded-md border p-2.5") { v =>
+            if r.task_plugin is .Some(p) {
+                detail("API Version", "${p.api_version}", true, mut v)
+                detail("Plugin Generation", "${p.generation}", true, mut v)
+            }
+            detail_maybe("Upstream Task ID", r.upstream_task_id, true, mut v)
+            detail_maybe("Node Name", r.node_name, true, mut v)
+        }
+    }
+}
+
+priv fn spoilt_media(title: str, busy: bool, msg: Msg, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(ALERT_BAD)
+        v.attr("data-slot", "alert")
+        v.attr("role", "alert")
+        icon(mut v, "svg-f236", "24", "")
+        v.div { v =>
+            v.class(ALERT_HEADING)
+            v.attr("data-slot", "alert-title")
+            v.text(title)
+        }
+        v.div { v =>
+            v.class(ALERT_TEXT)
+            v.attr("data-slot", "alert-description")
+            v.text("Preview unavailable")
+        }
+        v.div { v =>
+            v.class("absolute top-2 right-2")
+            v.attr("data-slot", "alert-action")
+            v.button { v =>
+                v.class(BTN_TINY)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.disabled(busy)
+                v.on_click(msg)
+                icon(mut v, if busy { "loader-circle" } else { "svg-5065" }, "24", if busy { "animate-spin" } else { "" })
+                v.text("Retry")
+            }
+        }
+    }
+}
+
+pub fn draw_task_results(s: State, i: u64, mut v: web.View<Msg>) {
+    if i < s.works.tasks.len() {
+        let way = results_way(s.works.tasks[i])
+        v.div { v =>
+            v.class(OVERLAY_DIALOG)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "presentation")
+            v.attr("data-slot", "dialog-overlay")
+            v.on_click(.CloseDialog)
+        }
+        if way == "audio" {
+            v.div { v =>
+                v.class(DIALOG_STEPS)
+                if true { v.attr("data-open", "") }
+                v.attr("role", "dialog")
+                v.attr("aria-modal", "true")
+                v.attr("aria-label", "Audio Preview")
+                v.attr("tabindex", "-1")
+                v.attr("data-slot", "dialog-content")
+                v.attr("style", "--dialog-content-height: auto;")
+                v.div { v =>
+                    v.class("flex flex-col gap-2 flex-shrink-0 text-start")
+                    v.attr("data-slot", "dialog-header")
+                    v.h2 { v =>
+                        v.class("text-base leading-none font-medium flex items-center gap-2")
+                        v.attr("data-slot", "dialog-title")
+                        v.span { v =>
+                            v.class(TILE_ICON_PURPLE)
+                            v.attr("aria-hidden", "true")
+                            icon(mut v, "music", "24", "")
+                        }
+                        v.text("Audio Preview")
+                    }
+                }
+                box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+                    box(mut v, DIALOG_BODY_WIDE) { v =>
+                        songs(s, mut v)
+                    }
+                }
+                close_mark(mut v)
+            }
+        } else {
+            v.div { v =>
+                v.class(if way == "video" { VIDEO_DIALOG } else { RESULTS_DIALOG })
+                if true { v.attr("data-open", "") }
+                v.attr("role", "dialog")
+                v.attr("aria-modal", "true")
+                v.attr("aria-label", if way == "video" { "Preview" } else { "Artifacts" })
+                v.attr("tabindex", "-1")
+                v.attr("data-slot", "dialog-content")
+                v.attr("style", "--dialog-content-height: auto;")
+                v.div { v =>
+                    v.class("flex flex-col gap-2 flex-shrink-0 text-start")
+                    v.attr("data-slot", "dialog-header")
+                    v.h2 { v =>
+                        v.class("text-base leading-none font-medium")
+                        v.attr("data-slot", "dialog-title")
+                        if way == "video" {
+                            v.text("Preview")
+                        } else {
+                            span(mut v, "flex items-center gap-2") { v =>
+                                icon(mut v, "svg-ae33", "24", "text-muted-foreground size-4")
+                                v.text("Artifacts")
+                            }
+                        }
+                    }
+                }
+                box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+                    box(mut v, LOG_DIALOG_BODY) { v =>
+                        result_files(s, mut v)
+                    }
+                }
+                close_mark(mut v)
+            }
+        }
+    }
+}
+
+priv fn result_files(s: State, mut v: web.View<Msg>) {
+    let w = s.works
+    if w.asking && !w.failed {
+        v.div { v =>
+            v.attr("aria-label", "Loading...")
+            v.div { v =>
+                v.class("bg-muted animate-pulse aspect-video min-h-48 w-full rounded-xl")
+                v.attr("data-slot", "skeleton")
+            }
+        }
+    } else if w.failed {
+        spoilt_media("Failed to load artifacts", w.asking, .ResultsAgain, mut v)
+    } else if !w.found.artifacts.is_empty() {
+        box(mut v, if w.found.artifacts.len() > 1 { "grid gap-3 lg:grid-cols-2" } else { "grid gap-3" }) { v =>
+            for n in 0..w.found.artifacts.len() {
+                result_card(s, n, mut v)
+            }
+        }
+    } else if w.found.legacy_content_url is .Some(url) {
+        media_box(s, "video", url, "old", 1000, mut v)
+    } else {
+        v.div { v =>
+            v.class(EMPTY_BOX)
+            v.attr("data-slot", "empty")
+            v.div { v =>
+                v.class("flex max-w-sm flex-col items-center gap-2")
+                v.attr("data-slot", "empty-header")
+                v.div { v =>
+                    v.class(EMPTY_ICON)
+                    v.attr("data-slot", "empty-icon")
+                    v.attr("data-variant", "icon")
+                    icon(mut v, "svg-ae33", "24", "")
+                }
+                v.div { v =>
+                    v.class("text-sm font-medium tracking-tight")
+                    v.attr("data-slot", "empty-title")
+                    v.text("Artifacts")
+                }
+                v.div { v =>
+                    v.class("text-sm/relaxed text-muted-foreground [&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary")
+                    v.attr("data-slot", "empty-description")
+                    v.text("None")
+                }
+            }
+        }
+    }
+}
+
+priv fn result_card(s: State, n: u64, mut v: web.View<Msg>) {
+    let a = s.works.found.artifacts[n]
+    let kind = result_kind(a.kind)
+    v.div { v =>
+        v.class(PANEL_GAP)
+        v.attr("data-slot", "card")
+        v.attr("data-size", "sm")
+        v.div { v =>
+            v.class(PANEL_GAP_HEAD)
+            v.attr("data-slot", "card-header")
+            v.div { v =>
+                v.class("text-base leading-snug font-medium group-data-[size=sm]/card:text-sm flex min-w-0 items-center gap-1.5")
+                v.attr("data-slot", "card-title")
+                icon(mut v, kind.1, "24", "size-4 shrink-0")
+                leaf(mut v, "span", "truncate", kind.0)
+            }
+            v.div { v =>
+                v.class("text-muted-foreground text-sm min-w-0")
+                v.attr("data-slot", "card-description")
+                leaf(mut v, "span", "block truncate font-mono text-xs", a.key)
+                if a.mime_type is .Some(mime) {
+                    leaf(mut v, "span", "block truncate font-mono text-[11px]", mime)
+                }
+            }
+        }
+        v.div { v =>
+            v.class("px-4 group-data-[size=sm]/card:px-3")
+            v.attr("data-slot", "card-content")
+            media_box(s, a.kind, a.content_url, a.key, n, mut v)
+        }
+        v.div { v =>
+            v.class("bg-muted/50 flex items-center rounded-b-xl border-t p-4 group-data-[size=sm]/card:p-3")
+            v.attr("data-slot", "card-footer")
+            v.a(a.content_url) { v =>
+                v.class(BTN_SMALL)
+                v.attr("download", a.key)
+                v.attr("target", "_blank")
+                v.attr("rel", "noopener noreferrer")
+                v.attr("data-slot", "button")
+                icon(mut v, "svg-a05c", "24", "")
+                v.text("Download")
+            }
+        }
+    }
+}
+
+priv fn media_box(s: State, kind: str, url: str, name: str, n: u64, mut v: web.View<Msg>) {
+    let mark = "$name ${s.works.round}"
+    if s.works.bad.contains(mark) {
+        spoilt_media("Media preview failed. Please try again.", false, .MediaAgain(n), mut v)
+    } else if kind == "image" {
+        v.el("img") { v =>
+            v.class("max-h-[60vh] w-full rounded-md object-contain")
+            v.attr("alt", name)
+            v.attr("loading", "lazy")
+            v.attr("data-bw-hook", "media")
+            v.attr("data-name", mark)
+            v.attr("src", url)
+            v.key(mark)
+        }
+    } else if kind == "video" {
+        v.el("video") { v =>
+            v.class("max-h-[60vh] w-full rounded-md bg-black")
+            v.attr("controls", "")
+            v.attr("preload", "metadata")
+            v.attr("data-bw-hook", "media")
+            v.attr("data-name", mark)
+            v.attr("src", url)
+            v.key(mark)
+        }
+    } else if kind == "audio" {
+        v.el("audio") { v =>
+            v.class("w-full")
+            v.attr("controls", "")
+            v.attr("preload", "none")
+            v.attr("data-bw-hook", "media")
+            v.attr("data-name", mark)
+            v.attr("src", url)
+            v.key(mark)
+        }
+    } else {
+        box(mut v, "bg-muted/40 text-muted-foreground flex items-center justify-center rounded-md min-h-20") { v =>
+            icon(mut v, "svg-ae33", "24", "size-6")
+        }
+    }
+}
+
+priv fn songs(s: State, mut v: web.View<Msg>) {
+    let w = s.works
+    if w.asking {
+        v.div { v =>
+            v.class("flex justify-center py-4")
+            v.attr("aria-label", "Loading...")
+            icon(mut v, "loader-circle", "24", "size-4 animate-spin")
+        }
+    } else if w.found.legacy_audio_clips.is_empty() {
+        leaf(mut v, "p", "text-muted-foreground py-4 text-center text-sm", "None")
+    } else {
+        v.div { v =>
+            v.class("relative max-h-[60vh]")
+            v.attr("role", "presentation")
+            v.attr("data-slot", "scroll-area")
+            v.div { v =>
+                v.class(SCROLL_VIEW)
+                v.attr("role", "presentation")
+                v.attr("data-slot", "scroll-area-viewport")
+                v.attr("style", "overflow: auto;")
+                box(mut v, "space-y-3 pr-2") { v =>
+                    for n in 0..w.found.legacy_audio_clips.len() {
+                        song(s, n, mut v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn song(s: State, n: u64, mut v: web.View<Msg>) {
+    let c = s.works.found.legacy_audio_clips[n]
+    let title = if (c.title ?? "").is_empty() { s.tr("Untitled") } else { (c.title ?? "").clone() }
+    let cover = c.cover()
+    let length = c.length()
+    let tags = c.tag_line()
+    v.div { v =>
+        v.class("bg-card flex gap-4 rounded-lg border p-4")
+        v.key("song-$n")
+        if !cover.is_empty() && !s.works.bad.contains("cover-$n") {
+            v.el("img") { v =>
+                v.class("h-20 w-20 shrink-0 rounded-lg object-cover")
+                v.attr("alt", title)
+                v.attr("data-bw-hook", "media")
+                v.attr("data-name", "cover-$n")
+                v.attr("src", cover)
+            }
+        }
+        box(mut v, "min-w-0 flex-1") { v =>
+            box(mut v, "mb-1 flex items-center gap-2") { v =>
+                leaf(mut v, "span", "truncate text-sm font-medium", title)
+                if length > 0.0 {
+                    badge(CLIP_BADGE, clip_length(length), mut v)
+                }
+            }
+            if !tags.is_empty() {
+                leaf(mut v, "p", "text-muted-foreground mb-2 truncate text-xs", tags)
+            }
+            if s.works.bad.contains("song-$n") {
+                box(mut v, "flex flex-wrap items-center gap-2") { v =>
+                    leaf(mut v, "span", "text-destructive text-xs", "Audio playback failed")
+                    v.a(c.audio_url) { v =>
+                        v.class("$BTN_SMALL h-7 gap-1 text-xs")
+                        v.attr("target", "_blank")
+                        v.attr("rel", "noopener noreferrer")
+                        v.attr("data-slot", "button")
+                        icon(mut v, "external-link", "24", "h-3 w-3")
+                        v.text("Open in new tab")
+                    }
+                    v.button { v =>
+                        v.class("$BTN_SMALL h-7 gap-1 text-xs")
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.attr("data-bw-hook", "copy")
+                        v.attr("data-copy", c.audio_url)
+                        v.attr("data-said", "Copied")
+                        icon(mut v, "copy", "24", "h-3 w-3")
+                        v.text("Copy Link")
+                    }
+                }
+            } else {
+                v.el("audio") { v =>
+                    v.class("h-9 w-full")
+                    v.attr("controls", "")
+                    v.attr("preload", "none")
+                    v.attr("data-bw-hook", "media")
+                    v.attr("data-name", "song-$n")
+                    v.attr("src", c.audio_url)
+                }
+            }
+        }
+    }
+}
+
+priv fn person_fact(label: str, text: str, mut v: web.View<Msg>) {
+    box(mut v, "space-y-1.5") { v =>
+        v.label { v =>
+            v.class("$TEXT_LABEL text-muted-foreground text-xs".replace("text-sm font-semibold ", ""))
+            v.attr("data-slot", "label")
+            v.text(label)
+        }
+        leaf(mut v, "div", "text-sm font-semibold", text)
+    }
+}
+
+pub fn draw_person(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(DIALOG_STEPS)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "User Information")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--dialog-content-height: auto;")
+        dialog_head("", "User Information", "View detailed information about this user including balance, usage statistics, and invitation details.", mut v)
+        box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+            box(mut v, DIALOG_BODY_WIDE) { v =>
+                if s.works.asking {
+                    box(mut v, "flex items-center justify-center py-8") { v =>
+                        icon(mut v, "loader-circle", "24", "text-muted-foreground size-6 animate-spin")
+                    }
+                } else if s.works.person is .Some(u) {
+                    box(mut v, "space-y-4 py-4") { v =>
+                        box(mut v, "grid grid-cols-2 gap-4") { v =>
+                            person_fact("Username", u.username, mut v)
+                            if !u.display_name.is_empty() {
+                                person_fact("Display Name", u.display_name, mut v)
+                            }
+                        }
+                        box(mut v, "grid grid-cols-2 gap-4") { v =>
+                            person_fact("Balance", s.quota(u.quota), mut v)
+                            person_fact("Used Quota", s.quota(u.used_quota), mut v)
+                        }
+                        box(mut v, "grid grid-cols-2 gap-4") { v =>
+                            person_fact("Request Count", compact(u.request_count), mut v)
+                            if !u.group.is_empty() {
+                                person_fact("User Group", u.group, mut v)
+                            }
+                        }
+                        box(mut v, "grid grid-cols-2 gap-4") { v =>
+                            if !u.aff_code.is_empty() {
+                                person_fact("Invitation Code", u.aff_code, mut v)
+                            }
+                            person_fact("Invited Users", compact(u.aff_count), mut v)
+                        }
+                        if u.aff_quota > 0 {
+                            person_fact("Invitation Quota", s.quota(u.aff_quota), mut v)
+                        }
+                        if !u.remark.is_empty() {
+                            box(mut v, "space-y-1.5") { v =>
+                                v.label { v =>
+                                    v.class("$TEXT_LABEL text-muted-foreground text-xs".replace("text-sm font-semibold ", ""))
+                                    v.attr("data-slot", "label")
+                                    v.text("Remark")
+                                }
+                                leaf(mut v, "div", "text-sm leading-relaxed font-semibold break-words", u.remark)
+                            }
+                        }
+                    }
+                } else {
+                    leaf(mut v, "div", "text-muted-foreground py-8 text-center text-sm", "No user information available")
+                }
+            }
+        }
+        close_mark(mut v)
+    }
+}

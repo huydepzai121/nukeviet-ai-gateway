@@ -1,0 +1,956 @@
+/// Channels: cards or table, filters, sorting, and row menus.
+namespace console
+
+/// Column names sent as `sort_by`, with their labels.
+priv const SORTS: [(str, str); 5] = [
+    ("priority", "Priority"), ("id", "ID"), ("name", "Name"), ("response_time", "Response"), ("test_time", "Last Tested"),
+]
+
+pub fn sort_key(sort: u32) -> str { SORTS[sort.to_u64()].0.clone() }
+
+pub fn draw_channels(s: State, mut v: web.View<Msg>) {
+    v.span { v =>
+        v.attr("id", GEAR_PICTURES)
+        v.attr("hidden", "")
+        v.attr("data-bw-hook", "pictures")
+    }
+    v.span { v =>
+        v.attr("id", FILE_SAVER)
+        v.attr("hidden", "")
+        v.attr("data-bw-hook", "save")
+    }
+    box(mut v, "shrink-0 px-3 pt-3 pb-2.5 sm:px-4 sm:pt-5 sm:pb-3") { v =>
+        box(mut v, TITLE_ROW) { v =>
+            box(mut v, "min-w-0 flex-1") { v =>
+                v.h2 { v =>
+                    v.class("truncate text-base font-bold tracking-tight sm:text-lg")
+                    span(mut v, "flex min-w-0 items-center gap-2") { v =>
+                        leaf(mut v, "span", "truncate", "Channels")
+                        v.button { v =>
+                            v.class(RETRIES_BADGE)
+                            v.attr("type", "button")
+                            v.attr("data-slot", "tooltip-trigger")
+                            v.attr("data-variant", "outline")
+                            v.attr("aria-label", "Retry Settings")
+                            v.on_click(.Go(route_of("/system-settings/request-policies/routing")))
+                            leaf(mut v, "span", "", "Max Retries: ${s.max_retries}")
+                            icon(mut v, "settings2", "24", "")
+                        }
+                    }
+                }
+            }
+            box(mut v, TITLE_ACTIONS) { v =>
+                box(mut v, "flex flex-wrap items-center gap-2") { v =>
+                    box(mut v, "empty:hidden") { v =>
+                        v.div { v =>
+                            v.class(BUTTON_GROUP)
+                            v.attr("role", "group")
+                            v.attr("data-slot", "button-group")
+                            v.attr("aria-label", "Drag mode")
+                            span(mut v, "inline-flex [&>button]:rounded-r-none") { v =>
+                                v.button { v =>
+                                    v.class(DRAG_BUTTON)
+                                    v.attr("type", "button")
+                                    v.attr("data-slot", "button")
+                                    v.attr("aria-pressed", "false")
+                                    v.on_click(.Unavailable)
+                                    icon(mut v, "grip-vertical", "24", "size-4")
+                                    v.text("Drag mode")
+                                }
+                            }
+                            v.button { v =>
+                                v.class(HELP_BUTTON)
+                                v.attr("type", "button")
+                                v.attr("data-slot", "dialog-trigger")
+                                v.attr("aria-label", "Drag mode help")
+                                v.attr("title", "Drag mode help")
+                                v.on_click(.Unavailable)
+                                icon(mut v, "circle-question-mark", "24", "size-4")
+                            }
+                        }
+                    }
+                    box(mut v, MODE_BOX) { v =>
+                        mode_switch("list-checks", "Batch Operations", s.flock.batch, .Flock(.Batch), mut v)
+                        v.div { v =>
+                            v.class(MODE_SEPARATOR)
+                            v.attr("role", "separator")
+                            v.attr("data-slot", "separator")
+                            v.attr("data-orientation", "vertical")
+                        }
+                        mode_switch("tags", "Tag Mode", s.flock.tags, .Flock(.Tags), mut v)
+                    }
+                    v.div { v =>
+                        v.class(BUTTON_GROUP)
+                        v.attr("role", "group")
+                        v.attr("data-slot", "button-group")
+                        v.attr("aria-label", "Sort channels by")
+                        v.button { v =>
+                            v.class(SORT_SELECT)
+                            v.attr("type", "button")
+                            v.attr("id", "menu-sort")
+                            v.attr("role", "combobox")
+                            v.attr("data-slot", "select-trigger")
+                            v.attr("data-size", "default")
+                            v.attr("aria-label", "Sort channels by")
+                            v.on_click(.OpenMenu(.ChannelSort))
+                            v.span { v =>
+                                v.class("flex flex-1 text-left")
+                                v.attr("data-slot", "select-value")
+                                v.text(SORTS[s.sort.to_u64()].1)
+                            }
+                            icon(mut v, "caret", "24", "text-muted-foreground pointer-events-none size-4")
+                        }
+                        v.button { v =>
+                            v.class(ICON_OUTLINE)
+                            v.attr("type", "button")
+                            v.attr("data-slot", "button")
+                            v.attr("aria-label", if s.sort_up { "Ascending" } else { "Descending" })
+                            v.attr("title", if s.sort_up { "Ascending" } else { "Descending" })
+                            v.on_click(.FlipSort)
+                            icon(mut v, if s.sort_up { "arrow-up" } else { "arrow-down" }, "24", "size-4")
+                        }
+                    }
+                    span(mut v, "inline-flex") { v =>
+                        v.button { v =>
+                            v.class(BTN_PRIMARY)
+                            v.attr("type", "button")
+                            v.attr("id", "create-channel")
+                            v.attr("data-slot", "button")
+                            v.on_click(.OpenSheet(.PickProvider))
+                            icon(mut v, "plus", "24", "h-4 w-4")
+                            leaf(mut v, "span", "max-sm:hidden", "Create Channel")
+                            leaf(mut v, "span", "sm:hidden", "Create")
+                        }
+                    }
+                    v.button { v =>
+                        v.class(ICON_OUTLINE)
+                        v.attr("type", "button")
+                        v.attr("id", "menu-channel-more")
+                        v.attr("data-slot", "dropdown-menu-trigger")
+                        v.attr("aria-haspopup", "menu")
+                        v.attr("aria-label", "More actions")
+                        v.on_click(.OpenMenu(.ChannelMore))
+                        icon(mut v, "ellipsis", "24", "size-4")
+                    }
+                }
+            }
+        }
+    }
+    box(mut v, PAGE_BODY) { v =>
+        v.div { v =>
+            v.class(CHANNELS_REGION)
+            v.attr("role", "region")
+            v.attr("aria-label", "Channels")
+            box(mut v, "flex h-full min-h-0 flex-col gap-2.5 sm:gap-3") { v =>
+                if s.mobile {
+                    v.div { v =>
+                        v.class(FILTER_CARD)
+                        v.attr("data-slot", "collapsible")
+                        if s.filters_open { v.attr("data-open", "") }
+                        if s.filters_open {
+                            v.div { v =>
+                                v.attr("data-slot", "collapsible-content")
+                                v.attr("data-open", "")
+                                box(mut v, "flex min-w-0 flex-wrap items-center gap-2") { v =>
+                                    channel_filters(s, mut v)
+                                }
+                            }
+                        }
+                        box(mut v, FILTER_CARD_ROW) { v =>
+                            collapse_button(s.filters_open, mut v)
+                            v.div { v =>
+                                v.class(FILTER_CARD_ACTIONS)
+                                v.attr("role", "group")
+                                v.attr("aria-label", "Actions")
+                                channel_tools(s, mut v)
+                            }
+                        }
+                    }
+                } else {
+                    box(mut v, "flex flex-wrap items-center gap-2 sm:gap-3") { v =>
+                        channel_filters(s, mut v)
+                        box(mut v, "ms-auto flex shrink-0 items-center gap-1.5 sm:gap-2") { v =>
+                            channel_tools(s, mut v)
+                        }
+                    }
+                }
+                if s.channel_table {
+                    box(mut v, TABLE_BOX) { v =>
+                        box(mut v, "flex flex-col h-full min-h-0") { v =>
+                            box(mut v, TABLE_SCROLL) { v =>
+                                channel_table(s, mut v)
+                            }
+                        }
+                    }
+                } else {
+                    box(mut v, if s.mobile { "min-h-0 flex-1 overflow-y-auto" } else { CARD_SCROLL }) { v =>
+                        if s.channels.is_empty() {
+                            no_channels(s, mut v)
+                        } else {
+                            box(mut v, "grid grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-3") { v =>
+                                if s.flock.tags {
+                                    for f in s.flocks() {
+                                        flock_card(s, f, mut v)
+                                        if s.flock.open.contains(f.tag) {
+                                            for c in f.rows {
+                                                channel_card(s, c, mut v)
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    for c in s.channels {
+                                        channel_card(s, c, mut v)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pager(s, mut v)
+    if s.flock.batch {
+        draw_flock_bar(s, mut v)
+    }
+}
+
+priv fn no_channels(s: State, mut v: web.View<Msg>) {
+    list_note(s, "No Channels Found", "No channels available. Create your first channel to get started.", mut v)
+}
+
+priv fn mode_switch(icon_name: str, label: str, on: bool, msg: Msg, mut v: web.View<Msg>) {
+    box(mut v, MODE_ITEM) { v =>
+        v.label { v =>
+            v.class(MODE_LABEL)
+            v.attr("data-slot", "label")
+            icon(mut v, icon_name, "24", "size-3.5")
+            v.text(label)
+        }
+        v.button { v =>
+            v.class(SWITCH)
+            v.attr("type", "button")
+            v.attr("role", "switch")
+            v.attr("aria-checked", if on { "true" } else { "false" })
+            v.attr("aria-label", label)
+            v.attr("data-slot", "switch")
+            v.attr("data-size", "sm")
+            if on { v.attr("data-checked", "") }
+            if !on { v.attr("data-unchecked", "") }
+            v.on_click(msg)
+            v.span { v =>
+                v.class(SWITCH_THUMB)
+                v.attr("data-slot", "switch-thumb")
+                if on { v.attr("data-checked", "") }
+                if !on { v.attr("data-unchecked", "") }
+            }
+        }
+    }
+}
+
+/// Folds the filter card on phones.
+pub fn collapse_button(open: bool, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(COLLAPSE_BUTTON)
+        v.attr("type", "button")
+        v.attr("data-slot", "collapsible-trigger")
+        v.attr("aria-label", if open { "Collapse" } else { "Expand" })
+        v.attr("aria-expanded", if open { "true" } else { "false" })
+        v.on_click(.ToggleFilters)
+        icon(mut v, "chevron-down", "24", if open { "transition-transform duration-200 size-4 rotate-180" } else { "transition-transform duration-200 size-4" })
+    }
+}
+
+priv fn channel_filters(s: State, mut v: web.View<Msg>) {
+    v.input { v =>
+        v.class(SEARCH_INPUT)
+        v.attr("type", "text")
+        v.attr("data-slot", "input")
+        v.attr("placeholder", "Filter by name, ID, or key...")
+        v.attr("aria-label", "Filter by name, ID, or key")
+        v.prop_str("value", s.channel_word)
+        v.on_input(.Type(.FilterChannel))
+    }
+    v.input { v =>
+        v.class(MODEL_INPUT)
+        v.attr("type", "text")
+        v.attr("data-slot", "input")
+        v.attr("placeholder", "Filter by model...")
+        v.attr("aria-label", "Filter by model")
+        v.prop_str("value", s.channel_model)
+        v.on_input(.Type(.FilterChannelModel))
+    }
+    v.button { v =>
+        v.class(FACET_BUTTON)
+        v.attr("type", "button")
+        v.attr("id", "menu-channel-status")
+        v.attr("data-slot", "popover-trigger")
+        v.attr("aria-haspopup", "dialog")
+        v.on_click(.OpenMenu(.ChannelStatus))
+        icon(mut v, "circle-plus", "24", "size-4")
+        v.text("Status")
+        facet_value(if s.channel_status == 1 { "Enabled" } else if s.channel_status == 2 { "Disabled" } else { "" }, mut v)
+    }
+    facet_button("menu-channel-kind", "Type", if s.desk.kind < 0 { "" } else { provider_name(s.desk.kind) }, .ChannelKind, mut v)
+    facet_button("menu-channel-group", "Group", s.desk.group, .ChannelGroup, mut v)
+}
+
+priv fn channel_tools(s: State, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(ICON_GHOST)
+        v.attr("type", "button")
+        v.attr("data-slot", "tooltip-trigger")
+        v.attr("aria-label", if s.hide_names { "Show" } else { "Hide" })
+        v.on_click(.HideNames)
+        icon(mut v, if s.hide_names { "eye-off" } else { "eye" }, "24", "")
+    }
+    v.button { v =>
+        v.class(ICON_GHOST)
+        v.attr("type", "button")
+        v.attr("data-slot", "tooltip-trigger")
+        v.attr("aria-label", "Refresh")
+        v.on_click(.Reload)
+        icon(mut v, "refresh-cw", "24", if s.loading { "animate-spin" } else { "" })
+    }
+    v.div { v =>
+        v.class(LAYOUT_GROUP)
+        v.attr("role", "group")
+        v.attr("aria-label", "View mode")
+        v.button { v =>
+            v.class(if s.channel_table { LAYOUT_OFF } else { LAYOUT_ON })
+            v.attr("type", "button")
+            v.attr("data-slot", "tooltip-trigger")
+            v.attr("aria-label", "Card view")
+            v.attr("aria-pressed", if s.channel_table { "false" } else { "true" })
+            v.on_click(.ChannelTable(false))
+            icon(mut v, "grid2x2", "24", "size-3.5")
+        }
+        v.button { v =>
+            v.class(if s.channel_table { LAYOUT_ON } else { LAYOUT_OFF })
+            v.attr("type", "button")
+            v.attr("data-slot", "tooltip-trigger")
+            v.attr("aria-label", "Table view")
+            v.attr("aria-pressed", if s.channel_table { "true" } else { "false" })
+            v.on_click(.ChannelTable(true))
+            icon(mut v, "table2", "24", "size-3.5")
+        }
+    }
+    view_button(s, mut v)
+}
+
+/// The channel's name, or dots while names are hidden.
+pub fn State.shown(s: State, name: str) -> str { if s.hide_names { "••••••" } else { name.clone() } }
+
+/// `120ms` or `1.2s`; blank when the channel was never tested.
+pub fn response_text(c: ChannelRow) -> str {
+    if c.response_time <= 0 { return "Not tested" }
+    if c.response_time < 1000 { return "${c.response_time}ms" }
+    "${std.text.fmt_f64_fixed(c.response_time.to_f64() / 1000.0, 2)}s"
+}
+
+/// Green up to a second, amber up to two, red above that. `class` is one that writes in the muted colour.
+pub fn haste_class(class: str, ms: i64) -> str {
+    let ink = if ms <= 0 { "text-muted-foreground" } else if ms <= 1000 { "text-success" } else if ms <= 2000 { "text-warning" } else { "text-destructive" }
+    class.replace("text-muted-foreground", ink)
+}
+
+priv fn provider_badge(kind: i64, mut v: web.View<Msg>) {
+    box(mut v, "flex max-w-full min-w-0 items-center gap-2 overflow-hidden") { v =>
+        box(mut v, "max-w-full min-w-0 overflow-hidden") { v =>
+            v.div { v =>
+                v.class(PROVIDER_BADGE)
+                v.attr("data-slot", "provider-badge")
+                span(mut v, "flex shrink-0 items-center") { v =>
+                    icon(mut v, provider_icon(kind), "18", "")
+                }
+                badge(PROVIDER_NAME, provider_name(kind), mut v)
+            }
+        }
+    }
+}
+
+priv fn channel_name(s: State, c: ChannelRow, mut v: web.View<Msg>) {
+    box(mut v, "flex max-w-full min-w-0 items-center gap-2") { v =>
+        box(mut v, "flex max-w-full min-w-0 flex-col gap-1") { v =>
+            box(mut v, "flex max-w-full min-w-0 items-center gap-1.5") { v =>
+                box(mut v, "block min-w-0 truncate max-w-full font-medium") { v =>
+                    leaf(mut v, "div", "truncate", s.shown(c.name))
+                }
+                watch_badges(c, mut v)
+            }
+        }
+    }
+}
+
+priv fn channel_power(c: ChannelRow, mut v: web.View<Msg>) {
+    if c.status == 1 {
+        v.button { v =>
+            v.class(ROW_ICON_OFF)
+            v.attr("type", "button")
+            v.attr("data-slot", "tooltip-trigger")
+            v.attr("aria-label", "Disable")
+            v.attr("title", "Disable")
+            v.on_click(.ChannelStatus(c.id))
+            icon(mut v, "power-off", "24", "size-4")
+        }
+    } else {
+        v.button { v =>
+            v.class(ROW_ICON_ON)
+            v.attr("type", "button")
+            v.attr("data-slot", "tooltip-trigger")
+            v.attr("aria-label", "Enable")
+            v.attr("title", "Enable")
+            v.on_click(.ChannelStatus(c.id))
+            icon(mut v, "power", "24", "size-4")
+        }
+    }
+    v.button { v =>
+        v.class(ROW_MENU)
+        v.attr("type", "button")
+        v.attr("id", "menu-channel-${c.id}")
+        v.attr("data-slot", "dropdown-menu-trigger")
+        v.attr("aria-haspopup", "menu")
+        v.on_click(.OpenMenu(.ChannelRow(c.id)))
+        icon(mut v, "ellipsis", "24", "h-4 w-4")
+        leaf(mut v, "span", "sr-only", "Open menu")
+    }
+}
+
+/// Priority (`first`) or weight with its minus and plus buttons. A click on the number lets it be typed.
+pub fn spinner(s: State, c: ChannelRow, first: bool, mut v: web.View<Msg>) {
+    let n = if first { c.priority } else { c.weight }
+    let floor = n <= if first { -999 } else { 0 }
+    let writes = s.flock.writing == c.id && s.flock.first == first
+    box(mut v, "inline-flex items-center") { v =>
+        box(mut v, if writes { "$SPINNER bg-muted/60 ring-primary/30 ring-1" } else { SPINNER.clone() }) { v =>
+            v.button { v =>
+                v.class(if floor { SPINNER_LESS_OFF } else { SPINNER_LESS })
+                v.attr("type", "button")
+                v.attr("tabindex", "-1")
+                v.attr("aria-label", "Decrement")
+                v.disabled(floor)
+                v.on_click(.Flock(.Step(c.id, first, n - 1)))
+                icon(mut v, "minus", "24", "size-3")
+            }
+            if writes {
+                v.input { v =>
+                    v.class("h-7 w-10 bg-transparent text-center font-mono text-sm outline-none")
+                    v.attr("id", "spinner-input")
+                    v.attr("type", "text")
+                    v.attr("autocomplete", "off")
+                    v.attr("data-slot", "numeric-spinner-value")
+                    v.attr("aria-label", if first { "Priority" } else { "Weight" })
+                    v.prop_str("value", s.flock.number)
+                    v.on_input(.Type(.Flock(.Number)))
+                    v.on_change(.Flock(.Written))
+                    v.on_blur(.Flock(.Written))
+                }
+            } else {
+                v.button { v =>
+                    v.class(SPINNER_VALUE)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "numeric-spinner-value")
+                    v.attr("title", "$n")
+                    v.on_click(.Flock(.Write(c.id, first)))
+                    v.text("$n")
+                }
+            }
+            v.button { v =>
+                v.class(SPINNER_MORE)
+                v.attr("type", "button")
+                v.attr("tabindex", "-1")
+                v.attr("aria-label", "Increment")
+                v.on_click(.Flock(.Step(c.id, first, n + 1)))
+                icon(mut v, "plus", "24", "size-3")
+            }
+        }
+    }
+}
+
+pub fn channel_groups(c: ChannelRow, mut v: web.View<Msg>) {
+    for g in words(c.group) {
+        badge(group_ink(GROUP_BADGE, g), group_label(g), mut v)
+    }
+}
+
+priv fn channel_card(s: State, c: ChannelRow, mut v: web.View<Msg>) {
+    let marked = s.flock.picked.contains(c.id)
+    v.div { v =>
+        v.class(if c.status == 1 { CHANNEL_CARD } else { CHANNEL_CARD_OFF })
+        v.key("channel-${c.id}")
+        v.attr("data-slot", "data-table-card")
+        v.attr("data-state", if marked { "selected" } else { "" })
+        v.div { v =>
+            v.class("flex min-w-0 flex-col gap-3")
+            v.attr("data-state", if marked { "selected" } else { "" })
+            box(mut v, "flex items-center justify-between gap-2") { v =>
+                box(mut v, "flex min-w-0 flex-1 items-center gap-2") { v =>
+                    if s.flock.batch {
+                        span(mut v, "shrink-0") { v =>
+                            mark_box(if marked { 2 } else { 0 }, "Select row", .Flock(.Pick(c.id)), mut v)
+                        }
+                    }
+                    box(mut v, "min-w-0 overflow-hidden") { v =>
+                        provider_badge(c.kind, mut v)
+                    }
+                }
+                box(mut v, "flex shrink-0 items-center gap-1.5") { v =>
+                    box(mut v, "-ml-1.5 flex items-center gap-1") { v =>
+                        v.button { v =>
+                            v.class(ROW_ICON)
+                            v.attr("type", "button")
+                            v.attr("data-slot", "tooltip-trigger")
+                            v.disabled(s.testing > 0)
+                            v.attr("aria-label", "Test Connection")
+                            v.attr("title", "Test Connection")
+                            v.on_click(.TestChannel(c.id))
+                            icon(mut v, "gauge", "24", "size-4")
+                        }
+                        v.button { v =>
+                            v.class(ROW_ICON)
+                            v.attr("type", "button")
+                            v.attr("data-slot", "tooltip-trigger")
+                            v.attr("aria-label", "Test Channel Connection")
+                            v.attr("title", "Test Channel Connection")
+                            v.on_click(.Desk(.Test(c.id)))
+                            icon(mut v, "plug-zap", "24", "size-4")
+                        }
+                        channel_power(c, mut v)
+                    }
+                }
+            }
+            box(mut v, "grid grid-cols-[minmax(0,1fr)_auto_auto] items-start gap-3") { v =>
+                box(mut v, "min-w-0 overflow-hidden text-sm") { v =>
+                    leaf(mut v, "div", "text-muted-foreground text-[11px] font-medium select-none", "#${c.id}")
+                    channel_name(s, c, mut v)
+                }
+                box(mut v, "flex min-w-0 flex-col gap-1") { v =>
+                    leaf(mut v, "span", "text-muted-foreground text-[11px] font-medium select-none", "Priority")
+                    spinner(s, c, true, mut v)
+                }
+                box(mut v, "flex min-w-0 flex-col gap-1") { v =>
+                    leaf(mut v, "span", "text-muted-foreground text-[11px] font-medium select-none", "Weight")
+                    spinner(s, c, false, mut v)
+                }
+                v.el("dl") { v =>
+                    v.class("col-span-3 grid grid-cols-subgrid gap-y-1")
+                    box(mut v, "row-span-2 grid min-w-0 grid-rows-subgrid") { v =>
+                        leaf(mut v, "dt", "text-muted-foreground text-[11px] font-medium select-none", "Used / Remaining")
+                        v.el("dd") { v =>
+                            v.class(BALANCE_DD)
+                            box(mut v, "-ml-1.5 flex items-center gap-1") { v =>
+                                badge(BALANCE_USED, s.bare_quota(c.used_quota), mut v)
+                                if c.kind == 62 || c.kind == 63 {
+                                    engine_button(c, mut v)
+                                } else {
+                                    badge(BALANCE_LEFT, trim_decimal(c.balance * s.site.purse().rate, 2), mut v)
+                                }
+                            }
+                        }
+                    }
+                    box(mut v, "row-span-2 grid min-w-0 grid-rows-subgrid") { v =>
+                        leaf(mut v, "dt", "text-muted-foreground text-[11px] font-medium select-none", "Response")
+                        v.el("dd") { v =>
+                            v.class(RESPONSE_DD)
+                            badge(haste_class(RESPONSE_TEXT, c.response_time), response_text(c), mut v)
+                        }
+                    }
+                    box(mut v, "row-span-2 grid min-w-0 grid-rows-subgrid") { v =>
+                        leaf(mut v, "dt", "text-muted-foreground text-[11px] font-medium select-none", "Last Tested")
+                        v.el("dd") { v =>
+                            v.class("min-w-0 text-sm [&_[data-slot=status-badge]]:!ml-0")
+                            tested(s, c, mut v)
+                        }
+                    }
+                }
+            }
+            box(mut v, "min-w-0") { v =>
+                box(mut v, "-ml-1.5 flex min-w-0 flex-wrap gap-1") { v =>
+                    channel_groups(c, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn tested(s: State, c: ChannelRow, mut v: web.View<Msg>) {
+    if c.test_time > 0 {
+        v.span { v =>
+            v.class(TESTED_AGO)
+            v.attr("data-slot", "tooltip-trigger")
+            v.attr("title", clock_text(s, c.test_time, "%Y-%m-%d %H:%M:%S"))
+            leaf(mut v, "span", "min-w-0 truncate leading-normal", ago(s, c.test_time))
+        }
+    } else {
+        leaf(mut v, "span", "text-muted-foreground text-xs", "-")
+    }
+}
+
+priv fn channel_th(s: State, name: str, mut v: web.View<Msg>) {
+    match name {
+        "ID" => sort_th(s, name, 1, mut v),
+        "Name" => sort_th(s, name, 2, mut v),
+        "Priority" => sort_th(s, name, 0, mut v),
+        "Response" => sort_th(s, name, 3, mut v),
+        _ => plain_th(name, mut v),
+    }
+}
+
+/// The columns with their widths.
+priv const CHANNEL_WIDTHS: [(str, i64); 12] = [
+    ("ID", 80), ("Name", 260), ("Type", 220), ("Status", 120), ("Models", 200), ("Groups", 150), ("Tag", 120), ("Priority", 100), ("Weight", 90),
+    ("Used / Remaining", 180), ("Response", 110), ("Last Tested", 120),
+]
+
+priv fn channel_table_width(s: State) -> i64 {
+    let n: i64 = if s.flock.batch { 40 } else { 0 }
+    for (name, w) in CHANNEL_WIDTHS { if !s.hides_column("channel", name) { n += w } }
+    n
+}
+
+priv fn channel_table(s: State, mut v: web.View<Msg>) {
+    v.table { v =>
+        v.class(TABLE)
+        v.attr("data-slot", "table")
+        v.attr("style", "min-width: max(100%, ${channel_table_width(s)}px); table-layout: auto; width: 100%;")
+        v.el("colgroup") { v =>
+            if s.flock.batch {
+                v.el("col") { v =>
+                    v.attr("style", "width: 40px;")
+                }
+            }
+            for (name, w) in CHANNEL_WIDTHS {
+                if !s.hides_column("channel", name) {
+                    v.el("col") { v =>
+                        v.attr("style", "width: ${w}px;")
+                    }
+                }
+            }
+            v.el("col") { v =>
+                v.attr("style", "width: 1%;")
+            }
+        }
+        v.thead { v =>
+            v.class(THEAD)
+            v.attr("data-slot", "table-header")
+            v.tr { v =>
+                v.class(HEAD_ROW)
+                v.attr("data-slot", "table-row")
+                if s.flock.batch {
+                    let n = s.marked_here()
+                    v.th { v =>
+                        v.class(TH)
+                        v.attr("data-slot", "table-head")
+                        mark_box(if n == 0 { 0 } else if n == s.channels.len() { 2 } else { 1 }, "Select all", .Flock(.PickAll), mut v)
+                    }
+                }
+                for (name, _) in CHANNEL_WIDTHS {
+                    if !s.hides_column("channel", name) {
+                        channel_th(s, name, mut v)
+                    }
+                }
+                v.th { v =>
+                    v.class(TH_ACTIONS)
+                    v.attr("data-slot", "table-head")
+                    v.text("Actions")
+                }
+            }
+        }
+        v.tbody { v =>
+            v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+            v.attr("data-slot", "table-body")
+            if s.channels.is_empty() {
+                table_note(s, "No Channels Found", "No channels available. Create your first channel to get started.", mut v)
+            }
+            if s.flock.tags {
+                for f in s.flocks() {
+                    flock_line(s, f, mut v)
+                    if s.flock.open.contains(f.tag) {
+                        for c in f.rows {
+                            channel_line(s, c, mut v)
+                        }
+                    }
+                }
+            } else {
+                for c in s.channels {
+                    channel_line(s, c, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn channel_line(s: State, c: ChannelRow, mut v: web.View<Msg>) {
+    let marked = s.flock.picked.contains(c.id)
+    v.tr { v =>
+        v.class(if c.status == 1 { HEAD_ROW } else { ROW_OFF })
+        v.key("channel-${c.id}")
+        v.attr("data-slot", "table-row")
+        v.attr("data-state", if marked { "selected" } else { "" })
+        if s.flock.batch {
+            v.td { v =>
+                v.class(TD)
+                v.attr("data-slot", "table-cell")
+                mark_box(if marked { 2 } else { 0 }, "Select row", .Flock(.Pick(c.id)), mut v)
+            }
+        }
+        for (name, _) in CHANNEL_WIDTHS {
+            if !s.hides_column("channel", name) {
+                v.td { v =>
+                    v.class(TD)
+                    v.attr("data-slot", "table-cell")
+                    channel_cell(s, c, name, mut v)
+                }
+            }
+        }
+        v.td { v =>
+            v.class(TD_ACTIONS)
+            v.attr("data-slot", "table-cell")
+            box(mut v, "-ml-1.5 flex items-center gap-1") { v =>
+                v.button { v =>
+                    v.class(ROW_ICON)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "tooltip-trigger")
+                    v.attr("aria-label", "Edit")
+                    v.attr("title", "Edit")
+                    v.on_click(.OpenSheet(.Channel(c.id)))
+                    icon(mut v, "pencil", "24", "size-4")
+                }
+                v.button { v =>
+                    v.class(ROW_ICON)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "tooltip-trigger")
+                    v.disabled(s.testing > 0)
+                    v.attr("aria-label", "Test Connection")
+                    v.attr("title", "Test Connection")
+                    v.on_click(.TestChannel(c.id))
+                    icon(mut v, "gauge", "24", "size-4")
+                }
+                channel_power(c, mut v)
+            }
+        }
+    }
+}
+
+priv fn flock_line(s: State, f: Flock, mut v: web.View<Msg>) {
+    let t = f.total()
+    v.tr { v =>
+        v.class(if t.status == 1 { HEAD_ROW } else { ROW_OFF })
+        v.key("tag-${f.tag}")
+        v.attr("data-slot", "table-row")
+        if s.flock.batch {
+            v.td { v =>
+                v.class(TD)
+                v.attr("data-slot", "table-cell")
+            }
+        }
+        for (name, _) in CHANNEL_WIDTHS {
+            if !s.hides_column("channel", name) {
+                v.td { v =>
+                    v.class(TD)
+                    v.attr("data-slot", "table-cell")
+                    flock_cell(s, f, t, name, mut v)
+                }
+            }
+        }
+        v.td { v =>
+            v.class(TD_ACTIONS)
+            v.attr("data-slot", "table-cell")
+            flock_tools(f, mut v)
+        }
+    }
+}
+
+priv fn channel_cell(s: State, c: ChannelRow, name: str, mut v: web.View<Msg>) {
+    match name {
+        "Name" => channel_name(s, c, mut v),
+        "Type" => provider_badge(c.kind, mut v),
+        "Status" => channel_state(c, mut v),
+        "Models" => channel_models(c, mut v),
+        "Groups" => channel_group_cell(c, mut v),
+        "Tag" => channel_tag(c, mut v),
+        "Priority" => spinner(s, c, true, mut v),
+        "Weight" => spinner(s, c, false, mut v),
+        "Used / Remaining" => channel_money(s, c, mut v),
+        "Response" => badge(haste_class(BADGE_MUTED, c.response_time), response_text(c), mut v),
+        "Last Tested" => tested(s, c, mut v),
+        _ => leaf(mut v, "span", "text-muted-foreground inline-block font-mono tabular-nums", "${c.id}"),
+    }
+}
+
+priv fn channel_state(c: ChannelRow, mut v: web.View<Msg>) {
+    if c.status == 1 {
+        badge(BADGE_SUCCESS, "Enabled", mut v)
+    } else {
+        badge(BADGE_DANGER, if c.status == 3 { "Auto Disabled" } else { "Disabled" }, mut v)
+    }
+}
+
+pub fn channel_group_cell(c: ChannelRow, mut v: web.View<Msg>) {
+    box(mut v, "-ml-1.5 max-w-full") { v =>
+        box(mut v, "flex max-w-full min-w-0 items-center gap-1 overflow-hidden") { v =>
+            channel_groups(c, mut v)
+        }
+    }
+}
+
+priv fn channel_models(c: ChannelRow, mut v: web.View<Msg>) {
+    let all = words(c.models)
+    box(mut v, "-ml-1.5 flex max-w-full min-w-0 items-center gap-1 overflow-hidden") { v =>
+        for i in 0..std.num.min(all.len(), 2u64) {
+            badge(BADGE_MUTED.replace("text-muted-foreground", tint(all[i])), all[i], mut v)
+        }
+        if all.len() > 2 {
+            badge(BADGE_MUTED, "+${all.len() - 2}", mut v)
+        }
+    }
+}
+
+priv fn channel_tag(c: ChannelRow, mut v: web.View<Msg>) {
+    let tag = c.tag ?? ""
+    if tag.is_empty() {
+        leaf(mut v, "span", "text-muted-foreground text-xs", "-")
+    } else {
+        badge(BADGE_MUTED.replace("text-muted-foreground", tint(tag)), tag, mut v)
+    }
+}
+
+priv fn engine_button(c: ChannelRow, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(ENGINE_BTN)
+        v.attr("type", "button")
+        v.attr("aria-haspopup", "dialog")
+        v.attr("data-slot", "button")
+        v.on_click(.Desk(.Look(c.id)))
+        badge(ENGINE_BADGE, if c.kind == 63 { "SGLang status" } else { "vLLM status" }, mut v)
+    }
+}
+
+priv fn channel_money(s: State, c: ChannelRow, mut v: web.View<Msg>) {
+    box(mut v, "-ml-1.5 flex items-center gap-1") { v =>
+        badge(USED_BADGE, "${s.quota(c.used_quota)}${if s.shows_tokens() { " Tokens" } else { "" }}", mut v)
+        if c.kind == 62 || c.kind == 63 {
+            engine_button(c, mut v)
+        } else {
+            badge(LEFT_BADGE, "${s.credit(c.balance, 2)}${if s.shows_tokens() { " Tokens" } else { "" }}", mut v)
+        }
+    }
+}
+
+pub fn plain_th(name: str, mut v: web.View<Msg>) {
+    v.th { v =>
+        v.class(TH)
+        v.attr("data-slot", "table-head")
+        leaf(mut v, "div", "", name)
+    }
+}
+
+priv fn sort_th(s: State, name: str, sort: u32, mut v: web.View<Msg>) {
+    v.th { v =>
+        v.class(TH)
+        v.attr("data-slot", "table-head")
+        box(mut v, "flex items-center space-x-2") { v =>
+            v.button { v =>
+                v.class(SORT_HEAD)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.on_click(.PickSort(sort))
+                leaf(mut v, "span", "", name)
+                if s.sort != sort {
+                    icon(mut v, "chevrons-up-down", "24", "ms-2 h-4 w-4")
+                } else {
+                    icon(mut v, if s.sort_up { "arrow-up" } else { "arrow-down" }, "24", "ms-2 h-4 w-4")
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_channel_menu(s: State, id: i64, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("isolate z-50 outline-none")
+        v.attr("style", s.popup_style(true, false))
+        v.div { v =>
+            v.class(MENU_192)
+            v.attr("role", "menu")
+            if true { v.attr("data-open", "") }
+            v.attr("data-side", "bottom")
+            v.attr("data-slot", "dropdown-menu-content")
+            menu_item(.OpenSheet(.Channel(id)), "Edit", "pencil", MENU_ITEM, mut v)
+            menu_item(.Desk(.Test(id)), "Test Connection", "plug-zap", MENU_ITEM, mut v)
+            menu_item(.Desk(.Balance(id)), "Query Balance", "dollar-sign", MENU_ITEM, mut v)
+            menu_item(.Desk(.Fetch(id)), "Fetch Models", "download", MENU_ITEM, mut v)
+            for c in s.channels {
+                if c.id == id && lists_models(c.kind) {
+                    menu_item(.Watch(.Look(id)), "Upstream Updates", "refresh-cw", MENU_ITEM, mut v)
+                }
+            }
+            menu_line(mut v)
+            menu_item(.Desk(.Copy(id)), "Copy Channel", "copy", MENU_ITEM, mut v)
+            menu_line(mut v)
+            menu_item(.AskDelete(.DeleteChannel(id)), "Delete", "trash2", MENU_DANGER, mut v)
+        }
+    }
+}
+
+pub fn draw_channel_statuses(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("isolate z-50")
+        v.attr("style", s.popup_style(false, false))
+        v.div { v =>
+            v.class(POPOVER)
+            if true { v.attr("data-open", "") }
+            v.attr("data-side", "bottom")
+            v.attr("role", "dialog")
+            v.attr("aria-label", "Status")
+            v.attr("data-slot", "popover-content")
+            v.div { v =>
+                v.class(COMMAND)
+                v.attr("data-slot", "command")
+                facet_search(mut v)
+                v.div { v =>
+                    v.class(COMMAND_LIST)
+                    v.attr("role", "listbox")
+                    v.attr("aria-label", "Status")
+                    v.attr("data-slot", "command-list")
+                    v.div { v =>
+                        v.class(COMMAND_GROUP)
+                        v.attr("data-slot", "command-group")
+                        facet_row(.PickChannelStatus(1), "Enabled", s.channel_status == 1, mut v)
+                        facet_row(.PickChannelStatus(2), "Disabled", s.channel_status == 2, mut v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_channel_sorts(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("isolate z-50")
+        v.attr("style", s.popup_style(false, false))
+        v.div { v =>
+            v.class(SELECT_POPUP)
+            if true { v.attr("data-open", "") }
+            v.attr("data-side", "bottom")
+            v.attr("role", "presentation")
+            v.attr("data-slot", "select-content")
+            v.div { v =>
+                v.class("scroll-my-1 p-1")
+                v.attr("role", "listbox")
+                v.attr("aria-label", "Sort channels by")
+                for i in 0u32..5u32 {
+                    select_row(.PickSort(i), SORTS[i.to_u64()].1, i == s.sort, mut v)
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_delete_channel(s: State, id: i64, mut v: web.View<Msg>) {
+    for c in s.channels {
+        if c.id == id {
+            delete_dialog(s, "Delete Channel", "Are you sure you want to delete channel \"${c.name}\"? This action cannot be undone.", "", "", mut v)
+        }
+    }
+}

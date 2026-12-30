@@ -1,0 +1,410 @@
+/// What the Group Pricing page edits: the groups, the special ratios, who sees which group, and the order
+/// of the auto group. The settings hold it as JSON; this file reads and writes that.
+namespace console
+
+/// One line of the table of groups. `open` lets people pick the group for a key.
+pub struct GroupLine {
+    pub name: str = ""
+    pub ratio: str = "1"
+    pub topup: str = ""
+    pub open: bool = true
+    pub words: str = ""
+}
+
+/// What people of one group pay when billed as `target`.
+pub struct RateLine { pub target: str = "", pub ratio: str = "" }
+
+pub struct RateSet { pub group: str = "", pub shown: bool = false, pub lines: Vec<RateLine> = [] }
+
+/// Shows `target` to people of `group` who would not see it, or hides it from them.
+pub struct SeeRule { pub group: str = "", pub seen: bool = true, pub target: str = "", pub words: str = "" }
+
+pub struct GroupDesk {
+    pub lines: Vec<GroupLine> = []
+    pub sets: Vec<RateSet> = []
+    pub rules: Vec<SeeRule> = []
+    /// Groups whose visibility rules are folded away.
+    pub folded: Vec<str> = []
+    pub auto: Vec<str> = []
+    pub find: str = ""
+    /// Whether the page shows JSON instead of tables.
+    pub json: bool = false
+    /// The form of a special ratio: whose, for which group (`old` before the change), and how much.
+    pub whose: str = ""
+    pub old: str = ""
+    pub target: str = ""
+    pub ratio: str = ""
+    /// The group of the details drawer.
+    pub detail: str = ""
+    /// The open part of the guide, or -1.
+    pub help: i64 = -1
+    /// The place in the auto order being dragged, or -1.
+    pub drag: i64 = -1
+}
+
+@derive(Copy, Eq, Show)
+pub enum GroupMenu {
+    /// The person's group, and the billed group, in the dialogs about special ratios.
+    Whose
+    Target
+    /// The menu of one special ratio.
+    Rate(u64, u64)
+    /// What a visibility rule does, and to which group.
+    Kind(u64)
+    Rule(u64)
+    NewRules
+    NewAuto
+}
+
+@derive(Copy, Eq, Show)
+pub enum GroupField { Find, Name(u64), Ratio(u64), Topup(u64), Words(u64), RuleWords(u64), Rate }
+
+@derive(Copy, Eq, Show)
+pub enum GroupStep {
+    Guide
+    Help(i64)
+    Json
+    Add
+    Drop(u64)
+    Open(u64)
+    Detail(u64)
+    ClearFind
+    NewSet
+    SaveSet
+    DropSet(u64)
+    ShowSet(u64)
+    NewRate(u64)
+    EditRate(u64, u64)
+    DropRate(u64, u64)
+    SaveRate
+    /// Picks this line of the open menu.
+    Pick(u64)
+    Fold(u64)
+    AddRule(u64)
+    DropRules(u64)
+    DropRule(u64)
+    See(u64, bool)
+}
+
+/// A step in a list whose order counts: the auto group of the settings, or that of one key.
+@derive(Copy, Eq, Show)
+pub enum Shift {
+    Move(u64, bool)
+    Drop(u64)
+    Hold(u64)
+    Over(u64)
+    LetGo
+}
+
+// ── Groups for a key ─────────────────────────────────────────────────────────
+
+/// A group that this person may put on a key. `ratio` is a number, or "auto".
+pub struct GroupChoice { pub name: str = "", pub about: str = "", pub ratio: str = "" }
+
+pub struct KeyGroups {
+    pub all: Vec<GroupChoice> = []
+    /// What "auto" tries when a key lists no groups of its own, and how many a key may list.
+    pub auto: Vec<str> = []
+    pub most: i64 = 5
+    /// The search word of the open list.
+    pub word: str = ""
+}
+
+@derive(std.Json)
+priv struct AutoReply { data: AutoOrder = AutoOrder {} }
+
+@derive(std.Json)
+priv struct AutoOrder { groups: Vec<str> = [], max_count: i64 = 5 }
+
+@derive(std.Json)
+priv struct NumberNote { desc: str = "", ratio: f64 = 1.0 }
+
+@derive(std.Json)
+priv struct WordNote { desc: str = "", ratio: str = "" }
+
+pub fn KeyGroups.read(mut g: KeyGroups, body: str) {
+    let out: Vec<GroupChoice> = []
+    try {
+        let c = std.json.Cursor.new(std.bytes.of_str(body)).field("data")?
+        while c.next_field()? is .Some(f) {
+            let name = f.key_str()?
+            let v = f.value
+            let one = if v.field("ratio")?.kind()? is .Str { v.decode<WordNote>()? } else {
+                let n = v.decode<NumberNote>()?
+                WordNote { desc: n.desc.clone(), ratio: ratio_words(n.ratio) }
+            }
+            out.push(GroupChoice { name, about: one.desc.clone(), ratio: one.ratio.clone() })
+        }
+    } catch { std.json.Bad { .. } => {} }
+    g.all = out
+}
+
+pub fn KeyGroups.read_auto(mut g: KeyGroups, body: str) {
+    let got = std.json.decode<AutoReply>(body) ?? AutoReply {}
+    g.auto = []
+    for name in got.data.groups { if g.get(name).is_some() { g.auto.push(name.clone()) } }
+    g.most = std.num.max(got.data.max_count, 1)
+}
+
+pub fn KeyGroups.get(g: KeyGroups, name: str) -> Option<GroupChoice> {
+    for one in g.all { if one.name == name { return .Some(one.clone()) } }
+    .None
+}
+
+/// The groups a list offers for the word typed. The list for "auto" leaves out itself and what is chosen.
+pub fn KeyGroups.offers(g: KeyGroups, for_auto: bool, chosen: Vec<str>) -> Vec<GroupChoice> {
+    let word = g.word.trim().lower()
+    let out: Vec<GroupChoice> = []
+    if !for_auto && (word.is_empty() || "follow user group".contains(word)) { out.push(GroupChoice {}) }
+    for one in g.all {
+        if for_auto && (one.name == "auto" || chosen.contains(one.name)) { continue }
+        if word.is_empty() || one.name.lower().contains(word) || one.about.lower().contains(word) { out.push(one.clone()) }
+    }
+    out
+}
+
+test "groups for a key are read and searched" {
+    let g = KeyGroups {}
+    g.read("{\"data\":{\"auto\":{\"desc\":\"Auto\",\"ratio\":\"auto\"},\"vip\":{\"desc\":\"Best\",\"ratio\":0.5}},\"success\":true}")
+    assert g.all.len() == 2
+    assert g.all[0].ratio == "auto" && g.all[1].ratio == "0.5"
+    assert g.offers(false, []).len() == 3
+    assert g.offers(true, []).len() == 1
+    g.word = "BES"
+    assert g.offers(false, []).len() == 1
+}
+
+// ── Reading ──────────────────────────────────────────────────────────────────
+
+@derive(std.Json)
+priv struct ListedGroup { name: str = "", ratio: str = "1", selectable: str = "", description: str = "" }
+
+priv fn number_map(text: str) -> std.Map<str, f64> { std.json.decode<std.Map<str, f64>>(text) ?? std.Map.new() }
+
+priv fn ratio_words(x: f64) -> str { trim_decimal(x, 6) }
+
+/// The groups as the server lists them, with the top-up ratios.
+pub fn group_lines(list: str, topups: str) -> Vec<GroupLine> {
+    let extra = number_map(topups)
+    let out: Vec<GroupLine> = []
+    for g in std.json.decode<Vec<ListedGroup>>(list) ?? [] {
+        out.push(GroupLine {
+            name: g.name.clone(), ratio: g.ratio.clone(), open: g.selectable == "true",
+            topup: if extra.get_view(g.name) is .Some(x) { ratio_words(x) } else { "" },
+            words: if g.selectable == "true" { g.description.clone() } else { "" },
+        })
+    }
+    out
+}
+
+/// The groups from three maps by name: ratios, descriptions of the groups people may pick, and top-up ratios.
+pub fn mapped_lines(ratios: str, opens: str, topups: str) -> Vec<GroupLine> {
+    let ratio = number_map(ratios)
+    let open = std.json.decode<std.Map<str, str>>(opens) ?? std.Map.new()
+    let extra = number_map(topups)
+    let names: Vec<str> = []
+    for some in [ratio.keys(), open.keys(), extra.keys()] { for n in some { if !names.contains(n) { names.push(n.clone()) } } }
+    let out: Vec<GroupLine> = []
+    for n in names {
+        out.push(GroupLine {
+            name: n.clone(),
+            ratio: if ratio.get_view(n) is .Some(x) { ratio_words(x) } else { "1" },
+            topup: if extra.get_view(n) is .Some(x) { ratio_words(x) } else { "" },
+            open: open.contains(n),
+            words: open.get_cloned_str(n) ?? "",
+        })
+    }
+    out
+}
+
+pub fn rate_sets(text: str) -> Vec<RateSet> {
+    let all = std.json.decode<std.Map<str, std.Map<str, f64>>>(text) ?? std.Map.new()
+    let out: Vec<RateSet> = []
+    for (group, inner) in all.entries() {
+        let lines: Vec<RateLine> = []
+        for (target, x) in inner.entries() { lines.push(RateLine { target: target.clone(), ratio: ratio_words(x) }) }
+        out.push(RateSet { group: group.clone(), lines })
+    }
+    out
+}
+
+pub fn see_rules(text: str) -> Vec<SeeRule> {
+    let all = std.json.decode<std.Map<str, std.Map<str, str>>>(text) ?? std.Map.new()
+    let out: Vec<SeeRule> = []
+    for (group, inner) in all.entries() {
+        for (key, words) in inner.entries() {
+            let seen = !key.starts_with("-:")
+            let target = if key.starts_with("-:") || key.starts_with("+:") { key[2..key.len()].clone() } else { key.clone() }
+            out.push(SeeRule { group: group.clone(), seen, target, words: if seen { words.clone() } else { "remove" } })
+        }
+    }
+    out
+}
+
+// ── Writing ──────────────────────────────────────────────────────────────────
+
+priv fn as_map(pairs: Vec<(str, str)>) -> str {
+    let out = "{"
+    for i in 0..pairs.len() {
+        // The last of two equal names counts.
+        let again = false
+        for j in i + 1..pairs.len() { if pairs[j].0 == pairs[i].0 { again = true } }
+        if again { continue }
+        if out.len() > 1 { out.push(",") }
+        out.push("${json_text(pairs[i].0)}:${pairs[i].1}")
+    }
+    out.push("}")
+    out
+}
+
+priv fn as_number(text: str) -> str {
+    ratio_words(std.num.parse_f64(text.trim()) ?? 1.0)
+}
+
+/// The list the server keeps. Lines without a name are left out.
+pub fn GroupDesk.list(d: GroupDesk) -> str {
+    let out = "["
+    for g in d.lines {
+        if g.name.trim().is_empty() { continue }
+        if out.len() > 1 { out.push(",") }
+        out.push(json_object([
+            ("name", json_text(g.name.trim())), ("ratio", json_text(as_number(g.ratio))),
+            ("selectable", if g.open { "\"true\"" } else { "\"false\"" }), ("description", json_text(if g.open { g.words } else { "" })),
+        ]))
+    }
+    out.push("]")
+    out
+}
+
+/// One of the three maps of `mapped_lines`: "ratio", "open" or "topup".
+pub fn GroupDesk.map(d: GroupDesk, what: str) -> str {
+    let out: Vec<(str, str)> = []
+    for g in d.lines {
+        let name = g.name.trim().clone()
+        if name.is_empty() { continue }
+        if what == "ratio" { out.push((name, as_number(g.ratio))) }
+        else if what == "open" { if g.open { out.push((name, json_text(g.words))) } }
+        else if (try std.num.parse_f64(g.topup.trim())).is_ok() { out.push((name, as_number(g.topup))) }
+    }
+    as_map(out)
+}
+
+pub fn GroupDesk.rates(d: GroupDesk) -> str {
+    let out: Vec<(str, str)> = []
+    for set in d.sets {
+        let inner: Vec<(str, str)> = []
+        for r in set.lines { inner.push((r.target.clone(), as_number(r.ratio))) }
+        out.push((set.group.clone(), as_map(inner)))
+    }
+    as_map(out)
+}
+
+pub fn GroupDesk.sights(d: GroupDesk) -> str {
+    let out: Vec<(str, str)> = []
+    for group in d.ruled() {
+        let inner: Vec<(str, str)> = []
+        for r in d.rules {
+            if r.group == group && !r.target.is_empty() { inner.push(("${if r.seen { "+:" } else { "-:" }}${r.target}", json_text(r.words))) }
+        }
+        if !inner.is_empty() { out.push((group.clone(), as_map(inner))) }
+    }
+    as_map(out)
+}
+
+// ── Asking ───────────────────────────────────────────────────────────────────
+
+/// The names in the table, each once.
+pub fn GroupDesk.names(d: GroupDesk) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in d.lines {
+        let name = g.name.trim().clone()
+        if !name.is_empty() && !out.contains(name) { out.push(name) }
+    }
+    out
+}
+
+pub fn GroupDesk.knows(d: GroupDesk, name: str) -> bool { d.names().contains(name) }
+
+/// The ratio of a group from the table, or "" for a group that is not there.
+pub fn GroupDesk.base(d: GroupDesk, name: str) -> str {
+    let out = ""
+    for g in d.lines { if g.name.trim() == name { out = as_number(g.ratio) } }
+    out
+}
+
+/// Names that more than one line has.
+pub fn GroupDesk.twice(d: GroupDesk) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..d.lines.len() {
+        let name = d.lines[i].name.trim().clone()
+        if name.is_empty() || out.contains(name) { continue }
+        for j in 0..i { if d.lines[j].name.trim() == name && !out.contains(name) { out.push(name.clone()) } }
+    }
+    out
+}
+
+/// Whether the search box lets this line through.
+pub fn GroupDesk.found(d: GroupDesk, i: u64) -> bool {
+    let word = d.find.trim().lower()
+    word.is_empty() || d.lines[i].name.lower().contains(word) || d.lines[i].words.lower().contains(word)
+}
+
+/// The groups that have visibility rules, in order.
+pub fn GroupDesk.ruled(d: GroupDesk) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in d.rules { if !out.contains(r.group) { out.push(r.group.clone()) } }
+    out
+}
+
+/// What a menu offers; a value that is not in the table comes first.
+pub fn GroupDesk.offers(d: GroupDesk, menu: GroupMenu) -> Vec<str> {
+    let now = match menu {
+        .Whose => d.whose.clone(),
+        .Target => d.target.clone(),
+        .Rule(i) => if i < d.rules.len() { d.rules[i].target.clone() } else { "" },
+        _ => "",
+    }
+    let used: Vec<str> = match menu {
+        .NewRules => d.ruled(),
+        .NewAuto => d.auto.clone(),
+        _ => [],
+    }
+    let out: Vec<str> = []
+    if !now.is_empty() && !d.knows(now) { out.push(now.clone()) }
+    for n in d.names() { if !used.contains(n) { out.push(n.clone()) } }
+    out
+}
+
+/// The first free name of the kind `group_1`.
+pub fn GroupDesk.fresh_name(d: GroupDesk) -> str {
+    let taken = d.names()
+    let n = 1u64
+    while taken.contains("group_$n") { n += 1 }
+    "group_$n"
+}
+
+test "group settings survive reading and writing" {
+    let desk = GroupDesk {
+        lines: group_lines("[{\"name\":\"default\",\"ratio\":\"1\",\"selectable\":\"true\",\"description\":\"Base\"},{\"name\":\"vip\",\"ratio\":\"0.50\",\"selectable\":\"false\",\"description\":\"\"}]", "{\"vip\":0.9}"),
+        sets: rate_sets("{\"vip\":{\"default\":0.8}}"),
+        rules: see_rules("{\"vip\":{\"-:default\":\"x\",\"old\":\"Old\"}}"),
+    }
+    assert desk.map("ratio") == "{\"default\":1,\"vip\":0.5}"
+    assert desk.map("open") == "{\"default\":\"Base\"}"
+    assert desk.map("topup") == "{\"vip\":0.9}"
+    assert desk.rates() == "{\"vip\":{\"default\":0.8}}"
+    assert desk.sights() == "{\"vip\":{\"-:default\":\"remove\",\"+:old\":\"Old\"}}"
+    let again = mapped_lines(desk.map("ratio"), desk.map("open"), "{\"new\":2}")
+    assert again.len() == 3
+    assert again[2].name == "new" && again[2].ratio == "1" && again[2].topup == "2" && !again[2].open
+    assert desk.fresh_name() == "group_1"
+    assert desk.base("vip") == "0.5" && desk.base("old") == ""
+}
+
+test "equal names are found" {
+    let desk = GroupDesk { lines: mapped_lines("{\"a\":1}", "{}", "{}") }
+    desk.lines.push(GroupLine { name: " a " })
+    assert desk.twice().len() == 1
+    assert desk.map("ratio") == "{\"a\":1}"
+    assert desk.names().len() == 1
+}

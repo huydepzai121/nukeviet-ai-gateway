@@ -1,0 +1,479 @@
+/// The details of a usage log, and saving the shown logs as a table for spreadsheets.
+namespace console
+
+/// Colour of a log type, for text.
+pub fn kind_text(kind: i64) -> str {
+    match kind {
+        1 | 7 => "text-chart-2", 2 => "text-success", 3 => "text-warning", 4 => "text-chart-4", 5 => "text-destructive", 6 => "text-chart-1",
+        _ => "text-muted-foreground",
+    }
+}
+
+/// The story of a balance change, when the log carries one.
+pub fn State.log_story(s: State, l: LogRow) -> Option<AuditStory> {
+    if l.kind != 1 && l.kind != 3 { return .None }
+    let story = s.audit_story(AuditEntry { other: if l.other.is_empty() { "{}" } else { l.other.clone() }, success: true })
+    if story.about_quota { .Some(story) } else { .None }
+}
+
+/// What the log says in words.
+pub fn State.log_words(s: State, l: LogRow) -> str {
+    if s.log_story(l) is .Some(a) { "${a.summary} · ${a.description}" } else { l.content.clone() }
+}
+
+priv fn per_million(s: State, x: f64) -> str { "${s.billed(x, 4, 6)}/M" }
+
+priv fn four_decimals(x: f64) -> str {
+    let n = (x * 10_000.0 + 0.5).to_i64()
+    let rest = "${n % 10_000}"
+    while rest.len() < 4 { rest = "0$rest" }
+    "${n / 10_000}.$rest"
+}
+
+priv fn time_colour(good: bool, fair: bool) -> str { if good { "text-emerald-600" } else if fair { "text-amber-600" } else { "text-rose-600" } }
+
+priv fn long_time(seconds: f64) -> str {
+    if seconds < 60.0 { return "${one_decimal(seconds)}s" }
+    let whole = (seconds + 0.5).to_i64()
+    "${whole / 60}m ${whole % 60}s"
+}
+
+/// The upstream formats a request went through.
+priv fn formats_text(x: LogExtra) -> str { if x.request_conversion.len() <= 1 { "Native format" } else { std.text.join(x.request_conversion, " -> ") } }
+
+priv fn billing_path(x: LogExtra) -> str { if x.admin_info.usage_billing_path == "local" { "Local Billing" } else { "Upstream Response" } }
+
+/// Text that the copy button `n` of the open log copies: the formats, or the content.
+pub fn State.log_copy(s: State, l: LogRow, n: u64) -> str {
+    if n == 0 { return s.tr(formats_text(log_extra(l))) }
+    if n == 1 { return s.log_words(l) }
+    if s.log_story(l) is .Some(a) { if n - 10 < a.steps.len() { return a.steps[n - 10].value.clone() } }
+    ""
+}
+
+pub fn log_extra(l: LogRow) -> LogExtra { std.json.decode<LogExtra>(l.other) ?? LogExtra {} }
+
+/// Whether the request read or wrote the cache.
+pub fn LogExtra.cached(x: LogExtra) -> bool { x.cache_tokens + x.cache_creation_tokens + x.cache_creation_tokens_5m + x.cache_creation_tokens_1h + x.cache_creation_tokens_12h > 0 }
+
+/// Tokens written to the cache, as the lists count them.
+pub fn LogExtra.written(x: LogExtra) -> i64 {
+    let split = x.cache_creation_tokens_5m + x.cache_creation_tokens_1h
+    if split > 0 { split } else { x.cache_creation_tokens }
+}
+
+/// The shown logs as comma-separated text, the way the original writes them.
+pub fn State.logs_csv(s: State, lines: str, admin: bool) -> (str, i64) {
+    let head: Vec<str> = []
+    for name in ["Time", "Type", "User", "Token", "Group", "Model", "Channel", "Stream", "Input Tokens", "Output Tokens", "Cache Read", "Cache Write", "Cost", "Duration", "IP", "Request ID", "Details"] {
+        if admin || (name != "User" && name != "Channel") { head.push(s.tr(name)) }
+    }
+    // Spreadsheets take the mark at the start as a sign of UTF-8.
+    let out = "\u{feff}${csv_line(head)}"
+    let count: i64 = 0
+    for line in lines.split("\n") {
+        if !line.starts_with("{\"id\":") { continue }
+        let l = std.json.decode<LogRow>(line) ?? continue
+        let x = log_extra(l)
+        let used = l.kind == 0 || l.kind == 2 || l.kind == 5 || l.kind == 6
+        let cells: Vec<str> = [clock_text(s, l.created_at, "%Y-%m-%d %H:%M:%S"), s.tr(if l.kind == 0 { "Unknown" } else { log_kind(l.kind) })]
+        if admin { cells.push(l.username.clone()) }
+        cells.push(l.token_name.clone())
+        cells.push(l.group.clone())
+        cells.push(l.model_name.clone())
+        if admin { cells.push(if l.channel == 0 { "" } else if l.channel_name.is_empty() { "#${l.channel}" } else { "#${l.channel} ${l.channel_name}" }) }
+        cells.push(only_if(used, s.tr(if l.is_stream { "Yes" } else { "No" })))
+        cells.push(only_if(used, "${l.prompt_tokens}"))
+        cells.push(only_if(used, "${l.completion_tokens}"))
+        cells.push(only_if(used, "${x.cache_tokens}"))
+        cells.push(only_if(used, "${x.written()}"))
+        cells.push(only_if(used, "${s.log_quota(l.quota)}"))
+        cells.push(if l.kind == 2 || l.kind == 5 { "${l.use_time}s" } else { "" })
+        cells.push(l.ip.clone())
+        cells.push(l.request_id.clone())
+        cells.push(if s.log_story(l) is .Some(_) { l.content.clone() } else { s.tr(l.content) })
+        out.push(csv_line(cells))
+        count += 1
+    }
+    (out, count)
+}
+
+priv fn only_if(yes: bool, text: str) -> str { if yes { text.clone() } else { "" } }
+
+/// Quoted cells. Text that a spreadsheet would run as a formula gets an apostrophe in front.
+priv fn csv_line(cells: [str]) -> str {
+    let out: Vec<str> = []
+    for c in cells {
+        let risky = false
+        for start in ["=", "+", "-", "@", "\t", "\r"] { if c.starts_with(start) { risky = true } }
+        if c.starts_with("-") && (try std.num.parse_f64(c)).is_ok() { risky = false }
+        out.push("\"${if risky { "'" } else { "" }}${c.replace("\"", "\"\"")}\"")
+    }
+    "${std.text.join(out, ",")}\r\n"
+}
+
+test "log tables" {
+    assert csv_line(["a", "say \"hi\"", "=1+1", "-5"]) == "\"a\",\"say \"\"hi\"\"\",\"'=1+1\",\"-5\"\r\n"
+    assert four_decimals(1.0) == "1.0000"
+    assert long_time(75.0) == "1m 15s"
+}
+
+pub fn draw_log_details(s: State, i: u64, mut v: web.View<Msg>) {
+    if i < s.logs.len() {
+        let l = s.logs[i]
+        let x = log_extra(l)
+        let admin = s.is_admin() && !s.log.mine
+        let timed = l.kind == 2 || l.kind == 5
+        let words = s.log_words(l)
+        let shown_other = !l.other.is_empty()
+        v.div { v =>
+            v.class(OVERLAY_DIALOG)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "presentation")
+            v.attr("data-slot", "dialog-overlay")
+            v.on_click(.CloseDialog)
+        }
+        v.div { v =>
+            v.class(LOG_DIALOG)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "dialog")
+            v.attr("aria-modal", "true")
+            v.attr("aria-label", "Log Details")
+            v.attr("tabindex", "-1")
+            v.attr("data-slot", "dialog-content")
+            v.attr("style", "--dialog-content-height: min(72dvh, 720px);")
+            v.div { v =>
+                v.class("flex flex-col gap-2 flex-shrink-0 text-start max-sm:gap-1")
+                v.attr("data-slot", "dialog-header")
+                v.h2 { v =>
+                    v.class("font-medium flex items-center gap-2 text-base")
+                    v.attr("data-slot", "dialog-title")
+                    v.text("Log Details")
+                    badge(CARD_BADGE_OK.replace("text-success", kind_text(l.kind)), if l.kind == 0 { "Unknown" } else { log_kind(l.kind) }, mut v)
+                }
+                v.p { v =>
+                    v.class("sr-only")
+                    v.attr("data-slot", "dialog-description")
+                    v.text("View the complete details for this log entry")
+                }
+            }
+            box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+                box(mut v, LOG_DIALOG_BODY) { v =>
+                    box(mut v, "w-full max-w-full min-w-0 space-y-2.5 overflow-x-hidden py-1 sm:space-y-3") { v =>
+                        box(mut v, "min-w-0 space-y-1") { v =>
+                            details_plain("Request ID", l.request_id, true, mut v)
+                            if admin && l.channel > 0 {
+                                box(mut v, DETAILS_ROW) { v =>
+                                    leaf(mut v, "span", "text-muted-foreground min-w-0 text-xs", "Channel")
+                                    span(mut v, "max-w-full min-w-0 text-xs break-all sm:wrap-break-word font-mono") { v =>
+                                        span(mut v, "") { v =>
+                                            v.text("${l.channel}")
+                                            if !l.channel_name.is_empty() {
+                                                leaf(mut v, "span", "text-muted-foreground", " (${s.shown(l.channel_name)})")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if admin {
+                                details_plain("Retry Chain", std.text.join(x.admin_info.use_channel, " → "), true, mut v)
+                            }
+                            details_plain("Token", s.shown(l.token_name), true, mut v)
+                            details_plain("Group", l.group, true, mut v)
+                            if timed || (admin && l.kind == 1) {
+                                details_plain("IP Address", l.ip, true, mut v)
+                            }
+                            if timed && l.use_time > 0 {
+                                log_response_time(l, x, mut v)
+                            }
+                        }
+                        if admin && l.kind != 6 && !x.request_path.is_empty() {
+                            details_block("Request Conversion", mut v) { v =>
+                                box(mut v, "relative min-w-0") { v =>
+                                    corner_copy(s, CORNER_COPY, 0, mut v)
+                                    box(mut v, "min-w-0 space-y-1 pr-6") { v =>
+                                        details_plain("Path", x.request_path, true, mut v)
+                                        box(mut v, "flex min-w-0 items-center gap-1.5 text-xs") { v =>
+                                            icon(mut v, "route", "24", "text-muted-foreground size-3")
+                                            leaf(mut v, "span", "min-w-0 break-all sm:wrap-break-word", formats_text(x))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let steps = json_items(bag(bag(l.other).raw("admin_info")).raw("request_plugins"))
+                        if admin && !steps.is_empty() {
+                            details_block("Request processing steps", mut v) { v =>
+                                sieve_steps(s, steps, mut v)
+                            }
+                        }
+                        if s.log_story(l) is .Some(a) {
+                            details_block("Quota adjustment details", mut v) { v =>
+                                details_facts(s, a.steps, 10, mut v)
+                            }
+                        }
+                        if (l.kind == 0 || l.kind == 2 || l.kind == 5 || l.kind == 6) && l.prompt_tokens + l.completion_tokens > 0 {
+                            details_block("Token Breakdown", mut v) { v =>
+                                details_plain("Input Tokens", grouped(l.prompt_tokens), true, mut v)
+                                details_plain("Output Tokens", grouped(l.completion_tokens), true, mut v)
+                                if x.cache_tokens > 0 {
+                                    details_plain("Cache Read", grouped(x.cache_tokens), true, mut v)
+                                }
+                                if x.cache_creation_tokens > 0 && x.cache_creation_tokens_5m + x.cache_creation_tokens_1h + x.cache_creation_tokens_12h == 0 {
+                                    details_plain("Cache Write", grouped(x.cache_creation_tokens), true, mut v)
+                                }
+                                if x.cache_creation_tokens_5m > 0 {
+                                    details_plain("Cache Write (5m)", grouped(x.cache_creation_tokens_5m), true, mut v)
+                                }
+                                if x.cache_creation_tokens_1h > 0 {
+                                    details_plain("Cache Write (1h)", grouped(x.cache_creation_tokens_1h), true, mut v)
+                                }
+                                if x.cache_creation_tokens_12h > 0 {
+                                    if x.cache_creation_tokens > x.cache_creation_tokens_12h {
+                                        details_plain("Cache Write (30m)", grouped(x.cache_creation_tokens - x.cache_creation_tokens_12h), true, mut v)
+                                    }
+                                    details_plain("Cache Write (12h)", grouped(x.cache_creation_tokens_12h), true, mut v)
+                                }
+                            }
+                        }
+                        if l.kind == 2 && shown_other {
+                            details_block("Billing Details", mut v) { v =>
+                                log_billing(s, l, x, admin, mut v)
+                            }
+                        }
+                        if x.billing_source == "subscription" {
+                            details_block("Subscription Billing", mut v) { v =>
+                                log_plan(s, x, mut v)
+                            }
+                        }
+                        let work = json_items(bag(l.other).raw("request_plugins"))
+                        if !work.is_empty() {
+                            box(mut v, "min-w-0 space-y-1.5") { v =>
+                                v.label { v =>
+                                    v.class(DETAILS_LABEL)
+                                    v.attr("data-slot", "label")
+                                    v.span { v =>
+                                        v.class(HEALTH_ICON_NOTES)
+                                        v.attr("aria-hidden", "true")
+                                        icon(mut v, "workflow", "24", "size-3.5")
+                                    }
+                                    v.text("Request processing")
+                                }
+                                box(mut v, "min-w-0 space-y-1 overflow-hidden rounded-md border p-2.5 max-sm:p-2 bg-muted/30") { v =>
+                                    sieve_record(s, work, s.user.role >= 100, mut v)
+                                }
+                            }
+                        }
+                        if admin && l.kind != 2 && l.kind != 6 && l.other.contains("\"admin_info\"") {
+                            box(mut v, DETAILS_ROW) { v =>
+                                leaf(mut v, "span", "text-muted-foreground min-w-0 text-xs", "Billing Path")
+                                span(mut v, "max-w-full min-w-0 text-xs break-all sm:wrap-break-word") { v =>
+                                    span(mut v, "flex items-center gap-1") { v =>
+                                        if billing_path(x) == "Local Billing" {
+                                            icon(mut v, "monitor", "24", "size-3 text-blue-500")
+                                        } else {
+                                            icon(mut v, "cloud", "24", "size-3 text-emerald-500")
+                                        }
+                                        leaf(mut v, "span", "text-xs", billing_path(x))
+                                    }
+                                }
+                            }
+                        }
+                        if !words.is_empty() {
+                            box(mut v, "space-y-1.5") { v =>
+                                v.label { v =>
+                                    v.class(CONTENT_LABEL)
+                                    v.attr("data-slot", "label")
+                                    v.text("Content")
+                                }
+                                box(mut v, "bg-muted/30 relative min-w-0 overflow-hidden rounded-md border p-2.5") { v =>
+                                    corner_copy(s, CONTENT_COPY, 1, mut v)
+                                    leaf(mut v, "p", "min-w-0 pr-6 text-xs leading-relaxed break-all whitespace-pre-wrap sm:wrap-break-word", words)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            v.button { v =>
+                v.class(DIALOG_X)
+                v.attr("type", "button")
+                v.attr("data-slot", "dialog-close")
+                v.on_click(.CloseDialog)
+                icon(mut v, "close", "24", "")
+                leaf(mut v, "span", "sr-only", "Close")
+            }
+        }
+    }
+}
+
+priv fn corner_copy(s: State, class: str, n: u64, mut v: web.View<Msg>) {
+    let done = s.copied == 7000 + n.to_i64()
+    v.button { v =>
+        v.class(class)
+        v.attr("type", "button")
+        v.attr("data-slot", "button")
+        v.attr("title", "Copy to clipboard")
+        v.attr("aria-label", "Copy to clipboard")
+        v.on_click(.AuditCopy(n))
+        icon(mut v, if done { "check" } else { "copy" }, "24", if done { "size-3 text-green-600" } else { "size-3" })
+    }
+}
+
+priv fn log_response_time(l: LogRow, x: LogExtra, mut v: web.View<Msg>) {
+    let rate = l.completion_tokens / l.use_time
+    let by_rate = l.completion_tokens >= 100
+    box(mut v, DETAILS_ROW) { v =>
+        leaf(mut v, "span", "text-muted-foreground min-w-0 text-xs", "Response Time")
+        span(mut v, "max-w-full min-w-0 text-xs break-all sm:wrap-break-word") { v =>
+            span(mut v, "font-medium ${if by_rate { time_colour(rate >= 30, rate >= 15) } else { time_colour(l.use_time < 10, l.use_time < 30) }}") { v =>
+                v.text(long_time(l.use_time.to_f64()))
+                if l.is_stream && x.frt > 0.0 {
+                    leaf(mut v, "span", "font-normal ${time_colour(x.frt < 5000.0, x.frt < 10000.0)}", " (FRT: ${long_time(x.frt / 1000.0)})")
+                }
+            }
+        }
+    }
+}
+
+priv fn log_billing(s: State, l: LogRow, x: LogExtra, admin: bool, mut v: web.View<Msg>) {
+    let input = x.model_ratio * 2.0
+    if x.model_price > 0.0 {
+        details_plain("Billing Mode", "Per-call", true, mut v)
+        details_plain("Model Price", s.billed(x.model_price, 4, 6), true, mut v)
+    } else {
+        details_plain("Billing Mode", "Per-token", true, mut v)
+        details_plain("Input", per_million(s, input), true, mut v)
+        details_plain("Output", per_million(s, input * x.completion_ratio), true, mut v)
+    }
+    if x.user_group_ratio != -1.0 {
+        details_plain("User Exclusive Ratio", "${four_decimals(x.user_group_ratio)}x", true, mut v)
+    } else {
+        details_plain("Group Ratio", "${four_decimals(x.group_ratio)}x", true, mut v)
+    }
+    let long = x.cache_creation_tokens_12h > 0
+    if (x.claude || long) && x.cached() {
+        if x.cache_ratio != 1.0 {
+            details_plain("Cache Read", per_million(s, input * x.cache_ratio), true, mut v)
+        }
+        if x.cache_creation_ratio != 1.0 {
+            details_plain(if long { "Cache Write (30m)" } else { "Cache Write" }, per_million(s, input * x.cache_creation_ratio), true, mut v)
+        }
+        if x.cache_creation_ratio_5m != 0.0 {
+            details_plain("Cache Write (5m)", per_million(s, input * x.cache_creation_ratio_5m), true, mut v)
+        }
+        if x.cache_creation_ratio_1h != 0.0 {
+            details_plain("Cache Write (1h)", per_million(s, input * x.cache_creation_ratio_1h), true, mut v)
+        }
+        if x.cache_creation_ratio_12h != 0.0 {
+            details_plain("Cache Write (12h)", per_million(s, input * x.cache_creation_ratio_12h), true, mut v)
+        }
+    }
+    if admin {
+        details_plain("Billing Path", billing_path(x), true, mut v)
+    }
+    details_plain("Total Cost", "${s.log_quota(l.quota)}", true, mut v)
+}
+
+priv fn log_plan(s: State, x: LogExtra, mut v: web.View<Msg>) {
+    if x.subscription_plan_id > 0 {
+        details_plain("Plan", "#${x.subscription_plan_id} ${x.subscription_plan_title}", false, mut v)
+    }
+    if x.subscription_id > 0 {
+        details_plain("Instance", "#${x.subscription_id}", true, mut v)
+    }
+    if x.subscription_pre_consumed >= 0 {
+        details_plain("Pre-consumed", "${s.log_quota(x.subscription_pre_consumed)}", true, mut v)
+    }
+    if x.subscription_post_delta != 0 {
+        details_plain("Post Delta", "${s.log_quota(x.subscription_post_delta)}", true, mut v)
+    }
+    if x.subscription_consumed >= 0 {
+        details_plain("Final Consumed", "${s.log_quota(x.subscription_consumed)}", true, mut v)
+    }
+    if x.subscription_remain >= 0 {
+        details_plain("Remaining", "${s.log_quota(x.subscription_remain)}${if x.subscription_total >= 0 { " / ${s.log_quota(x.subscription_total)}" } else { "" }}", true, mut v)
+    }
+}
+
+pub fn draw_export(s: State, mut v: web.View<Msg>) {
+    let days = s.site.log_max_range_days
+    let from = s.export_from
+    let until = s.export_until
+    let problem = if from > 0 && until > 0 && until < from { "End time must be after start time" } else if from > 0 && std.num.min(until, s.now) - from > days * 86_400 { "The time range cannot exceed $days days" } else { "" }
+    let range = if from > 0 && until > 0 { "${clock_text(s, from, "%Y-%m-%d %H:%M:%S")} ~ ${clock_text(s, until, "%Y-%m-%d %H:%M:%S")}" } else { "Date Range" }
+    let off = s.busy || from == 0 || until == 0 || !problem.is_empty()
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(DIALOG_FORM)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Export logs")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--dialog-content-height: auto;")
+        dialog_head("", "Export logs", "Choose a time range of up to $days days. The other filters on this page also apply.", mut v)
+        box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+            box(mut v, DIALOG_BODY) { v =>
+                box(mut v, "space-y-2") { v =>
+                    v.button { v =>
+                        v.class(DATE_BUTTON)
+                        v.attr("id", "menu-export-dates")
+                        v.attr("type", "button")
+                        v.attr("data-slot", "popover-trigger")
+                        v.attr("aria-label", range)
+                        v.on_click(.OpenMenu(.ExportDates))
+                        icon(mut v, "calendar-days", "24", "text-muted-foreground size-4 shrink-0")
+                        leaf(mut v, "span", "hidden truncate sm:block", range)
+                        leaf(mut v, "span", DATE_SHORT, range)
+                    }
+                    if !problem.is_empty() {
+                        v.p { v =>
+                            v.class("text-destructive text-sm")
+                            v.attr("role", "alert")
+                            v.text(problem)
+                        }
+                    }
+                }
+            }
+        }
+        v.div { v =>
+            v.class(DIALOG_BAR)
+            v.attr("data-slot", "dialog-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.on_click(.CloseDialog)
+                v.text("Cancel")
+            }
+            v.button { v =>
+                v.class(BTN_PRIMARY)
+                v.attr("id", "export-now")
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.disabled(off)
+                v.on_click(.ExportNow)
+                if s.busy {
+                    icon(mut v, "loader-circle", "24", "animate-spin")
+                }
+                v.text("Export")
+            }
+        }
+        v.button { v =>
+            v.class(DIALOG_X)
+            v.attr("type", "button")
+            v.attr("data-slot", "dialog-close")
+            v.on_click(.CloseDialog)
+            icon(mut v, "close", "24", "")
+            leaf(mut v, "span", "sr-only", "Close")
+        }
+    }
+}
