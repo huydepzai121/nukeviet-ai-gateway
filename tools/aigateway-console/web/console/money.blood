@@ -102,6 +102,12 @@ pub fn State.credit(s: State, usd: f64, large: u32) -> str {
     if s.site.purse().coin == Coin.Token { "${std.f64.round(usd * QUOTA_PER_UNIT.to_f64()).to_i64()}" } else { s.billed(usd, large, 4) }
 }
 
+/// What one unit of quota is worth in the shown currency.
+pub fn State.shown_per_unit(s: State) -> f64 {
+    let p = s.site.purse()
+    if p.coin == Coin.Token { 1.0 } else { p.rate / QUOTA_PER_UNIT.to_f64() }
+}
+
 /// What the charts write beside a bar: two decimals always, and never 0.00 for a small amount.
 pub fn State.chart_quota(s: State, quota: f64) -> str {
     let p = s.site.purse()

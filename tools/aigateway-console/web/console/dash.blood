@@ -442,7 +442,7 @@ priv fn chart_box(mut v: web.View<Msg>, body: (mut web.View<Msg>) -> ()) {
 priv fn quota_chart(s: State, mut v: web.View<Msg>) {
     let plot = plot_of(s, false, false, s.dash.step, true, if s.dash.area { 15 } else { 1000 })
     let total = sum_of(s.usage, { r => r.quota }).to_f64()
-    plot.to_dollars()
+    plot.to_shown(s.shown_per_unit())
     box(mut v, "overflow-hidden rounded-lg border") { v =>
         box(mut v, CHART_HEAD) { v =>
             box(mut v, "flex items-center gap-2") { v =>
@@ -474,7 +474,7 @@ priv fn quota_chart(s: State, mut v: web.View<Msg>) {
         chart_box(mut v) { v =>
             if !plot.series.is_empty() {
                 if s.dash.area {
-                    area_lines(s, plot, 26, false, mut v)
+                    area_lines(s, plot, 26, .Shown, mut v)
                 } else {
                     stacked_bars(s, plot, mut v)
                 }
@@ -511,7 +511,7 @@ priv fn calls_chart(s: State, mut v: web.View<Msg>) {
             chart_title(CALL_TITLES[s.dash.calls.to_u64()], if s.dash.calls == 1 && plot.series.is_empty() { "No data available" } else { "" }, mut v)
             if !plot.series.is_empty() {
                 if s.dash.calls == 0 {
-                    area_lines(s, plot, 75, false, mut v)
+                    area_lines(s, plot, 75, .Count, mut v)
                 } else if s.dash.calls == 1 {
                     ring(s, plot, mut v)
                 } else {
@@ -574,7 +574,7 @@ pub fn draw_dash_users(s: State, mut v: web.View<Msg>) {
                     user_chart("User Consumption Trend", mut v) { v =>
                         chart_title("User Consumption Trend", sub, mut v)
                         if !plot.series.is_empty() {
-                            area_lines(s, plot, 97, true, mut v)
+                            area_lines(s, plot, 97, .Quota, mut v)
                         }
                     }
                 }

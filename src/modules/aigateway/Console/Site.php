@@ -64,6 +64,7 @@ final class Site
             'theme' => 'default',
             'footer_html' => $o->get('Footer'),
             'docs_link' => $o->get('general_setting.docs_link'),
+            'site_url' => NV_MY_DOMAIN . NV_BASE_SITEURL,
             'quota_per_unit' => App::QUOTA_PER_UNIT,
             'display_in_currency' => $o->get('general_setting.quota_display_type') !== 'TOKENS',
             'quota_display_type' => $o->get('general_setting.quota_display_type'),

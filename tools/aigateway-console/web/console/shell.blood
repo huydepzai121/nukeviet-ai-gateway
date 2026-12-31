@@ -513,6 +513,7 @@ priv fn draw_sidebar(s: State, mut v: web.View<Msg>) {
                 v.attr("data-sidebar", "sidebar")
                 v.attr("data-slot", "sidebar-inner")
                 draw_nav(s, mut v)
+                draw_ways_out(s, mut v)
                 v.button { v =>
                     v.class(SIDE_RAIL)
                     v.attr("type", "button")
@@ -623,6 +624,55 @@ priv fn draw_nav_item(s: State, item: NavItem, mut v: web.View<Msg>) {
     }
 }
 
+/// The way back to the rest of the NukeViet site, always in sight under the menu.
+priv fn draw_ways_out(s: State, mut v: web.View<Msg>) {
+    if s.site.site_url.is_empty() && s.user.admin_url.is_empty() { return }
+    v.div { v =>
+        v.class("border-sidebar-border flex flex-col gap-2 border-t p-2")
+        v.attr("data-slot", "sidebar-footer")
+        v.attr("data-sidebar", "footer")
+        v.ul { v =>
+            v.class("flex w-full min-w-0 flex-col gap-1")
+            v.attr("data-slot", "sidebar-menu")
+            v.attr("data-sidebar", "menu")
+            way_out(s.site.site_url, "globe", "Main website", mut v)
+            way_out(s.user.admin_url, "shield", "Website admin", mut v)
+        }
+    }
+}
+
+priv fn way_out(url: str, icon_name: str, label: str, mut v: web.View<Msg>) {
+    if url.is_empty() { return }
+    v.li { v =>
+        v.class("group/menu-item relative")
+        v.attr("data-slot", "sidebar-menu-item")
+        v.attr("data-sidebar", "menu-item")
+        v.a(url) { v =>
+            v.class(SIDE_LINK)
+            v.attr("title", label)
+            v.attr("data-slot", "sidebar-menu-button")
+            v.attr("data-sidebar", "menu-button")
+            v.attr("data-size", "default")
+            icon(mut v, icon_name, "24", "shrink-0")
+            leaf(mut v, "span", "min-w-0 flex-1 truncate", label)
+        }
+    }
+}
+
+/// The same as a row of the account menu, which the public pages have as well.
+priv fn way_out_row(url: str, icon_name: str, label: str, mut v: web.View<Msg>) {
+    if url.is_empty() { return }
+    v.a(url) { v =>
+        v.class(MENU_ITEM)
+        v.attr("role", "menuitem")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dropdown-menu-item")
+        v.attr("data-variant", "default")
+        icon(mut v, icon_name, "24", "size-4")
+        v.text(label)
+    }
+}
+
 priv fn draw_nav_sheet(s: State, mut v: web.View<Msg>) {
     v.div { v =>
         v.class(OVERLAY_SHEET)
@@ -644,6 +694,7 @@ priv fn draw_nav_sheet(s: State, mut v: web.View<Msg>) {
         v.attr("style", "--sidebar-width: 17rem;")
         box(mut v, "flex h-full w-full flex-col") { v =>
             draw_nav(s, mut v)
+            draw_ways_out(s, mut v)
         }
         v.button { v =>
             v.class(SHEET_X)
@@ -693,6 +744,11 @@ priv fn draw_account_menu(s: State, mut v: web.View<Msg>) {
             menu_row(.Go(.Wallet), "wallet", "Wallet", false, mut v)
             if s.is_admin() {
                 menu_row(.Go(.Settings(0)), "settings", "System Settings", false, mut v)
+            }
+            if !s.site.site_url.is_empty() || !s.user.admin_url.is_empty() {
+                menu_line(mut v)
+                way_out_row(s.site.site_url, "globe", "Main website", mut v)
+                way_out_row(s.user.admin_url, "shield", "Website admin", mut v)
             }
             menu_line(mut v)
             menu_row(.SignOut, "log-out", "Sign out", true, mut v)

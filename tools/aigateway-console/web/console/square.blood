@@ -211,6 +211,14 @@ priv fn public_header(s: State, mut v: web.View<Msg>) {
                             v.text("About")
                         }
                     }
+                    if !s.site.site_url.is_empty() {
+                        v.a(s.site.site_url) { v =>
+                            // Hẹp hơn thì các mục khác bị cắt chữ
+                            v.class("hidden xl:block $PUB_LINK_OUT")
+                            v.attr("title", "Main website")
+                            v.text("Main website")
+                        }
+                    }
                     leaf(mut v, "div", "bg-border/40 mx-2 h-4 w-px", "")
                     v.button { v =>
                         v.class(LANG_BUTTON)
@@ -334,7 +342,13 @@ priv fn public_nav(s: State, mut v: web.View<Msg>) {
                 for link in public_links(s) {
                     slot += 1
                     let wait = "transition-delay: ${if up { slot * 50 + 50 } else { 0 }}ms;"
-                    if link.on {
+                    if link.here {
+                        v.a(link.path) { v =>
+                            v.class(if up { PUB_NAV_LINK_UP } else { PUB_NAV_LINK })
+                            v.attr("style", wait)
+                            v.text(link.label)
+                        }
+                    } else if link.on {
                         v.a(link.path) { v =>
                             v.class(if up { PUB_NAV_LINK_ON_UP } else { PUB_NAV_LINK_ON })
                             v.attr("style", wait)
@@ -381,7 +395,8 @@ priv fn public_nav(s: State, mut v: web.View<Msg>) {
     }
 }
 
-priv struct PublicLink { path: str, label: str, on: bool, out: bool, msg: Msg }
+/// `out` opens beside this page, `here` leaves the console for the rest of the site.
+priv struct PublicLink { path: str, label: str, on: bool, out: bool, here: bool, msg: Msg }
 
 priv fn public_links(s: State) -> Vec<PublicLink> {
     let out: Vec<PublicLink> = []
@@ -392,7 +407,10 @@ priv fn public_links(s: State) -> Vec<PublicLink> {
     ] {
         if s.hides("nav.$name") { continue }
         let to = if name == "docs" { s.site.docs_link.clone() } else { path.clone() }
-        out.push(PublicLink { path: to, label: label.clone(), on: (name == "pricing" && is_square(s.route)) || (name == "rankings" && s.route == Route.Rankings) || (name == "home" && s.route == Route.Home) || (name == "about" && s.route == Route.About), out: name == "docs", msg })
+        out.push(PublicLink { path: to, label: label.clone(), on: (name == "pricing" && is_square(s.route)) || (name == "rankings" && s.route == Route.Rankings) || (name == "home" && s.route == Route.Home) || (name == "about" && s.route == Route.About), out: name == "docs", here: false, msg })
+    }
+    if !s.site.site_url.is_empty() {
+        out.push(PublicLink { path: s.site.site_url.clone(), label: "Main website", on: false, out: false, here: true, msg: Msg.CloseNav })
     }
     out
 }

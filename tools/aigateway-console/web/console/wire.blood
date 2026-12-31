@@ -33,6 +33,8 @@ pub struct Site {
     pub footer_html: str = ""
     pub demo_site_enabled: bool = false
     pub docs_link: str = "https://docs.newapi.pro"
+    /// The front page of the NukeViet site this console is part of.
+    pub site_url: str = ""
     pub register_enabled: bool = true
     pub password_login_enabled: bool = true
     pub password_register_enabled: bool = true
@@ -193,6 +195,8 @@ pub struct User {
     pub setting: str = ""
     /// Which menu entries they want to see, as JSON.
     pub sidebar_modules: str = ""
+    /// NukeViet's own administration, only sent to its administrators.
+    pub admin_url: str = ""
 }
 
 /// Codes on their way to a new address, and to the old one when there is one.
