@@ -1294,7 +1294,7 @@ priv fn compliance_part(s: State, mut v: web.View<Msg>) {
             v.div { v =>
                 v.class(ALERT_TEXT)
                 v.attr("data-slot", "alert-description")
-                v.text(s.tr("Confirmed at {{time}} by user #{{userId}}").replace("{{time}}", if s.agreed_at == 0 { "-" } else { clock_text(s, s.agreed_at, "%-m/%-d/%Y, %-I:%M:%S %p") }).replace("{{userId}}", s.agreed_by))
+                v.text(s.say("Confirmed at {{time}} by user #{{userId}}", [("time", if s.agreed_at == 0 { "-" } else { clock_text(s, s.agreed_at, "%-m/%-d/%Y, %-I:%M:%S %p") }), ("userId", "${s.agreed_by}")]))
             }
         }
     } else {

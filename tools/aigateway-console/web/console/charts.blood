@@ -107,11 +107,11 @@ priv fn plot_of(s: State, by_user: bool, calls: bool, step: u32, pad: bool, most
     Plot { times, series }
 }
 
-/// Quota as dollars with the four decimals the charts plot.
-pub fn Plot.to_dollars(mut p: Plot) {
+/// Quota as the currency people see, with the four decimals the charts plot.
+pub fn Plot.to_shown(mut p: Plot, per_unit: f64) {
     for i in 0..p.series.len() {
         for k in 0..p.series[i].values.len() {
-            p.series[i].values[k] = std.f64.round(p.series[i].values[k] / QUOTA_PER_UNIT.to_f64() * 10000.0) / 10000.0
+            p.series[i].values[k] = std.f64.round(p.series[i].values[k] * per_unit * 10000.0) / 10000.0
         }
     }
 }
@@ -257,6 +257,23 @@ priv fn plain_labels(marks: [f64]) -> Vec<str> {
     out
 }
 
+/// Marks of a scale in the shown currency: plain for dollars, else with thousands apart and the currency's sign.
+priv fn State.money_labels(s: State, marks: [f64]) -> Vec<str> {
+    match s.site.purse().coin {
+        .Dollar => plain_labels(marks),
+        .Token => {
+            let out: Vec<str> = []
+            for m in marks { out.push(commas(m)) }
+            out
+        },
+        _ => {
+            let out: Vec<str> = []
+            for m in marks { out.push(s.local(m, 2, 6)) }
+            out
+        },
+    }
+}
+
 /// Bars of every model on top of each other, one stack per point in time.
 pub fn stacked_bars(s: State, plot: Plot, mut v: web.View<Msg>) {
     let top = 0.0
@@ -269,7 +286,7 @@ pub fn stacked_bars(s: State, plot: Plot, mut v: web.View<Msg>) {
     }
     let marks = ticks(top)
     let full = marks[marks.len() - 1]
-    chart_frame(s, plain_labels(marks), plot.times, 26, label_gap(s, plot.times), mut v) { v =>
+    chart_frame(s, s.money_labels(marks), plot.times, 26, label_gap(s, plot.times), mut v) { v =>
         for i in 0..plot.times.len() {
             let wide = 90.0 / (plot.times.len().to_f64() + 0.5)
             let base = 0.0
@@ -277,7 +294,7 @@ pub fn stacked_bars(s: State, plot: Plot, mut v: web.View<Msg>) {
                 let tall = one.values[i] / full * 100.0
                 if tall > 0.0 {
                     v.div { v =>
-                        v.attr("title", "${plot.times[i]}\n${one.name}: ${s.chart_quota(one.values[i] * QUOTA_PER_UNIT.to_f64())}")
+                        v.attr("title", "${plot.times[i]}\n${one.name}: ${s.chart_quota(one.values[i] / s.shown_per_unit())}")
                         v.attr("style", "position: absolute; left: ${pct(band_at(i, plot.times.len()) - wide / 2.0)}; width: ${pct(wide)}; bottom: ${pct(base)}; height: ${pct(tall)}; background: ${one.color};")
                     }
                 }
@@ -288,8 +305,12 @@ pub fn stacked_bars(s: State, plot: Plot, mut v: web.View<Msg>) {
     chart_legend(plot, false, mut v)
 }
 
+/// What the numbers of a plot are: a count, plain quota, or amounts in the shown currency.
+@derive(Copy, Eq)
+pub enum Scale { Count, Quota, Shown }
+
 /// One smooth line per name with a faint fill under it.
-pub fn area_lines(s: State, plot: Plot, top_px: i64, money: bool, mut v: web.View<Msg>) {
+pub fn area_lines(s: State, plot: Plot, top_px: i64, scale: Scale, mut v: web.View<Msg>) {
     let top = 0.0
     for one in plot.series {
         for x in one.values {
@@ -298,8 +319,8 @@ pub fn area_lines(s: State, plot: Plot, top_px: i64, money: bool, mut v: web.Vie
     }
     let marks = ticks(top)
     let full = marks[marks.len() - 1]
-    let labels = plain_labels(marks)
-    if money {
+    let labels = if scale == Scale.Shown { s.money_labels(marks) } else { plain_labels(marks) }
+    if scale == Scale.Quota {
         labels = []
         for m in marks {
             labels.push(s.chart_quota(m))
@@ -483,6 +504,23 @@ test "scales end on a round number" {
     assert plain_labels(ticks(2.0)).len() == 5
     let small = plain_labels(ticks(0.0007))
     assert small.len() == 8 && small[7] == "0.0007"
+}
+
+test "the scale of money is in the shown currency" {
+    let s = State {}
+    let plot = Plot { times: ["a"], series: [Series { name: "m", color: "", values: [500_000.0], total: 500_000.0 }] }
+    plot.to_shown(s.shown_per_unit())
+    assert plot.series[0].values[0] == 1.0
+    assert s.money_labels([0.0, 0.5])[1] == "0.5"
+    s.site.quota_display_type = "CUSTOM"
+    s.site.custom_currency_symbol = "₫"
+    s.site.custom_currency_exchange_rate = 26_000.0
+    let own = Plot { times: ["a"], series: [Series { name: "m", color: "", values: [500_000.0], total: 500_000.0 }] }
+    own.to_shown(s.shown_per_unit())
+    assert own.series[0].values[0] == 26_000.0
+    assert s.money_labels([0.0, 10_000.0])[1] == "₫ 10,000"
+    s.site.quota_display_type = "TOKENS"
+    assert s.money_labels([5_000.0])[0] == "5,000"
 }
 
 /// A small line over time with round marks, one per value, coloured by `inks`.

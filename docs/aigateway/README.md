@@ -185,6 +185,7 @@ Một số phiên bản có thay đổi bảng dữ liệu. Module không tự c
 | 5.0.11 | `docs/aigateway/upgrade-5.0.11.sql` | Gói đăng ký, mã đổi thưởng, điểm danh, đơn hàng, liên kết tài khoản, passkey. Chép mã mới rồi chạy ngay |
 | 5.0.12 | `docs/aigateway/upgrade-5.0.12.sql` | Tác vụ, Midjourney, plugin, số lần gửi thông báo. Chép mã mới, chạy ngay, rồi cập nhật rule rewrite |
 | 5.0.13 | `docs/aigateway/upgrade-5.0.13.sql` | Token truy cập, tùy chọn nâng cao của kênh, việc chạy nền. Chép mã mới rồi chạy ngay, sau đó đặt crontab |
+| 5.0.14 | `docs/aigateway/upgrade-5.0.14.sql` | Đổi tên phương thức nạp mặc định từ tiếng Trung sang tên dễ đọc. Tên site đã tự đặt thì giữ nguyên |
 
 Khi lên 5.0.09, hệ số giá bán cũ được nhân sẵn vào giá của từng model và số ưu tiên của nhà cung cấp được đảo lại (số lớn chạy trước). Các bảng cũ `_upstreams`, `_keys`, `_models`, `_logs` được giữ nguyên để đối chiếu, xóa tay khi không cần nữa.
 

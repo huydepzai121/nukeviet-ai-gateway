@@ -181,7 +181,7 @@ class OptionDefaults
         'payment_setting.epay_merchant_private_key' => '',
         'payment_setting.epay_platform_public_key' => '',
         'payment_setting.epay_sign_type' => 'MD5',
-        'PayMethods' => '[{"icon":"SiAlipay","name":"支付宝","type":"alipay"},{"icon":"SiWechat","name":"微信","type":"wxpay"},{"icon":"LuCreditCard","min_topup":"50","name":"自定义1","type":"custom1"}]',
+        'PayMethods' => '[{"icon":"SiAlipay","name":"Alipay","type":"alipay"},{"icon":"SiWechat","name":"WeChat Pay","type":"wxpay"},{"icon":"LuCreditCard","min_topup":"50","name":"Phương thức khác","type":"custom1"}]',
         'perf_metrics_setting.bucket_time' => 'hour',
         'perf_metrics_setting.enabled' => 'true',
         'perf_metrics_setting.flush_interval' => '5',

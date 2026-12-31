@@ -173,6 +173,6 @@ final class Member
                 'sidebar_modules' => $none,
                 'sidebar_settings' => false
             ] : ['sidebar_modules' => $none, 'sidebar_settings' => true]
-        ];
+        ] + ($this->isAdmin() ? ['admin_url' => NV_MY_DOMAIN . NV_BASE_ADMINURL] : []); // Tên thư mục quản trị chỉ quản trị viên được biết
     }
 }

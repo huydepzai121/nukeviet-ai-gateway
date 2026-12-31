@@ -34,7 +34,7 @@ final class App
     /**
      * Bản của module, giao diện hiện ở góc trang. Đổi cùng version.php
      */
-    public const VERSION = '5.0.12';
+    public const VERSION = '5.0.14';
 
     public Members $members;
     public Options $options;
