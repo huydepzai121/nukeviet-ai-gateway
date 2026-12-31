@@ -47,7 +47,7 @@ final class Options
             return (string) $this->crypt->decrypt($value);
         }
         // Một tỷ giá duy nhất cho cả module: usd_rate trong cấu hình
-        if ($name === 'general_setting.custom_currency_exchange_rate') {
+        if ($name === 'general_setting.custom_currency_exchange_rate' or $name === 'USDExchangeRate') {
             return (string) $this->usdRate;
         }
         if ($value === '') {

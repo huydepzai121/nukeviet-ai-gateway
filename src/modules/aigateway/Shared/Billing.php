@@ -14,14 +14,20 @@ if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
 }
 
+use NukeViet\Module\wallet\Shared\Ledger;
+
 /**
  * Số dư và trừ tiền
  *
- * Ba chế độ:
+ * Tiền của thành viên nằm ở một nơi duy nhất là ví của module wallet. Chi phí gọi API cộng dồn vào wallet_pending,
+ * đủ ngưỡng thì ghi một giao dịch trừ tiền vào ví, nên số dư dùng được luôn là số trong ví trừ đi phần đang chờ.
+ *
+ * Hai chế độ:
+ * - wallet: trừ tiền vào ví. Chưa cài module wallet thì không ai gọi được API, tránh dùng mà không tính tiền
  * - none: chỉ đếm token và chi phí, không trừ tiền
- * - balance: số dư riêng của module (bảng _balance), nạp qua VietQR/SePay hoặc admin cộng tay
- * - wallet: dùng số dư của module wallet (bảng {prefix}_wallet_money). Chi phí cộng dồn vào
- *   wallet_pending, đủ ngưỡng thì ghi một giao dịch trừ tiền vào wallet để sổ sách wallet khớp
+ *
+ * Số tiền vào ra của lớp này tính theo tiền của site (cấu hình currency). Ví và wallet_pending luôn là VND, tiền USD
+ * trong ví cũng dùng được, quy đổi theo cấu hình usd_rate.
  */
 class Billing
 {
@@ -30,6 +36,7 @@ class Billing
     private array $config;
     private string $dbPrefix;
     private ?bool $walletReady = null;
+    private ?Ledger $ledger = null;
 
     public function __construct($db, string $table, array $config, string $dbPrefix)
     {
@@ -41,17 +48,25 @@ class Billing
 
     public function mode(): string
     {
-        $mode = $this->config['billing_mode'];
-        if ($mode === 'wallet' and !$this->walletReady()) {
-            return 'none';
-        }
-
-        return in_array($mode, ['none', 'balance', 'wallet'], true) ? $mode : 'none';
+        return $this->config['billing_mode'] === 'none' ? 'none' : 'wallet';
     }
 
     public function currency(): string
     {
-        return $this->mode() === 'wallet' ? 'VND' : $this->config['currency'];
+        return $this->config['currency'] === 'USD' ? 'USD' : 'VND';
+    }
+
+    /**
+     * Một đơn vị tiền của site bằng bao nhiêu VND
+     */
+    private function unit(): float
+    {
+        return $this->currency() === 'USD' ? $this->usdRate() : 1.0;
+    }
+
+    private function usdRate(): float
+    {
+        return max((float) $this->config['usd_rate'], 0.000001);
     }
 
     /**
@@ -65,17 +80,15 @@ class Billing
     }
 
     /**
-     * Có module wallet (bảng _money và _transaction) hay không
+     * Module wallet đã có mã nguồn và đã cài hay chưa
      */
     public function walletReady(): bool
     {
         if ($this->walletReady === null) {
             try {
-                $sth = $this->db->prepare('SHOW TABLES LIKE :t');
-                $t = $this->walletTable() . '_money';
-                $sth->bindParam(':t', $t, \PDO::PARAM_STR);
-                $sth->execute();
-                $this->walletReady = (bool) $sth->fetchColumn();
+                // SHOW TABLES không nhận tham số ràng buộc trên MariaDB, tên bảng chỉ còn a-z, 0-9 và gạch dưới
+                $found = $this->db->query("SHOW TABLES LIKE '" . addcslashes($this->walletTable(), '_') . "\\_money'")->fetchColumn();
+                $this->walletReady = $found !== false && is_file(NV_ROOTDIR . '/modules/wallet/Shared/Ledger.php');
             } catch (\Throwable $e) {
                 $this->walletReady = false;
             }
@@ -85,36 +98,72 @@ class Billing
     }
 
     /**
+     * Sổ của module wallet, nơi duy nhất cộng trừ tiền trong ví
+     */
+    public function ledger(): Ledger
+    {
+        if ($this->ledger === null) {
+            require_once NV_ROOTDIR . '/modules/wallet/Shared/Ledger.php';
+            $this->ledger = new Ledger($this->db, $this->walletTable());
+        }
+
+        return $this->ledger;
+    }
+
+    /**
      * Đảm bảo có dòng số dư
      */
     public function ensureRow(int $userid): void
     {
-        $this->db->exec('INSERT IGNORE INTO ' . $this->table . '_balance (userid, balance, updated_time) VALUES (' . $userid . ', 0, ' . time() . ')');
+        $this->db->exec('INSERT IGNORE INTO ' . $this->table . '_balance (userid, updated_time) VALUES (' . $userid . ', ' . time() . ')');
     }
 
     /**
-     * Thông tin số dư
+     * Thông tin số dư, theo tiền của site
      *
      * @return array balance, total_topup, total_spent, pending
      */
     public function info(int $userid): array
     {
-        $row = $this->db->query('SELECT * FROM ' . $this->table . '_balance WHERE userid=' . $userid)->fetch() ?: [];
-        $info = [
-            'balance' => (float) ($row['balance'] ?? 0),
-            'total_topup' => (float) ($row['total_topup'] ?? 0),
+        $row = $this->db->query('SELECT total_spent, wallet_pending FROM ' . $this->table . '_balance WHERE userid=' . $userid)->fetch() ?: [];
+        $total = $in = 0.0;
+        if ($this->mode() === 'wallet' and $this->walletReady()) {
+            foreach ($this->db->query('SELECT money_unit, money_total, money_in FROM ' . $this->walletTable() . '_money WHERE userid=' . $userid . " AND money_unit IN ('VND', 'USD')")->fetchAll() as $w) {
+                $rate = $w['money_unit'] === 'USD' ? $this->usdRate() : 1.0;
+                $total += (float) $w['money_total'] * $rate;
+                $in += (float) $w['money_in'] * $rate;
+            }
+        }
+        $pending = (float) ($row['wallet_pending'] ?? 0);
+
+        return [
+            'balance' => round(($total - $pending) / $this->unit(), 6),
+            'total_topup' => round($in / $this->unit(), 6),
             'total_spent' => (float) ($row['total_spent'] ?? 0),
-            'pending' => (float) ($row['wallet_pending'] ?? 0)
+            'pending' => round($pending / $this->unit(), 6)
         ];
-        if ($this->mode() === 'wallet') {
-            $sth = $this->db->prepare('SELECT money_total, money_in FROM ' . $this->walletTable() . "_money WHERE userid=" . $userid . " AND money_unit='VND'");
-            $sth->execute();
-            $w = $sth->fetch() ?: ['money_total' => 0, 'money_in' => 0];
-            $info['balance'] = (float) $w['money_total'] - $info['pending'];
-            $info['total_topup'] = (float) $w['money_in'];
+    }
+
+    /**
+     * Tổng của mọi thành viên từng dùng cổng, theo tiền của site
+     *
+     * @return array balance, topup, spent, pending
+     */
+    public function totals(): array
+    {
+        $own = $this->db->query('SELECT SUM(total_spent) AS spent, SUM(wallet_pending) AS pending FROM ' . $this->table . '_balance')->fetch();
+        $sum = ['balance' => 0.0, 'topup' => 0.0];
+        if ($this->walletReady()) {
+            $rate = number_format($this->usdRate(), 6, '.', '');
+            $sum = $this->db->query("SELECT SUM(m.money_total * IF(m.money_unit='USD', " . $rate . ", 1)) AS balance, SUM(m.money_in * IF(m.money_unit='USD', " . $rate . ', 1)) AS topup FROM ' . $this->walletTable() . '_money m INNER JOIN ' . $this->table . "_balance b ON b.userid=m.userid WHERE m.money_unit IN ('VND', 'USD')")->fetch();
         }
 
-        return $info;
+        return [
+            'balance' => ((float) $sum['balance'] - (float) $own['pending']) / $this->unit(),
+            'topup' => (float) $sum['topup'] / $this->unit(),
+            'spent' => (float) $own['spent'],
+            'pending' => (float) $own['pending'] / $this->unit()
+        ];
     }
 
     /**
@@ -134,7 +183,7 @@ class Billing
             return true;
         }
 
-        return $this->available($userid) > (float) $this->config['min_balance'];
+        return $this->walletReady() and $this->available($userid) > (float) $this->config['min_balance'];
     }
 
     /**
@@ -147,64 +196,59 @@ class Billing
         }
         $this->ensureRow($userid);
         $amt = number_format($amount, 4, '.', '');
-        $mode = $this->mode();
-        if ($mode === 'balance') {
-            $this->db->exec('UPDATE ' . $this->table . '_balance SET balance=balance-' . $amt . ', total_spent=total_spent+' . $amt . ', updated_time=' . time() . ' WHERE userid=' . $userid);
-        } elseif ($mode === 'wallet') {
-            $this->db->exec('UPDATE ' . $this->table . '_balance SET wallet_pending=wallet_pending+' . $amt . ', total_spent=total_spent+' . $amt . ', updated_time=' . time() . ' WHERE userid=' . $userid);
-            $pending = (float) $this->db->query('SELECT wallet_pending FROM ' . $this->table . '_balance WHERE userid=' . $userid)->fetchColumn();
-            if ($pending >= max(1.0, (float) $this->config['wallet_settle_amount'])) {
-                $this->settleWallet($userid);
-            }
-        } else {
+        if ($this->mode() === 'none') {
             $this->db->exec('UPDATE ' . $this->table . '_balance SET total_spent=total_spent+' . $amt . ', updated_time=' . time() . ' WHERE userid=' . $userid);
+
+            return;
+        }
+        $this->db->exec('UPDATE ' . $this->table . '_balance SET wallet_pending=wallet_pending+' . number_format($amount * $this->unit(), 4, '.', '') . ', total_spent=total_spent+' . $amt . ', updated_time=' . time() . ' WHERE userid=' . $userid);
+        $pending = (float) $this->db->query('SELECT wallet_pending FROM ' . $this->table . '_balance WHERE userid=' . $userid)->fetchColumn();
+        if ($pending >= max(1.0, (float) $this->config['wallet_settle_amount'])) {
+            $this->settleWallet($userid);
         }
     }
 
     /**
-     * Quyết toán số tiền đang chờ sang module wallet: ghi một giao dịch trừ tiền
-     * (cùng cấu trúc với nukeviet_wallet::update) rồi trừ số dư wallet
+     * Quyết toán số tiền đang chờ sang ví. Trừ phần VND trước, thiếu thì trừ tiếp phần USD, vẫn thiếu thì để ví âm VND
+     * vì dịch vụ đã cung cấp rồi
+     *
+     * @return float Số tiền đã trừ, theo tiền của site
      */
     public function settleWallet(int $userid): float
     {
         if (!$this->walletReady()) {
             return 0.0;
         }
-        $this->db->beginTransaction();
         try {
-            $pending = (float) $this->db->query('SELECT wallet_pending FROM ' . $this->table . '_balance WHERE userid=' . $userid . ' FOR UPDATE')->fetchColumn();
-            $money = round($pending, 2);
-            if ($money <= 0) {
-                $this->db->commit();
+            $money = $this->ledger()->atomic(function () use ($userid) {
+                $pending = (float) $this->db->query('SELECT wallet_pending FROM ' . $this->table . '_balance WHERE userid=' . $userid . ' FOR UPDATE')->fetchColumn();
+                $money = floor($pending);
+                if ($money <= 0) {
+                    return 0.0;
+                }
+                $note = 'AI Gateway: phí sử dụng API';
+                $left = $money;
+                $vnd = floor(max($this->ledger()->total($userid, 'VND'), 0));
+                if ($vnd < $left) {
+                    $usd = min(floor($this->ledger()->total($userid, 'USD') * 100) / 100, ceil(($left - $vnd) / $this->usdRate() * 100) / 100);
+                    if ($usd > 0 and $this->ledger()->move($userid, 'USD', -1, $usd, $note)) {
+                        // Làm tròn lên một xu thì phần dư được bù lại vào lần sau
+                        $left -= round($usd * $this->usdRate(), 4);
+                    }
+                }
+                if ($left >= 1) {
+                    $this->ledger()->move($userid, 'VND', -1, floor($left), $note, [], true);
+                    $left -= floor($left);
+                }
+                $money -= $left;
+                $this->db->exec('UPDATE ' . $this->table . '_balance SET wallet_pending=wallet_pending-' . number_format($money, 4, '.', '') . ' WHERE userid=' . $userid);
+                $this->log($userid, -$money / $this->unit(), 'settle', null, 'Quyết toán sang ví', 0);
 
-                return 0.0;
-            }
-            $wt = $this->walletTable();
-            $this->db->exec('INSERT IGNORE INTO ' . $wt . "_money (userid, created_time, created_userid, status, money_unit, money_in, money_out, money_total, note, tokenkey) VALUES (" . $userid . ', ' . time() . ", 0, 1, 'VND', 0, 0, 0, '', '')");
-            $info = 'AI Gateway: phí sử dụng API';
-            $sth = $this->db->prepare('INSERT INTO ' . $wt . "_transaction (
-                created_time, status, money_unit, money_total, money_net, money_discount, money_revenue,
-                userid, adminid, customer_id, customer_name, customer_email, customer_phone, customer_address, customer_info,
-                transaction_id, transaction_type, transaction_status, transaction_time, transaction_info, transaction_data,
-                payment, provider, tokenkey
-            ) VALUES (
-                " . time() . ", -1, 'VND', :m1, :m2, 0, :m3, " . $userid . ', 0, ' . $userid . ", '', '', '', '', '', '', -1, 4,
-                " . time() . ", :info, '', '', '', ''
-            )");
-            $sth->bindValue(':m1', $money);
-            $sth->bindValue(':m2', $money);
-            $sth->bindValue(':m3', $money);
-            $sth->bindValue(':info', $info, \PDO::PARAM_STR);
-            $sth->execute();
-            $m = number_format($money, 2, '.', '');
-            $this->db->exec('UPDATE ' . $wt . '_money SET money_out=money_out+' . $m . ', money_total=money_total-' . $m . ' WHERE userid=' . $userid . " AND money_unit='VND'");
-            $this->db->exec('UPDATE ' . $this->table . '_balance SET wallet_pending=wallet_pending-' . $m . ' WHERE userid=' . $userid);
-            $this->db->commit();
-            $this->log($userid, -$money, 'settle', null, 'Quyết toán sang ví', 0);
+                return $money;
+            });
 
-            return $money;
+            return round($money / $this->unit(), 6);
         } catch (\Throwable $e) {
-            $this->db->rollBack();
             trigger_error($e->getMessage(), E_USER_WARNING);
 
             return 0.0;
@@ -212,49 +256,46 @@ class Billing
     }
 
     /**
-     * Cộng hoặc trừ tiền (nạp tiền, admin điều chỉnh)
+     * Cộng hoặc trừ tiền trong ví (quà tặng, quản trị điều chỉnh)
      *
      * @param string|null $ref Mã giao dịch ngoài, trùng thì bỏ qua (chống cộng hai lần)
      * @return bool true nếu đã ghi nhận
      */
     public function credit(int $userid, float $amount, string $type, ?string $ref, string $note, int $adminId = 0): bool
     {
-        if ($amount == 0.0) {
+        return $this->creditVnd($userid, $amount * $this->unit(), $type, $ref, $note, $adminId);
+    }
+
+    /**
+     * Như credit() nhưng số tiền là VND
+     */
+    public function creditVnd(int $userid, float $amount, string $type, ?string $ref, string $note, int $adminId = 0): bool
+    {
+        $amount = round($amount);
+        if ($amount == 0.0 or !$this->walletReady()) {
             return false;
         }
         $this->ensureRow($userid);
-        $amt = number_format($amount, 4, '.', '');
-        $this->db->beginTransaction();
         try {
-            if ($ref !== null) {
-                $sth = $this->db->prepare('SELECT id FROM ' . $this->table . '_transactions WHERE ref=:ref');
-                $sth->bindParam(':ref', $ref, \PDO::PARAM_STR);
-                $sth->execute();
-                if ($sth->fetchColumn()) {
-                    $this->db->rollBack();
-
+            return $this->ledger()->atomic(function () use ($userid, $amount, $type, $ref, $note, $adminId) {
+                // Khóa dòng của thành viên để hai yêu cầu cùng mã không cùng lọt qua bước kiểm tra
+                $this->db->query('SELECT userid FROM ' . $this->table . '_balance WHERE userid=' . $userid . ' FOR UPDATE')->fetch();
+                if ($ref !== null) {
+                    $sth = $this->db->prepare('SELECT id FROM ' . $this->table . '_transactions WHERE ref=:ref');
+                    $sth->bindParam(':ref', $ref, \PDO::PARAM_STR);
+                    $sth->execute();
+                    if ($sth->fetchColumn()) {
+                        return false;
+                    }
+                }
+                if (!$this->ledger()->move($userid, 'VND', $amount > 0 ? 1 : -1, abs($amount), 'AI Gateway: ' . $note, ['adminid' => $adminId])) {
                     return false;
                 }
-            }
-            if ($this->mode() === 'wallet') {
-                // Cộng thẳng vào ví (giao dịch nạp ngoài module wallet)
-                $wt = $this->walletTable();
-                $this->db->exec('INSERT IGNORE INTO ' . $wt . "_money (userid, created_time, created_userid, status, money_unit, money_in, money_out, money_total, note, tokenkey) VALUES (" . $userid . ', ' . time() . ", 0, 1, 'VND', 0, 0, 0, '', '')");
-                if ($amount > 0) {
-                    $this->db->exec('UPDATE ' . $wt . '_money SET money_in=money_in+' . $amt . ', money_total=money_total+' . $amt . ' WHERE userid=' . $userid . " AND money_unit='VND'");
-                } else {
-                    $abs = number_format(-$amount, 4, '.', '');
-                    $this->db->exec('UPDATE ' . $wt . '_money SET money_out=money_out+' . $abs . ', money_total=money_total-' . $abs . ' WHERE userid=' . $userid . " AND money_unit='VND'");
-                }
-            } else {
-                $this->db->exec('UPDATE ' . $this->table . '_balance SET balance=balance+' . $amt . ($amount > 0 ? ', total_topup=total_topup+' . $amt : '') . ', updated_time=' . time() . ' WHERE userid=' . $userid);
-            }
-            $this->log($userid, $amount, $type, $ref, $note, $adminId);
-            $this->db->commit();
+                $this->log($userid, $amount / $this->unit(), $type, $ref, $note, $adminId);
 
-            return true;
+                return true;
+            });
         } catch (\Throwable $e) {
-            $this->db->rollBack();
             trigger_error($e->getMessage(), E_USER_WARNING);
 
             return false;

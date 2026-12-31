@@ -1,0 +1,49 @@
+/**
+ * NukeViet Content Management System
+ * @version 5.x
+ * @author VINADES.,JSC <contact@vinades.vn>
+ * @copyright (C) 2018-2026 VINADES.,JSC. All rights reserved
+ * @license GNU/GPL version 2 or any later version
+ * @see https://github.com/nukeviet/module-wallet Module wallet 4.6.00, chỉnh cho NukeViet 5
+ */
+
+.mw250 {
+    max-width: 250px;
+}
+
+.text-nowrap {
+    white-space: nowrap!important;
+}
+
+.mb-0 {
+    margin-bottom: 0!important;
+}
+
+.help-block-wallet {
+    margin-bottom: 0;
+    margin-top: 5px;
+    display: block;
+}
+.alert-inline {
+    margin-bottom: 0;
+}
+.form-creat-account {
+    max-width: 400px;
+    margin: 0 auto;
+    display: block;
+}
+.form-creat-account .control-label {
+    display: block;
+    text-align: center;
+}
+.display-inline-block {
+    display: inline-block;
+}
+
+.cfg-msys .cfg-msys-item {
+    margin-bottom: 10px;
+}
+
+.exchange-row > .form-group:last-child {
+    margin-bottom: 0;
+}

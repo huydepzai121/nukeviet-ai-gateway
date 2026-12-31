@@ -29,8 +29,7 @@ Module cổng API AI cho NukeViet 5 (nhánh `nukeviet5.0`). Thành viên site t�
 - Ghi nhật ký từng request: token vào, ra, cache ghi, cache đọc, chi phí gốc (USD) và giá bán, độ trễ, upstream đã dùng.
 - Bảng giá theo model (USD trên 1 triệu token), tỷ giá quy đổi và hệ số lợi nhuận.
 - Ba chế độ tính tiền:
-  - `balance`: số dư riêng của module, nạp bằng chuyển khoản.
-  - `wallet`: trừ vào module Ví tiền (`wallet`) của NukeViet nếu site đã cài.
+  - `wallet` (mặc định): tiền nằm trong ví của module wallet, nạp vào và trừ ra đều qua ví. Chưa cài module wallet thì không gọi được API.
   - `none`: không tính tiền, chỉ thống kê.
 - Tặng tiền dùng thử khi thành viên tạo khóa đầu tiên (tùy chọn).
 
@@ -141,6 +140,7 @@ Một số phiên bản có thay đổi bảng dữ liệu. Chạy file SQL tư�
 | 5.0.05 | `docs/aigateway/upgrade-5.0.05.sql` | Loại model và giá mỗi đơn vị trong bảng giá, cột số đơn vị trong nhật ký |
 | 5.0.06 | `docs/aigateway/upgrade-5.0.06.sql` | Cột token Google Cloud của upstream, cấu hình thử lại và model dự phòng |
 | 5.0.07 | `docs/aigateway/upgrade-5.0.07.sql` | Bảng cài đặt, thành viên, phiên và mã dùng một lần của console |
+| 5.0.08 | `docs/aigateway/upgrade-5.0.08.sql` | Chuyển số dư cũ sang ví của module wallet. Phải chép mã mới và cài module wallet trước rồi mới chạy |
 
 Trong file, đổi `nv5_aigateway` nếu site dùng tiền tố bảng hoặc tên module khác.
 
@@ -149,14 +149,20 @@ Trong file, đổi `nv5_aigateway` nếu site dùng tiền tố bảng hoặc t�
 1. **Cấu hình**: chọn chế độ tính tiền, đơn vị tiền và tỷ giá USD, hệ số lợi nhuận, nhóm thành viên được dùng, giới hạn mặc định cho khóa mới, số lần thử và thời gian tạm nghỉ upstream lỗi.
 2. **Nhà cung cấp**: thêm từng upstream với base URL và khóa API. Ô "Model phục vụ" mỗi dòng một model, dạng `tên-khách=tên-upstream` khi cần đổi tên. Khóa API được mã hóa trước khi lưu.
 3. **Model và giá**: khai báo model cho khách thấy, giá vào, giá ra, giá cache theo USD trên 1 triệu token. Model chưa khai báo sẽ bị từ chối, trừ khi bật "Cho phép model chưa có trong bảng giá" (khi đó tính 0 đồng).
-4. **Nạp tiền** (chế độ `balance`): nhập ngân hàng, số tài khoản, tên chủ tài khoản, số tiền tối thiểu, tối đa. Trên SePay, tạo webhook trỏ tới:
+4. **Nạp tiền** bằng mã chuyển khoản ở trang nạp tiền của module, không bắt buộc: nhập ngân hàng, số tài khoản, tên chủ tài khoản, số tiền tối thiểu, tối đa. Trên SePay, tạo webhook trỏ tới:
 
    ```
    https://domain/v1/webhook/sepay
    ```
 
    Kiểu xác thực "API Key", rồi dán cùng khóa đó vào ô "SePay API key" trong trang Cấu hình. SePay gửi header `Authorization: Apikey <khóa>`; module so khớp nội dung chuyển khoản (tiền tố mặc định `AIGW`) và số tiền.
-5. Chế độ `wallet`: cài module Ví tiền của NukeViet trước, nhập tên module ví trong Cấu hình. Chi phí dồn lại và được trừ vào ví mỗi khi đủ ngưỡng đã đặt.
+5. **Module wallet** đi kèm trong bản này (`src/modules/wallet`, chỉnh từ bản 4.6 của VINADES cho NukeViet 5):
+   - Cài trong Quản lý module trước khi dùng cổng API. Cài lại module wallet sẽ tạo lại bảng và mất hết số dư.
+   - Bật và nhập khóa các cổng trong Quản trị, Wallet, Cổng thanh toán. Cổng nào bật thì hiện ở trang Ví của console.
+   - SePay: webhook trỏ tới `https://domain/sepay-webhooks.php`, chứng thực bằng API Key.
+   - VNPay: địa chỉ IPN là `https://domain/index.php?language=vi&nv=wallet&op=ipn&payment=vnpay`.
+   - Phí gọi API dồn lại, đủ ngưỡng đặt trong Cấu hình thì ghi một giao dịch trừ vào ví. Trừ phần VND trước, thiếu thì trừ tiếp phần USD theo tỉ giá trong Cấu hình.
+   - Giá bán một đô la số dư ở trang Ví của console là mục `Price`, tính bằng VND.
 
 ## Danh mục nhà cung cấp
 
@@ -385,7 +391,7 @@ Trước khi chạy, thêm các upstream sau trong trang Nhà cung cấp (khóa 
 | Mock Bedrock | AWS Bedrock | `http://127.0.0.1:9100` | 10 | `claude-3-haiku=anthropic.claude-3-haiku-20240307-v1:0` |
 | Mock chậm | Tương thích OpenAI | `http://127.0.0.1:9100/slow/v1` | 10 | `mock-slow=mock-gpt` |
 
-Rồi khai báo giá cho các model `mock-gpt`, `mock-claude`, `mock-slow`, `gpt-4o-mini`, `claude-3-5-sonnet`, `claude-3-haiku`, bật chế độ `balance`, nhập SePay API key `test-sepay-secret` và một tài khoản ngân hàng giả. Bộ kiểm thử kiểm tra: xác thực khóa, ma trận 3 chuẩn client × 3 loại upstream có và không stream, tool calling 4 chiều, count_tokens, đổi tên model, ký SigV4, chuyển upstream khi lỗi 503 và lỗi đầu luồng, tính phí chính xác, giới hạn rpm, đồng thời, model được phép, hạn mức ngày, khóa và mở khóa, webhook SePay (sai khóa, đúng khóa, gửi lặp).
+Rồi khai báo giá cho các model `mock-gpt`, `mock-claude`, `mock-slow`, `gpt-4o-mini`, `claude-3-5-sonnet`, `claude-3-haiku`, cài module wallet, bật chế độ `wallet`, đặt rpm và số yêu cầu đồng thời mặc định bằng 0, nhập SePay API key `test-sepay-secret` và một tài khoản ngân hàng giả. Bộ kiểm thử kiểm tra: xác thực khóa, ma trận 3 chuẩn client × 3 loại upstream có và không stream, tool calling 4 chiều, count_tokens, đổi tên model, ký SigV4, chuyển upstream khi lỗi 503 và lỗi đầu luồng, tính phí chính xác, giới hạn rpm, đồng thời, model được phép, hạn mức ngày, khóa và mở khóa, webhook SePay (sai khóa, đúng khóa, gửi lặp).
 
 Kết quả trên NukeViet 5 cài thử: **47/47 bài đạt**.
 

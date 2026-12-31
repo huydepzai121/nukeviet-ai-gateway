@@ -29,7 +29,7 @@ final class App
     /**
      * Bản của module, giao diện hiện ở góc trang. Đổi cùng version.php
      */
-    public const VERSION = '5.0.07';
+    public const VERSION = '5.0.08';
 
     public Members $members;
     public Sessions $sessions;
@@ -67,6 +67,21 @@ final class App
     public function toQuota(float $amount): int
     {
         return (int) round($amount / ($this->billing->currency() === 'USD' ? 1 : $this->usdRate) * self::QUOTA_PER_UNIT);
+    }
+
+    /**
+     * Số quota viết theo loại tiền mà site hiển thị
+     */
+    public function shownQuota(int $quota): string
+    {
+        [$sign, $rate] = match ($this->options->get('general_setting.quota_display_type')) {
+            'TOKENS' => ['', 0.0],
+            'CNY' => ['¥', $this->options->float('USDExchangeRate')],
+            'CUSTOM' => [trim($this->options->get('general_setting.custom_currency_symbol')) ?: '¤', $this->options->float('general_setting.custom_currency_exchange_rate')],
+            default => ['＄', 1.0]
+        };
+
+        return $rate == 0.0 ? $quota . ' quota points' : $sign . number_format($quota / self::QUOTA_PER_UNIT * $rate, 6, '.', '');
     }
 
     /**
@@ -128,11 +143,20 @@ final class App
 
         $account = new Account($this, $me);
         $twoStep = new TwoStep($this);
+        $funds = new Funds($this);
         $own = match ($route) {
             'GET /api/user/self' => fn () => Reply::data($me->profile()),
             'PUT /api/user/self' => fn () => $account->update(),
             'PUT /api/user/setting' => fn () => $account->saveWishes(),
             'GET /api/user/aff' => fn () => Reply::data($this->members->affCode($me)),
+            'GET /api/user/topup/info' => fn () => $funds->info(),
+            'GET /api/user/topup/self' => fn () => $funds->orders($me),
+            'GET /api/user/topup' => fn () => $me->isAdmin() ? $funds->orders(null) : Reply::forbidden(),
+            'POST /api/user/topup/complete' => fn () => $me->isAdmin() ? $funds->complete($me) : Reply::forbidden(),
+            'POST /api/user/amount' => fn () => $funds->quote($me),
+            'POST /api/user/pay' => fn () => $funds->pay($me),
+            'POST /api/user/aff_transfer' => fn () => $funds->takeRewards($me),
+            'POST /api/option/payment_compliance' => fn () => $funds->agree($me),
             'GET /api/user/sessions' => fn () => Reply::data($this->sessions->list($me)),
             'POST /api/user/sessions/revoke-others' => fn () => Reply::data(['revoked' => $this->sessions->endOthers($me->id, $this->sessions->sid())]),
             'GET /api/user/oauth/bindings' => fn () => Reply::data([]),

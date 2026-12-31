@@ -32,7 +32,9 @@ if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST' || $nv
             nv_jsonOutput(['status' => 'error', 'input' => 'amount', 'mess' => $nv_Lang->getModule('amount_invalid')]);
         }
         $note = nv_substr($nv_Request->get_title('note', 'post', ''), 0, 250);
-        $aigw_billing->credit((int) $user['userid'], $amount, 'admin', null, $note, (int) $admin_info['userid']);
+        if (!$aigw_billing->credit((int) $user['userid'], $amount, 'admin', null, $note, (int) $admin_info['userid'])) {
+            nv_jsonOutput(['status' => 'error', 'input' => 'amount', 'mess' => $nv_Lang->getModule('dep_failed')]);
+        }
         nv_insert_logs(NV_LANG_DATA, $module_name, 'Adjust balance', $user['username'] . ' ' . $amount, $admin_info['userid']);
         nv_jsonOutput(['status' => 'success', 'mess' => $nv_Lang->getModule('adjust_done'), 'refresh' => 1]);
     }
@@ -70,7 +72,7 @@ $params = $q !== '' ? [':q' => '%' . $db->dblikeescape($q) . '%'] : [];
 
 if ($tab === 'balances') {
     $sqlFrom = ' FROM ' . $aigw_table . '_balance b LEFT JOIN ' . NV_USERS_GLOBALTABLE . ' u ON u.userid=b.userid' . $userWhere;
-    $order = ' ORDER BY b.balance DESC';
+    $order = ' ORDER BY b.total_spent DESC, b.userid';
     $select = 'SELECT b.*, u.username, u.email';
 } elseif ($tab === 'transactions') {
     $sqlFrom = ' FROM ' . $aigw_table . '_transactions t LEFT JOIN ' . NV_USERS_GLOBALTABLE . ' u ON u.userid=t.userid LEFT JOIN ' . NV_USERS_GLOBALTABLE . ' a ON a.userid=t.admin_id' . $userWhere;
@@ -87,8 +89,14 @@ $num_items = (int) $sth->fetchColumn();
 $sth = $db->prepare($select . $sqlFrom . $order . ' LIMIT ' . $per_page . ' OFFSET ' . (($page - 1) * $per_page));
 $sth->execute($params);
 $rows = $sth->fetchAll();
-
-$sum = $db->query('SELECT SUM(balance) AS balance, SUM(total_topup) AS topup, SUM(total_spent) AS spent, SUM(wallet_pending) AS pending FROM ' . $aigw_table . '_balance')->fetch();
+if ($tab === 'balances') {
+    foreach ($rows as &$row) {
+        $info = $aigw_billing->info((int) $row['userid']);
+        $row = ['balance' => $info['balance'], 'total_topup' => $info['total_topup'], 'wallet_pending' => $info['pending']] + $row;
+    }
+    unset($row);
+}
+$sum = $aigw_billing->totals();
 
 $tpl = nv_aigw_admin_tpl('billing.tpl');
 $tpl->assign('TAB', $tab);

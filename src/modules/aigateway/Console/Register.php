@@ -265,6 +265,7 @@ final class Register
         if ($inviter) {
             $this->app->sql->exec('UPDATE ' . $this->app->table . '_members SET aff_count=aff_count+1 WHERE userid=?', [$inviter]);
         }
+        (new Funds($this->app))->welcome($userid, $inviter);
         if (!str_ends_with($email, Member::NO_EMAIL)) {
             nv_sendmail_template_async(['users', Emails::NEW_INFO], [[
                 'to' => $email,
