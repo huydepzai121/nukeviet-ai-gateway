@@ -1,0 +1,203 @@
+/// JSON in and out of the machine.
+namespace js
+
+priv struct Feed { at: u64 }
+
+pub fn Machine.parse_json(mut m: Machine, text: str) -> Val fails { Halt } {
+    let bytes = std.bytes.of_str(text)
+    let f = Feed { at: 0 }
+    m.tick(bytes.len() / 16)?
+    let v = m.json_value(bytes, mut f, 0)?
+    skip_blank(bytes, mut f)
+    if f.at < bytes.len() { fail m.bad_json(bytes, f.at) }
+    m.check_size()?
+    v
+}
+
+priv fn skip_blank(b: [u8], mut f: Feed) { while f.at < b.len() && (b[f.at] == ' ' || b[f.at] == '\n' || b[f.at] == '\t' || b[f.at] == '\r') { f.at += 1 } }
+
+pub fn Machine.bad_json(mut m: Machine, b: [u8], at: u64) -> Halt {
+    if at >= b.len() { return m.throw("SyntaxError", "Unexpected end of JSON input") }
+    let (c, _) = char_at(b, at)
+    m.throw("SyntaxError", "Unexpected token '${char_text(c)}' in JSON at position $at")
+}
+
+pub fn Machine.json_text(mut m: Machine, b: [u8], mut f: Feed) -> str fails { Halt } {
+    f.at += 1
+    let from = f.at
+    let out = ""
+    loop {
+        if f.at >= b.len() || b[f.at] < 32 { fail m.bad_json(b, f.at) }
+        let c = b[f.at]
+        if c == '"' { out.push(std.text.from_utf8_lossy(b[from..f.at])); f.at += 1; return out }
+        if c != '\\' { f.at += 1; continue }
+        out.push(std.text.from_utf8_lossy(b[from..f.at]))
+        if f.at + 1 >= b.len() { fail m.bad_json(b, b.len()) }
+        let e = b[f.at + 1]
+        f.at += 2
+        match e {
+            'n' => out.push("\n"), 't' => out.push("\t"), 'r' => out.push("\r"), '"' => out.push("\""), '\\' => out.push("\\"), '/' => out.push("/"),
+            'b' => std.text.push_scalar(mut out, 8), 'f' => std.text.push_scalar(mut out, 12),
+            'u' => {
+                let v = four(b, f.at)
+                if v == NONE { fail m.bad_json(b, f.at) }
+                f.at += 4
+                if v >= 0xd800 && v < 0xdc00 && f.at + 1 < b.len() && b[f.at] == '\\' && b[f.at + 1] == 'u' {
+                    let low = four(b, f.at + 2)
+                    if low != NONE && low >= 0xdc00 && low < 0xe000 { v = 0x10000 + (v - 0xd800) * 0x400 + (low - 0xdc00); f.at += 6 }
+                }
+                out.push(char_text(v.to_u32()))
+            }
+            _ => fail m.bad_json(b, f.at - 1),
+        }
+        from = f.at
+    }
+}
+
+priv fn four(b: [u8], at: u64) -> u64 {
+    if at + 4 > b.len() { return NONE }
+    let v: u64 = 0
+    for i in 0..4 { let d = hex_of(b[at + i].to_u32()); if d == 99 { return NONE }; v = v * 16 + d.to_u64() }
+    v
+}
+
+pub fn Machine.json_value(mut m: Machine, b: [u8], mut f: Feed, deep: u64) -> Val fails { Halt } {
+    if deep > 500 { fail m.throw("SyntaxError", "JSON is nested too deeply") }
+    skip_blank(b, mut f)
+    if f.at >= b.len() { fail m.bad_json(b, f.at) }
+    let c = b[f.at]
+    if c == '{' {
+        let out = m.plain()
+        let .Obj(id) = out else { return out }
+        f.at += 1
+        skip_blank(b, mut f)
+        if f.at < b.len() && b[f.at] == '}' { f.at += 1; return out }
+        loop {
+            skip_blank(b, mut f)
+            if f.at >= b.len() || b[f.at] != '"' { fail m.bad_json(b, f.at) }
+            let name = m.json_text(b, mut f)?
+            let name = m.texts.atom(name)
+            skip_blank(b, mut f)
+            if f.at >= b.len() || b[f.at] != ':' { fail m.bad_json(b, f.at) }
+            f.at += 1
+            let v = m.json_value(b, mut f, deep + 1)?
+            m.put(id, name, v)
+            skip_blank(b, mut f)
+            if f.at >= b.len() { fail m.bad_json(b, f.at) }
+            f.at += 1
+            if b[f.at - 1] == '}' { return out }
+            if b[f.at - 1] != ',' { fail m.bad_json(b, f.at - 1) }
+        }
+    }
+    if c == '[' {
+        let items: Vec<Val> = []
+        f.at += 1
+        skip_blank(b, mut f)
+        if f.at < b.len() && b[f.at] == ']' { f.at += 1; return m.array(move items) }
+        loop {
+            items.push(m.json_value(b, mut f, deep + 1)?)
+            skip_blank(b, mut f)
+            if f.at >= b.len() { fail m.bad_json(b, f.at) }
+            f.at += 1
+            if b[f.at - 1] == ']' { m.check_size()?; return m.array(move items) }
+            if b[f.at - 1] != ',' { fail m.bad_json(b, f.at - 1) }
+        }
+    }
+    if c == '"' { let t = m.json_text(b, mut f)?; return if t.len() < 24 { .Str(m.texts.atom(t)) } else { m.str(t) } }
+    let words: Vec<(str, Val)> = [("true", .Bool(true)), ("false", .Bool(false)), ("null", .Null)]
+    for (word, v) in words { let w = std.bytes.of_str(word); if f.at + w.len() <= b.len() && b[f.at..f.at + w.len()].eq(w) { f.at += w.len(); return v } }
+    let from = f.at
+    if b[f.at] == '-' { f.at += 1 }
+    while f.at < b.len() && (is_digit(b[f.at]) || b[f.at] == '.' || b[f.at] == 'e' || b[f.at] == 'E' || b[f.at] == '+' || b[f.at] == '-') { f.at += 1 }
+    let t = std.text.from_utf8_lossy(b[from..f.at])
+    let digits = if t.starts_with("-") { t[1..t.len()].clone() } else { t.clone() }
+    if digits.is_empty() || !is_digit(digits.byte(0)) || digits.ends_with(".") || (digits.len() > 1 && digits.byte(0) == '0' && is_digit(digits.byte(1))) { fail m.bad_json(b, from) }
+    let x = number_of(t)
+    if x.is_nan() { fail m.bad_json(b, from) }
+    .Num(x)
+}
+
+/// A text between quotes.
+pub fn push_quoted(mut out: str, t: str) {
+    out.push("\"")
+    let bytes = std.bytes.of_str(t)
+    let from: u64 = 0
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        if c >= 32 && c != '"' && c != '\\' { continue }
+        out.push(std.text.from_utf8_lossy(bytes[from..i]))
+        from = i + 1
+        match c { '"' => out.push("\\\""), '\\' => out.push("\\\\"), '\n' => out.push("\\n"), '\t' => out.push("\\t"), '\r' => out.push("\\r"), 8 => out.push("\\b"), 12 => out.push("\\f"), _ => { out.push("\\u00"); out.push(lower(HEX[(c / 16).to_u64()])); out.push(lower(HEX[(c % 16).to_u64()])) } }
+    }
+    out.push(std.text.from_utf8_lossy(bytes[from..bytes.len()]))
+    out.push("\"")
+}
+
+priv struct Writer { out: str, step: str, only: Vec<u64>, asked: bool, by: Val, open: Vec<u64> }
+
+/// A value as `JSON.stringify` writes it; nothing for what JSON can't hold.
+pub fn Machine.write_json(mut m: Machine, v: Val, by: Val, space: Val, p: Program) -> Option<str> fails { Halt } {
+    let w = Writer { out: "", step: "", only: [], asked: false, by: .Undef, open: [] }
+    if space is .Num(n) { for i in 0..std.num.min(n.max(0.0).to_u64(), 10) { w.step.push(" ") } }
+    if space is .Str(s) { w.step = m.word(s) }
+    if by is .Obj(id) { if m.objects[id].class == .Array { w.asked = true; for x in m.listed(by)? { w.only.push(m.key(x)?) } } else if m.type_of(by) == "function" { w.by = by } }
+    if m.json_put(p, mut w, v, A_EMPTY, .Undef)? { .Some(w.out.clone()) } else { .None }
+}
+
+/// The text a value has as JSON, `null` for nothing.
+pub fn Machine.json_of(mut m: Machine, v: Val, p: Program) -> str fails { Halt } { m.write_json(v, .Undef, .Undef, p)? ?? "null" }
+
+priv fn Writer.line(mut w: Writer) { if !w.step.is_empty() { w.out.push("\n"); for i in 0..w.open.len() { w.out.push(w.step.clone()) } } }
+
+pub fn Machine.json_put(mut m: Machine, p: Program, mut w: Writer, given: Val, name: u64, holder: Val) -> bool fails { Halt } {
+    let v = given
+    if !(w.by is .Undef) { v = m.call(p, w.by, holder, [.Str(name), v])? }
+    if v is .Obj(id) { let a = m.texts.atom("toJSON"); if m.own(id, a) is .Some(f) { if m.type_of(f) == "function" { v = m.call(p, f, v, [.Str(name)])? } } }
+    m.tick(2)?
+    if w.out.len() > 128_000_000 { fail Halt { why: .TooBig } }
+    match v {
+        .Undef | .Unset => return false,
+        .Null => w.out.push("null"),
+        .Bool(b) => w.out.push(if b { "true" } else { "false" }),
+        .Num(n) => w.out.push(if n.is_finite() { number_text(n) } else { "null" }),
+        .Str(s) => push_quoted(mut w.out, m.text(s)),
+        .Obj(id) => {
+            let class = m.objects[id].class
+            if class == .Func || class == .Native || class == .Bound { return false }
+            if w.open.contains(id) { fail m.wrong("Converting circular structure to JSON") }
+            if w.open.len() > 500 { fail Halt { why: .TooDeep } }
+            w.open.push(id)
+            if class == .Array {
+                let n = m.objects[id].items.len()
+                w.out.push("[")
+                for i in 0..n {
+                    if i > 0 { w.out.push(",") }
+                    w.line()
+                    let key = if w.by is .Undef { A_EMPTY } else { m.texts.atom("$i") }
+                    if !m.json_put(p, mut w, m.item(id, i), key, v)? { w.out.push("null") }
+                }
+                let _ = try w.open.pop()
+                if n > 0 { w.line() }
+                w.out.push("]")
+                return true
+            }
+            w.out.push("{")
+            let any = false
+            let names = if class == .Map || class == .Set || class == .Regex { [] } else if w.asked { w.only.clone() } else { m.names(v) }
+            for a in names {
+                let x = m.get(v, a)?
+                if w.asked && !m.has(id, a) { continue }
+                let before = w.out.len()
+                if any { w.out.push(",") }
+                w.line()
+                push_quoted(mut w.out, m.text(a))
+                w.out.push(if w.step.is_empty() { ":" } else { ": " })
+                if m.json_put(p, mut w, x, a, v)? { any = true } else { w.out = w.out[0..before].clone() }
+            }
+            let _ = try w.open.pop()
+            if any { w.line() }
+            w.out.push("}")
+        }
+    }
+    true
+}

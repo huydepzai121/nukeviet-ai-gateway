@@ -1,0 +1,141 @@
+/// Time ranges of the log pages, and which columns their tables show.
+namespace console
+
+pub const DATE_PRESETS: [str; 5] = ["Today", "7 Days", "This week", "30 Days", "Current month"]
+
+/// Days from 1970-01-01 to a date.
+pub fn day_number(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = y / 400
+    let of_era = y - era * 400
+    let of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1
+    era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468
+}
+
+/// Seconds since 1970 for the value of a date field such as `2026-12-29T08:30:00`, read as local time; 0 for anything else.
+pub fn State.moment(s: State, text: str) -> i64 {
+    if text.len() < 16 { return 0 }
+    let seconds = if text.len() >= 19 { digits_at(text, 17, 19) } else { 0 }
+    let day = day_number(digits_at(text, 0, 4), digits_at(text, 5, 7), digits_at(text, 8, 10))
+    if day <= 0 { return 0 }
+    day * 86_400 + digits_at(text, 11, 13) * 3600 + digits_at(text, 14, 16) * 60 + seconds - s.tz_min * 60
+}
+
+priv fn digits_at(text: str, from: u64, until: u64) -> i64 { std.num.parse_i64(text[from..until]) ?? 0 }
+
+/// Midnight of a local day.
+priv fn State.midnight(s: State, day: i64) -> i64 { day * 86_400 - s.tz_min * 60 }
+
+/// The first and last second of preset `n`.
+pub fn State.preset_range(s: State, n: u64) -> (i64, i64) {
+    let day = (s.now + s.tz_min * 60) / 86_400
+    match n {
+        0 => (s.midnight(day), s.midnight(day + 1) - 1),
+        1 => (s.midnight(day - 6), s.midnight(day + 1) - 1),
+        // Weeks start on Sunday; 1970-01-01 was a Thursday.
+        2 => (s.midnight(day - (day + 4) % 7), s.midnight(day - (day + 4) % 7 + 7) - 1),
+        3 => (s.midnight(day - 29), s.midnight(day + 1) - 1),
+        _ => {
+            let year = std.num.parse_i64(clock_text(s, s.now, "%Y")) ?? 1970
+            let month = std.num.parse_i64(clock_text(s, s.now, "%m")) ?? 1
+            let next = if month == 12 { day_number(year + 1, 1, 1) } else { day_number(year, month + 1, 1) }
+            (s.midnight(day_number(year, month, 1)), s.midnight(next) - 1)
+        },
+    }
+}
+
+/// What stands before the dot in `State.columns_off` for the open page.
+pub fn State.column_page(s: State) -> str {
+    match s.route { .Audit => "audit", .Drawings => "draw", .Tasks => "task", .Channels => "channel", .Keys => "key", .Users => "user", .Codes => "code", .Models => "model", .Vendors => "vendor", .Deployments => "rig", .Plugins => "gear", _ => "log" }
+}
+
+// The tables whose columns can be hidden: what each column is called and how wide it is.
+pub const KEY_COLUMNS: [(str, i64); 9] = [("Name", 180), ("Status", 120), ("API Key", 260), ("Quota", 260), ("Group", 220), ("Models", 160), ("IP Restriction", 160), ("Time", 220), ("Expires", 180)]
+pub const USER_COLUMNS: [(str, i64); 8] = [("ID", 80), ("Username", 220), ("Status", 120), ("Available Balance", 180), ("User Group", 140), ("Role", 120), ("Invite Info", 240), ("Time", 260)]
+pub const CODE_COLUMNS: [(str, i64); 8] = [("ID", 80), ("Name", 180), ("Status", 120), ("Redemption Code", 320), ("Quota", 120), ("Created", 180), ("Expires", 180), ("Redeemed By", 140)]
+pub const MODEL_COLUMNS: [(str, i64); 13] = [("Model", 310), ("Pricing", 225), ("Model square visibility", 115), ("Channels and groups", 180), ("Tags", 180), ("Sync policy", 145), ("ID", 65), ("Vendor", 150), ("Match Type", 100), ("Description", 180), ("Custom endpoints", 180), ("Created", 160), ("Updated", 160)]
+pub const VENDOR_COLUMNS: [(str, i64); 6] = [("Vendor", 250), ("Description", 350), ("Linked models", 160), ("ID", 80), ("Created At", 150), ("Updated At", 150)]
+/// Columns that stay, and those hidden until someone asks for them.
+priv const COLUMNS_FIXED: [str; 6] = ["user.Username", "user.Invite Info", "model.Model", "model.Pricing", "model.Channels and groups", "vendor.Vendor"]
+pub const COLUMNS_OFF: [str; 12] = [
+    "channel.Models", "channel.Tag", "model.ID", "model.Vendor", "model.Match Type", "model.Description", "model.Custom endpoints", "model.Created", "model.Updated",
+    "vendor.ID", "vendor.Created At", "vendor.Updated At",
+]
+
+priv fn stays(name: str) -> bool {
+    for one in COLUMNS_FIXED { if one.clone() == name { return true } }
+    false
+}
+
+pub fn usual_columns_off() -> Vec<str> {
+    let out: Vec<str> = []
+    for one in COLUMNS_OFF { out.push(one.clone()) }
+    out
+}
+
+priv fn page_columns(page: str) -> Vec<(str, i64)> {
+    let all: [(str, i64)] = match page { "key" => KEY_COLUMNS, "user" => USER_COLUMNS, "code" => CODE_COLUMNS, "model" => MODEL_COLUMNS, "vendor" => VENDOR_COLUMNS, "rig" => RIG_COLUMNS, "gear" => GEAR_COLUMNS, _ => [] }
+    let out: Vec<(str, i64)> = []
+    for (name, w) in all { out.push((name.clone(), w)) }
+    out
+}
+
+/// How wide the columns that show are together, the boxes for marking rows included.
+priv fn State.columns_width(s: State, page: str) -> i64 {
+    let sum: i64 = if page == "rig" || page == "gear" { 0 } else { 40 }
+    for (name, w) in page_columns(page) { if !s.hides_column(page, name) { sum += w } }
+    sum
+}
+
+pub fn State.table_style(s: State, page: str) -> str { "min-width: max(100%, ${s.columns_width(page)}px); table-layout: auto; width: 100%;" }
+
+/// The share of each column that shows. The buttons of a row take what they need.
+pub fn State.column_widths(s: State, page: str) -> Vec<str> {
+    let sum = s.columns_width(page).to_f64()
+    let out: Vec<str> = if page == "rig" || page == "gear" { [] } else { ["${40.0 / sum * 100.0}%"] }
+    let all = page_columns(page)
+    for i in 0..all.len() {
+        if page == "model" && i == 6 { out.push("1%") }
+        if !s.hides_column(page, all[i].0) { out.push("${all[i].1.to_f64() / sum * 100.0}%") }
+    }
+    if page != "model" { out.push("1%") }
+    out
+}
+
+/// What a column is called on the page: money names its unit.
+pub fn State.column_label(s: State, name: str) -> str {
+    if (name == "Quota" && s.route == Route.Keys) || name == "Available Balance" { "${s.tr(name)} (${s.coin_mark()})" } else { name.clone() }
+}
+
+pub fn State.hides_column(s: State, page: str, name: str) -> bool { s.columns_off.contains("$page.$name") }
+
+/// The columns of the open page that can be hidden.
+pub fn State.column_names(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.route == Route.Audit {
+        for (name, _) in AUDIT_COLUMNS { if name != "Details" { out.push(name.clone()) } }
+    } else if s.route == Route.Drawings || s.route == Route.Tasks {
+        let admin = s.is_admin() && !s.log.mine
+        for (name, _) in if s.route == Route.Drawings { DRAW_COLUMNS } else { JOB_COLUMNS } {
+            let guarded = name == "Channel" || name == "User" || name == "Plugin" || name == "Submit Result"
+            if name != "Duration" && name != "Artifacts" && (admin || !guarded) { out.push(name.clone()) }
+        }
+    } else if !page_columns(s.column_page()).is_empty() {
+        for (name, _) in page_columns(s.column_page()) { if !stays("${s.column_page()}.$name") { out.push(name.clone()) } }
+    } else if s.route == Route.Channels {
+        for name in CHANNEL_COLUMNS { out.push(name.clone()) }
+    } else {
+        let admin = s.is_admin() && !s.log.mine
+        for (name, _) in LOG_COLUMNS { if name != "Time" && (admin || (name != "Channel" && name != "User")) { out.push(name.clone()) } }
+    }
+    out
+}
+
+test "time ranges" {
+    let s = State { now: 1_798_511_086, tz_min: 420 }
+    assert s.moment("2026-12-29T09:24:46") == 1_798_511_086
+    assert s.moment("") == 0
+    assert clock_text(s, s.preset_range(0).0, "%Y-%m-%d %H:%M:%S") == "2026-12-29 00:00:00"
+    assert clock_text(s, s.preset_range(2).0, "%Y-%m-%d %H:%M:%S") == "2026-12-27 00:00:00"
+    assert clock_text(s, s.preset_range(4).1, "%Y-%m-%d %H:%M:%S") == "2026-12-31 23:59:59"
+}

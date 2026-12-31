@@ -1,0 +1,1081 @@
+/// JSON the gateway sends, and the text shown for its numbers and times.
+namespace console
+
+@derive(std.Json)
+pub struct Reply { pub success: bool = false, pub message: str = "" }
+
+@derive(std.Json)
+pub struct Announcement {
+    pub content: str = ""
+    @std.Json(rename: "publishDate")
+    pub when: str = ""
+    @std.Json(rename: "type")
+    pub kind: str = ""
+    pub extra: str = ""
+}
+
+@derive(std.Json)
+pub struct ApiInfo { pub url: str = "", pub route: str = "", pub description: str = "", pub color: str = "" }
+
+@derive(std.Json)
+pub struct Faq { pub question: str = "", pub answer: str = "" }
+
+/// What the gateway tells anyone about itself.
+@derive(std.Json)
+pub struct Preset { pub name: str = "", pub url: str = "" }
+
+@derive(std.Json)
+pub struct Site {
+    pub system_name: str = "New API"
+    pub version: str = ""
+    pub start_time: i64 = 0
+    pub logo: str = ""
+    pub footer_html: str = ""
+    pub demo_site_enabled: bool = false
+    pub docs_link: str = "https://docs.newapi.pro"
+    pub register_enabled: bool = true
+    pub password_login_enabled: bool = true
+    pub password_register_enabled: bool = true
+    pub email_verification: bool = false
+    pub github_oauth: bool = false
+    pub github_client_id: str = ""
+    pub discord_oauth: bool = false
+    pub discord_client_id: str = ""
+    pub linuxdo_oauth: bool = false
+    pub linuxdo_client_id: str = ""
+    pub oidc_enabled: bool = false
+    pub oidc_client_id: str = ""
+    pub oidc_authorization_endpoint: str = ""
+    pub oidc_display_name: str = ""
+    pub telegram_oauth: bool = false
+    pub wechat_login: bool = false
+    /// The picture people scan to follow the WeChat account that hands out codes.
+    pub wechat_qrcode: str = ""
+    pub custom_oauth_providers: Vec<RealmLink> = []
+    pub passkey_login: bool = false
+    pub passkey_rp_id: str = ""
+    pub passkey_rp_ids: Vec<str> = []
+    pub turnstile_check: bool = false
+    pub turnstile_site_key: str = ""
+    pub checkin_enabled: bool = false
+    pub quota_remind_enabled: bool = true
+    pub quota_remind_threshold: i64 = 1000
+    pub log_export_enabled: bool = true
+    pub log_max_range_days: i64 = 365
+    pub user_agreement_enabled: bool = false
+    pub privacy_policy_enabled: bool = false
+    pub enable_data_export: bool = true
+    pub data_export_default_time: str = "hour"
+    /// What a dollar of quota costs here, and the exchange rate, both in the local currency.
+    pub price: f64 = 1.0
+    pub usd_exchange_rate: f64 = 1.0
+    /// "USD", "CNY", "CUSTOM" or "TOKENS": how quota is shown.
+    pub quota_display_type: str = "USD"
+    pub custom_currency_symbol: str = "¤"
+    pub custom_currency_exchange_rate: f64 = 1.0
+    pub server_address: str = ""
+    pub default_collapse_sidebar: bool = false
+    pub default_use_auto_group: bool = false
+    pub hidden: Vec<str> = []
+    pub chat_presets: Vec<Preset> = []
+    pub announcements: Vec<Announcement> = []
+    pub api_info: Vec<ApiInfo> = []
+    pub faq: Vec<Faq> = []
+}
+
+@derive(std.Json)
+pub struct SiteReply { pub data: Site = Site {} }
+
+@derive(std.Json)
+pub struct RankRow {
+    pub rank: i64 = 0
+    pub model_name: str = ""
+    pub vendor: str = ""
+    pub vendor_icon: str = ""
+    pub total_tokens: i64 = 0
+    pub share: f64 = 0.0
+    pub growth_pct: f64 = 0.0
+    pub rank_delta: i64 = 0
+    pub current_rank: i64 = 0
+}
+
+@derive(std.Json)
+pub struct RankPoint { pub label: str = "", pub model: str = "", pub vendor: str = "", pub tokens: i64 = 0, pub share: f64 = 0.0 }
+
+@derive(std.Json)
+pub struct RankName { pub name: str = "" }
+
+@derive(std.Json)
+pub struct RankHistory { pub points: Vec<RankPoint> = [], pub models: Vec<RankName> = [], pub vendors: Vec<RankName> = [] }
+
+@derive(std.Json)
+pub struct Ranks {
+    pub models: Vec<RankRow> = []
+    pub vendors: Vec<RankRow> = []
+    pub top_movers: Vec<RankRow> = []
+    pub top_droppers: Vec<RankRow> = []
+    pub models_history: RankHistory = RankHistory {}
+    pub vendor_share_history: RankHistory = RankHistory {}
+}
+
+@derive(std.Json)
+pub struct RanksReply { pub success: bool = false, pub data: Ranks = Ranks {} }
+
+@derive(std.Json)
+pub struct TestReply { pub success: bool = false, pub message: str = "", pub time: f64 = 0.0 }
+
+@derive(std.Json)
+pub struct TextReply { pub success: bool = false, pub data: str = "" }
+
+@derive(std.Json)
+pub struct OptionRow { pub key: str = "", pub value: str = "" }
+
+@derive(std.Json)
+pub struct OptionsReply { pub success: bool = false, pub message: str = "", pub data: Vec<OptionRow> = [] }
+
+/// A list setting as lines of cells in the order of `cols`.
+pub fn rows_of(cols: [(str, str)], text: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    try {
+        let list = std.json.Cursor.new(std.bytes.of_str(text))
+        while list.next_elem()? is .Some(one) {
+            let row: Vec<str> = []
+            for (name, _) in cols { row.push(one.str_or(name, "")?) }
+            out.push(row)
+        }
+        out
+    } catch { std.json.Bad { .. } => out }
+}
+
+pub fn rows_json(cols: [(str, str)], rows: [Vec<str>]) -> str {
+    let out = "["
+    for r in 0..rows.len() {
+        out.push(if r == 0 { "{" } else { ",{" })
+        for c in 0..cols.len() {
+            if c > 0 { out.push(",") }
+            out.push("${std.json.encode<str>(cols[c].0)}:${std.json.encode<str>(rows[r][c])}")
+        }
+        out.push("}")
+    }
+    out.push("]")
+    out
+}
+
+test "a list setting survives being shown as a table" {
+    let cols = [("name", "Name"), ("ratio", "Ratio")]
+    let text = "[{\"name\":\"a \\\"b\\\"\",\"ratio\":\"1\"},{\"name\":\"c\",\"ratio\":\"\"}]"
+    assert rows_json(cols, rows_of(cols, text)) == text
+    assert rows_of(cols, "nonsense").is_empty()
+}
+
+@derive(std.Json)
+pub struct User {
+    pub id: i64 = 0
+    pub username: str = ""
+    pub display_name: str = ""
+    pub role: i64 = 0
+    pub group: str = ""
+    pub quota: i64 = 0
+    pub used_quota: i64 = 0
+    pub request_count: i64 = 0
+    pub aff_count: i64 = 0
+    pub aff_quota: i64 = 0
+    pub aff_history_quota: i64 = 0
+    pub email: str = ""
+    pub github_id: str = ""
+    pub discord_id: str = ""
+    pub oidc_id: str = ""
+    pub linux_do_id: str = ""
+    pub telegram_id: str = ""
+    pub wechat_id: str = ""
+    pub has_password: bool = true
+    /// The person's own choices, as JSON.
+    pub setting: str = ""
+    /// Which menu entries they want to see, as JSON.
+    pub sidebar_modules: str = ""
+}
+
+/// Codes on their way to a new address, and to the old one when there is one.
+@derive(std.Json)
+pub struct MailFlow {
+    pub flow_token: str = ""
+    pub email: str = ""
+    pub current_email: str = ""
+    pub old_email_required: bool = false
+    pub expires_at: i64 = 0
+    pub resend_at: i64 = 0
+}
+
+@derive(std.Json)
+pub struct MailFlowReply { pub success: bool = false, pub code: str = "", pub data: Option<MailFlow> = .None }
+
+@derive(std.Json)
+pub struct ServiceFlow { pub flow_token: str = "", pub authorization_url: str = "" }
+
+@derive(std.Json)
+pub struct ServiceFlowReply { pub success: bool = false, pub data: Option<ServiceFlow> = .None }
+
+/// What a service answered in the window opened to link an account.
+@derive(std.Json)
+pub struct LinkAnswer { pub query: str = "" }
+
+@derive(std.Json)
+pub struct GroupsReply { pub success: bool = false, pub data: Map<str, GroupNote> = Map.new() }
+
+@derive(std.Json)
+pub struct GroupNote { pub desc: str = "" }
+
+@derive(std.Json)
+/// `require_verification` asks for a code before there is a session; `flow_token` goes with that code.
+pub struct Session { pub require_verification: bool = false, pub methods: Vec<ProofWay> = [], pub flow_token: str = "", pub access_token: str = "", pub user: User = User {} }
+
+@derive(std.Json)
+pub struct SessionReply { pub success: bool = false, pub message: str = "", pub data: Option<Session> = .None }
+
+@derive(std.Json)
+pub struct SetupState { pub status: bool = true }
+
+@derive(std.Json)
+pub struct SetupReply { pub data: SetupState = SetupState {} }
+
+@derive(std.Json)
+pub struct KeyRow {
+    pub id: i64 = 0
+    pub key: str = ""
+    pub status: i64 = 0
+    pub name: str = ""
+    pub created_time: i64 = 0
+    pub accessed_time: i64 = 0
+    pub expired_time: i64 = -1
+    pub remain_quota: i64 = 0
+    pub unlimited_quota: bool = false
+    pub model_limits_enabled: bool = false
+    pub model_limits: str = ""
+    pub allow_ips: Option<str> = .None
+    pub used_quota: i64 = 0
+    pub group: str = ""
+    pub auto_groups: Option<Vec<str>> = .None
+    pub cross_group_retry: bool = false
+}
+
+@derive(std.Json)
+pub struct KeyPage { pub total: i64 = 0, pub items: Vec<KeyRow> = [] }
+
+@derive(std.Json)
+pub struct KeysReply { pub success: bool = false, pub message: str = "", pub data: Option<KeyPage> = .None }
+
+@derive(std.Json)
+pub struct SecretKey { pub key: str = "" }
+
+@derive(std.Json)
+pub struct SecretReply { pub success: bool = false, pub message: str = "", pub data: Option<SecretKey> = .None }
+
+@derive(std.Json)
+pub struct ChannelRow {
+    pub id: i64 = 0
+    @std.Json(rename: "type")
+    pub kind: i64 = 0
+    pub status: i64 = 0
+    pub name: str = ""
+    pub weight: i64 = 0
+    pub priority: i64 = 0
+    pub test_time: i64 = 0
+    pub response_time: i64 = 0
+    pub base_url: Option<str> = .None
+    pub models: str = ""
+    pub group: str = ""
+    pub used_quota: i64 = 0
+    pub balance: f64 = 0.0
+    pub balance_updated_time: i64 = 0
+    pub balance_error: str = ""
+    pub model_mapping: Option<str> = .None
+    pub test_model: Option<str> = .None
+    pub openai_organization: Option<str> = .None
+    pub auto_ban: Option<i64> = .None
+    pub tag: Option<str> = .None
+    pub remark: Option<str> = .None
+    pub settings: str = ""
+    pub setting: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct ChannelPage { pub total: i64 = 0, pub type_counts: Map<str, i64> = Map.new(), pub max_retries: i64 = 0, pub items: Vec<ChannelRow> = [] }
+
+@derive(std.Json)
+pub struct ChannelsReply { pub success: bool = false, pub message: str = "", pub data: Option<ChannelPage> = .None }
+
+@derive(std.Json)
+pub struct LogRow {
+    pub id: i64 = 0
+    pub user_id: i64 = 0
+    pub created_at: i64 = 0
+    @std.Json(rename: "type")
+    pub kind: i64 = 0
+    pub content: str = ""
+    pub username: str = ""
+    pub token_name: str = ""
+    pub model_name: str = ""
+    pub quota: i64 = 0
+    pub prompt_tokens: i64 = 0
+    pub completion_tokens: i64 = 0
+    pub use_time: i64 = 0
+    pub is_stream: bool = false
+    pub channel: i64 = 0
+    pub channel_name: str = ""
+    pub group: str = ""
+    pub ip: str = ""
+    pub request_id: str = ""
+    pub other: str = ""
+}
+
+/// An order for a picture. Times are in milliseconds.
+@derive(std.Json)
+pub struct DrawingRow {
+    pub id: i64 = 0
+    pub code: i64 = 0
+    pub action: str = ""
+    pub mj_id: str = ""
+    pub prompt: str = ""
+    pub prompt_en: str = ""
+    pub submit_time: i64 = 0
+    pub finish_time: i64 = 0
+    pub image_url: str = ""
+    pub status: str = ""
+    pub progress: str = ""
+    pub fail_reason: str = ""
+    pub channel_id: i64 = 0
+}
+
+@derive(std.Json)
+pub struct DrawingPage { pub total: i64 = 0, pub items: Vec<DrawingRow> = [] }
+
+@derive(std.Json)
+pub struct DrawingsReply { pub success: bool = false, pub message: str = "", pub data: Option<DrawingPage> = .None }
+
+@derive(std.Json)
+pub struct PluginMaker { pub name: str = "", pub url: str = "" }
+
+/// Which plugin ran a task.
+@derive(std.Json)
+pub struct PluginInfo {
+    pub key: str = ""
+    pub name: str = ""
+    pub version: str = ""
+    pub author: Option<PluginMaker> = .None
+    pub api_version: i64 = 0
+    pub generation: i64 = 0
+}
+
+pub fn PluginInfo.maker(p: PluginInfo) -> str { if p.author is .Some(a) { a.name.trim().clone() } else { "" } }
+
+@derive(std.Json)
+pub struct AdminInfo { pub request_id: str = "", pub request_path: str = "", pub task_plugin: Option<PluginInfo> = .None }
+
+@derive(std.Json)
+pub struct RootInfo { pub task_plugin: Option<PluginInfo> = .None, pub upstream_task_id: str = "", pub node_name: str = "" }
+
+@derive(std.Json)
+pub struct TaskModels { pub origin_model_name: str = "", pub upstream_model_name: str = "" }
+
+/// A task such as a video or a song. Times are in seconds.
+@derive(std.Json)
+pub struct JobRow {
+    pub id: i64 = 0
+    pub task_id: str = ""
+    pub platform: str = ""
+    pub user_id: i64 = 0
+    pub username: str = ""
+    pub group: str = ""
+    pub channel_id: i64 = 0
+    pub quota: i64 = 0
+    pub action: str = ""
+    pub status: str = ""
+    pub fail_reason: str = ""
+    pub submit_time: i64 = 0
+    pub start_time: i64 = 0
+    pub finish_time: i64 = 0
+    pub progress: str = ""
+    pub properties: TaskModels = TaskModels {}
+    pub legacy_video_available: bool = false
+    pub admin_info: Option<AdminInfo> = .None
+    pub root_info: Option<RootInfo> = .None
+}
+
+pub fn JobRow.plugin(t: JobRow) -> Option<PluginInfo> { if t.admin_info is .Some(a) { a.task_plugin.clone() } else { .None } }
+
+@derive(std.Json)
+pub struct JobPage { pub total: i64 = 0, pub items: Vec<JobRow> = [] }
+
+@derive(std.Json)
+pub struct WorksReply { pub success: bool = false, pub message: str = "", pub data: Option<JobPage> = .None }
+
+/// One file a task made.
+@derive(std.Json)
+pub struct ResultFile {
+    pub key: str = ""
+    @std.Json(rename: "type")
+    pub kind: str = ""
+    pub content_url: str = ""
+    pub mime_type: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct ClipNotes { pub tags: Option<str> = .None, pub duration: Option<f64> = .None }
+
+/// A song.
+@derive(std.Json)
+pub struct ClipRow {
+    pub audio_url: str = ""
+    pub title: Option<str> = .None
+    pub tags: Option<str> = .None
+    pub duration: Option<f64> = .None
+    pub image_url: Option<str> = .None
+    pub image_large_url: Option<str> = .None
+    pub metadata: Option<ClipNotes> = .None
+}
+
+pub fn ClipRow.cover(c: ClipRow) -> str {
+    let small = c.image_url ?? ""
+    if small.is_empty() { (c.image_large_url ?? "").clone() } else { small.clone() }
+}
+
+pub fn ClipRow.length(c: ClipRow) -> f64 {
+    let own = c.duration ?? 0.0
+    if own == 0.0 && c.metadata is .Some(m) { m.duration ?? 0.0 } else { own }
+}
+
+pub fn ClipRow.tag_line(c: ClipRow) -> str {
+    let own = c.tags ?? ""
+    if own.is_empty() && c.metadata is .Some(m) { (m.tags ?? "").clone() } else { own.clone() }
+}
+
+@derive(std.Json)
+pub struct TaskFound { pub artifacts: Vec<ResultFile> = [], pub legacy_content_url: Option<str> = .None, pub legacy_audio_clips: Vec<ClipRow> = [] }
+
+@derive(std.Json)
+pub struct FoundReply { pub success: bool = false, pub message: str = "", pub data: Option<TaskFound> = .None }
+
+/// What the logs show about a person.
+@derive(std.Json)
+pub struct PersonRow {
+    pub username: str = ""
+    pub display_name: str = ""
+    pub quota: i64 = 0
+    pub used_quota: i64 = 0
+    pub request_count: i64 = 0
+    pub group: str = ""
+    pub aff_code: str = ""
+    pub aff_count: i64 = 0
+    pub aff_quota: i64 = 0
+    pub remark: str = ""
+}
+
+@derive(std.Json)
+pub struct PersonReply { pub success: bool = false, pub message: str = "", pub data: Option<PersonRow> = .None }
+
+@derive(std.Json)
+pub struct LogPage { pub total: i64 = 0, pub items: Vec<LogRow> = [] }
+
+@derive(std.Json)
+pub struct NodeName { pub name: str = "", pub should_configure_manually: bool = false }
+
+@derive(std.Json)
+pub struct NodeRole { pub is_master: bool = false }
+
+@derive(std.Json)
+pub struct NodeRuntime { pub version: str = "", pub goos: str = "", pub goarch: str = "" }
+
+@derive(std.Json)
+pub struct NodeHost { pub hostname: str = "" }
+
+@derive(std.Json)
+pub struct NodeUsage { pub usage_percent: f64 = 0.0 }
+
+@derive(std.Json)
+pub struct NodeStorage { pub total_bytes: i64 = 0, pub used_bytes: i64 = 0, pub free_bytes: i64 = 0, pub used_percent: f64 = 0.0 }
+
+@derive(std.Json)
+pub struct NodeResources { pub cpu: NodeUsage = NodeUsage {}, pub memory: NodeUsage = NodeUsage {}, pub storage: NodeStorage = NodeStorage {} }
+
+@derive(std.Json)
+pub struct NodeInfo {
+    pub node: NodeName = NodeName {}
+    pub role: NodeRole = NodeRole {}
+    pub runtime: NodeRuntime = NodeRuntime {}
+    pub host: NodeHost = NodeHost {}
+    pub resources: NodeResources = NodeResources {}
+}
+
+/// A server that reports to this gateway's database.
+@derive(std.Json)
+pub struct NodeRow {
+    pub node_name: str = ""
+    pub status: str = ""
+    pub started_at: i64 = 0
+    pub last_seen_at: i64 = 0
+    pub info: NodeInfo = NodeInfo {}
+}
+
+@derive(std.Json)
+pub struct NodesReply { pub success: bool = false, pub message: str = "", pub data: Option<Vec<NodeRow>> = .None }
+
+@derive(std.Json)
+pub struct TaskState { pub progress: i64 = 0, pub processed: i64 = 0, pub total: i64 = 0 }
+
+/// A run of a background task.
+@derive(std.Json)
+pub struct TaskRow {
+    pub id: i64 = 0
+    pub task_id: str = ""
+    @std.Json(rename: "type")
+    pub kind: str = ""
+    pub status: str = ""
+    pub state: Option<TaskState> = .None
+    pub error: str = ""
+    pub locked_by: str = ""
+    pub updated_at: i64 = 0
+}
+
+@derive(std.Json)
+pub struct TasksReply { pub success: bool = false, pub message: str = "", pub data: Option<Vec<TaskRow>> = .None, pub total: i64 = 0 }
+
+@derive(std.Json)
+pub struct TaskReply { pub success: bool = false, pub message: str = "", pub data: Option<TaskRow> = .None }
+
+@derive(std.Json)
+pub struct DeletedCount { pub deleted_count: i64 = 0 }
+
+@derive(std.Json)
+pub struct DeletedReply { pub data: Option<DeletedCount> = .None }
+
+@derive(std.Json)
+pub struct LogsReply { pub success: bool = false, pub message: str = "", pub data: Option<LogPage> = .None }
+
+@derive(std.Json)
+pub struct LogStat { pub quota: i64 = 0, pub rpm: i64 = 0, pub tpm: i64 = 0 }
+
+@derive(std.Json)
+pub struct StatReply { pub data: LogStat = LogStat {} }
+
+@derive(std.Json)
+pub struct UserRow {
+    pub id: i64 = 0
+    pub username: str = ""
+    pub display_name: str = ""
+    pub role: i64 = 0
+    pub status: i64 = 0
+    pub email: str = ""
+    pub quota: i64 = 0
+    pub used_quota: i64 = 0
+    pub group: str = ""
+    pub remark: str = ""
+    pub created_at: i64 = 0
+    pub last_login_at: i64 = 0
+}
+
+@derive(std.Json)
+pub struct BoundChannel {
+    pub name: str = ""
+    @std.Json(rename: "type")
+    pub kind: i64 = 0
+}
+
+/// Dollars per call, or per million tokens.
+@derive(std.Json, Copy)
+pub struct ModelPrice {
+    pub per_call: Option<f64> = .None
+    pub input: f64 = 0.0
+    pub output: f64 = 0.0
+    pub cache_read: f64 = 0.0
+    pub cache_write: f64 = 0.0
+    /// Set by an administrator rather than built in.
+    pub own: bool = false
+}
+
+@derive(std.Json)
+pub struct ModelRow {
+    pub id: i64 = 0
+    pub model_name: str = ""
+    pub description: str = ""
+    pub icon: str = ""
+    pub tags: str = ""
+    pub vendor_id: i64 = 0
+    pub endpoints: str = ""
+    pub supported_endpoints: Vec<str> = []
+    pub status: i64 = 0
+    pub sync_official: i64 = 0
+    pub name_rule: i64 = 0
+    pub created_time: i64 = 0
+    pub updated_time: i64 = 0
+    pub bound_channels: Vec<BoundChannel> = []
+    pub enable_groups: Vec<str> = []
+    pub square_state: str = ""
+    pub price: Option<ModelPrice> = .None
+}
+
+@derive(std.Json)
+pub struct ModelPage { pub total: i64 = 0, pub items: Vec<ModelRow> = [] }
+
+@derive(std.Json)
+pub struct ModelsReply { pub success: bool = false, pub message: str = "", pub data: Option<ModelPage> = .None }
+
+@derive(std.Json)
+pub struct VendorRow {
+    pub id: i64 = 0
+    pub name: str = ""
+    pub description: str = ""
+    pub icon: str = ""
+    pub model_count: i64 = 0
+    pub created_time: i64 = 0
+    pub updated_time: i64 = 0
+}
+
+@derive(std.Json)
+pub struct VendorPage { pub total: i64 = 0, pub items: Vec<VendorRow> = [] }
+
+@derive(std.Json)
+pub struct VendorsReply { pub success: bool = false, pub message: str = "", pub data: Option<VendorPage> = .None }
+
+/// Usage of one model, or of one user, in one hour.
+@derive(std.Json)
+pub struct UsageRow {
+    pub username: str = ""
+    pub model_name: str = ""
+    pub created_at: i64 = 0
+    pub count: i64 = 0
+    pub quota: i64 = 0
+    pub token_used: i64 = 0
+    pub cache_read_tokens: i64 = 0
+    pub cache_creation_tokens: i64 = 0
+}
+
+@derive(std.Json)
+pub struct UsageReply { pub success: bool = false, pub message: str = "", pub data: Vec<UsageRow> = [] }
+
+/// The dashboard preferences as the original keeps them in the browser.
+@derive(std.Json)
+pub struct SavedPrefs {
+    @std.Json(rename: "consumptionDistributionChart")
+    pub chart: str = "bar"
+    @std.Json(rename: "modelAnalyticsChart")
+    pub calls: str = "trend"
+    @std.Json(rename: "defaultTimeRangeDays")
+    pub days: i64 = 1
+    @std.Json(rename: "defaultTimeGranularity")
+    pub step: str = "hour"
+}
+
+@derive(std.Json)
+pub struct MeReply { pub data: Option<User> = .None }
+
+/// Monitors of one status page, as the dashboard shows them.
+@derive(std.Json)
+pub struct UptimeGroup { @std.Json(rename: "categoryName") pub category: str = "", pub monitors: Vec<Monitor> = [] }
+
+@derive(std.Json)
+pub struct Monitor { pub name: str = "", pub group: str = "", pub uptime: f64 = 0.0, pub status: i64 = 0 }
+
+@derive(std.Json)
+pub struct UptimeReply { pub data: Vec<UptimeGroup> = [] }
+
+/// A fixed amount of balance sold through Creem.
+@derive(std.Json)
+pub struct CreemProduct {
+    pub name: str = ""
+    @std.Json(rename: "productId")
+    pub id: str = ""
+    pub price: f64 = 0.0
+    pub quota: i64 = 0
+    pub currency: str = "USD"
+}
+
+/// `$9.50`, or with a euro sign.
+pub fn CreemProduct.cost(p: CreemProduct) -> str { "${if p.currency == "EUR" { "€" } else { "$$" }}${std.text.fmt_f64_fixed(p.price, 2)}" }
+
+/// One of the ways to pay that Waffo offers.
+@derive(std.Json)
+pub struct WaffoWay {
+    pub name: str = ""
+    pub icon: str = ""
+    @std.Json(rename: "payMethodType")
+    pub kind: str = ""
+    @std.Json(rename: "payMethodName")
+    pub method: str = ""
+}
+
+@derive(std.Json)
+pub struct TopupInfo {
+    pub enable_redemption: bool = false
+    pub enable_online_topup: bool = false
+    pub amount_options: Vec<f64> = []
+    pub discount: std.Map<str, f64> = std.Map.new()
+    pub min_topup: i64 = 1
+    pub enable_stripe_topup: bool = false
+    pub stripe_min_topup: i64 = 1
+    pub enable_creem_topup: bool = false
+    /// JSON: a list of `CreemProduct`.
+    pub creem_products: str = ""
+    pub enable_waffo_topup: bool = false
+    pub waffo_min_topup: i64 = 1
+    pub waffo_pay_methods: Option<Vec<WaffoWay>> = .None
+    pub enable_waffo_pancake_topup: bool = false
+    pub waffo_pancake_min_topup: i64 = 1
+    pub topup_link: str = ""
+    /// Each has a `name`, a `type`, maybe an `icon` and a smallest amount `min_topup`.
+    pub pay_methods: Vec<std.Map<str, str>> = []
+}
+
+@derive(std.Json)
+pub struct Order {
+    pub id: i64 = 0
+    pub user_id: i64 = 0
+    pub amount: f64 = 0.0
+    pub money: f64 = 0.0
+    pub trade_no: str = ""
+    pub payment_method: str = ""
+    pub create_time: i64 = 0
+    pub status: str = ""
+}
+
+@derive(std.Json)
+pub struct OrderPage { pub total: i64 = 0, pub items: Vec<Order> = [] }
+
+@derive(std.Json)
+pub struct OrdersReply { pub success: bool = false, pub message: str = "", pub data: OrderPage = OrderPage {} }
+
+/// Payment calls say `success` or `error` in `message`; the price or the error text is in `data`.
+@derive(std.Json)
+pub struct PayReply { pub message: str = "", pub data: str = "" }
+
+/// Where Creem and both Waffos send the buyer, or what a new product in Waffo Pancake is called.
+@derive(std.Json)
+pub struct GatePage { pub checkout_url: str = "", pub payment_url: str = "", pub product_id: str = "", pub store_id: str = "" }
+
+@derive(std.Json)
+pub struct GatePageReply { pub data: GatePage = GatePage {} }
+
+/// A product in Waffo Pancake, and the shops with theirs.
+@derive(std.Json)
+pub struct ShopItem { pub id: str = "", pub name: str = "" }
+
+@derive(std.Json)
+pub struct Shop { pub id: str = "", pub name: str = "", @std.Json(rename: "onetimeProducts") pub items: Vec<ShopItem> = [] }
+
+@derive(std.Json)
+pub struct ShopData { pub stores: Vec<Shop> = [], pub products: Vec<ShopItem> = [] }
+
+@derive(std.Json)
+pub struct ShopReply { pub data: ShopData = ShopData {} }
+
+@derive(std.Json)
+pub struct PayLink { pub pay_link: str = "" }
+
+@derive(std.Json)
+pub struct PayLinkReply { pub data: PayLink = PayLink {} }
+
+@derive(std.Json)
+pub struct PayState { pub message: str = "" }
+
+@derive(std.Json)
+pub struct TopupReply { pub data: TopupInfo = TopupInfo {} }
+
+@derive(std.Json)
+pub struct LoginSession {
+    pub sid: str = ""
+    pub current: bool = false
+    pub ip: str = ""
+    pub user_agent: str = ""
+    pub login_method: str = ""
+    pub last_active_at: i64 = 0
+    pub expires_at: i64 = 0
+}
+
+@derive(std.Json)
+pub struct SessionsReply { pub success: bool = false, pub message: str = "", pub data: Vec<LoginSession> = [] }
+
+@derive(std.Json)
+pub struct UserPage { pub total: i64 = 0, pub items: Vec<UserRow> = [] }
+
+@derive(std.Json)
+pub struct UsersReply { pub success: bool = false, pub message: str = "", pub data: Option<UserPage> = .None }
+
+@derive(std.Json)
+pub struct UserReply { pub success: bool = false, pub message: str = "", pub data: Option<UserRow> = .None }
+
+@derive(std.Json)
+pub struct TextsReply { pub success: bool = false, pub message: str = "", pub data: Vec<str> = [] }
+
+@derive(std.Json)
+pub struct CountReply { pub success: bool = false, pub message: str = "", pub data: i64 = 0 }
+
+@derive(std.Json)
+pub struct StepStatus { pub enabled: bool = false, pub locked: bool = false, pub backup_codes_remaining: i64 = 0 }
+
+@derive(std.Json)
+pub struct StepStatusReply { pub data: Option<StepStatus> = .None }
+
+/// What setting up two-step sign-in needs, or new backup codes alone.
+@derive(std.Json)
+pub struct StepSetup { pub secret: str = "", pub qr_code_data: str = "", pub backup_codes: Vec<str> = [], pub flow_token: str = "" }
+
+@derive(std.Json)
+pub struct StepSetupReply { pub data: Option<StepSetup> = .None }
+
+@derive(std.Json)
+pub struct CodeReply { pub code: str = "" }
+
+@derive(std.Json)
+pub struct ProofWay { pub method: str = "", pub available: bool = false, pub reason: Option<str> = .None }
+
+@derive(std.Json)
+pub struct ProofWays { pub methods: Vec<ProofWay> = [], pub oauth_providers: Vec<ProofHelper> = [] }
+
+/// A service whose linked account proves who someone is.
+@derive(std.Json)
+pub struct ProofHelper { pub slug: str = "", pub name: str = "" }
+
+/// The passkey of the person signed in.
+@derive(std.Json)
+pub struct PassStatus { pub enabled: bool = false, pub last_used_at: Option<str> = .None }
+
+@derive(std.Json)
+pub struct PassStatusReply { pub data: Option<PassStatus> = .None }
+
+/// What a device is asked for. The options themselves go to it as they came.
+@derive(std.Json)
+pub struct PassAsk { pub flow_token: str = "", pub rp_ids: Vec<str> = [], pub options: PassOptions = PassOptions {} }
+
+@derive(std.Json)
+pub struct PassOptions { pub publicKey: PassDomain = PassDomain {} }
+
+@derive(std.Json)
+pub struct PassDomain { pub rpId: str = "" }
+
+@derive(std.Json)
+pub struct PassAskReply { pub code: str = "", pub data: Option<PassAsk> = .None }
+
+/// What a change of the passkey domains does to the passkeys people have.
+@derive(std.Json)
+pub struct DomainChange {
+    pub previous_rp_id: str = ""
+    pub effective_rp_id: str = ""
+    pub removed_rp_ids: Vec<str> = []
+    pub affected_credentials: i64 = 0
+    pub unknown_credentials: i64 = 0
+    pub confirmation_required: bool = false
+    pub removal_confirmation: str = ""
+}
+
+@derive(std.Json)
+pub struct DomainChangeReply { pub success: bool = false, pub code: str = "", pub message: str = "", pub data: Option<DomainChange> = .None }
+
+@derive(std.Json)
+pub struct ProofWaysReply { pub data: Option<ProofWays> = .None }
+
+@derive(std.Json)
+pub struct ProofToken { pub proof_token: str = "" }
+
+@derive(std.Json)
+pub struct ProofReply { pub success: bool = false, pub message: str = "", pub data: Option<ProofToken> = .None }
+
+@derive(std.Json)
+pub struct CodeRow {
+    pub id: i64 = 0
+    pub key: str = ""
+    pub status: i64 = 0
+    pub name: str = ""
+    pub quota: i64 = 0
+    pub created_time: i64 = 0
+    pub used_user_id: i64 = 0
+    pub expired_time: i64 = 0
+}
+
+@derive(std.Json)
+pub struct CodePage { pub total: i64 = 0, pub items: Vec<CodeRow> = [] }
+
+@derive(std.Json)
+pub struct CodesReply { pub success: bool = false, pub message: str = "", pub data: Option<CodePage> = .None }
+
+/// The part of a log's `other` JSON the list shows.
+@derive(std.Json)
+pub struct LogExtra {
+    pub model_ratio: f64 = 0.0
+    pub completion_ratio: f64 = 0.0
+    pub model_price: f64 = -1.0
+    pub frt: f64 = 0.0
+    pub group_ratio: f64 = 1.0
+    pub cache_ratio: f64 = 1.0
+    pub cache_tokens: i64 = 0
+    pub cache_creation_ratio: f64 = 1.0
+    pub cache_creation_ratio_5m: f64 = 0.0
+    pub cache_creation_ratio_1h: f64 = 0.0
+    pub cache_creation_ratio_12h: f64 = 0.0
+    pub cache_creation_tokens: i64 = 0
+    pub cache_creation_tokens_5m: i64 = 0
+    pub cache_creation_tokens_1h: i64 = 0
+    pub cache_creation_tokens_12h: i64 = 0
+    /// The ratio this user's group pays for the used group, or -1 without such a rule.
+    pub user_group_ratio: f64 = -1.0
+    pub claude: bool = false
+    pub request_path: str = ""
+    pub request_conversion: Vec<str> = []
+    pub admin_info: LogAdmin = LogAdmin {}
+    /// "wallet" or "subscription"; the amounts below are only there for a subscription.
+    pub billing_source: str = ""
+    pub subscription_id: i64 = 0
+    pub subscription_plan_id: i64 = 0
+    pub subscription_plan_title: str = ""
+    pub subscription_pre_consumed: i64 = -1
+    pub subscription_post_delta: i64 = 0
+    pub subscription_consumed: i64 = -1
+    pub subscription_total: i64 = -1
+    pub subscription_remain: i64 = -1
+}
+
+@derive(std.Json)
+pub struct LogAdmin { pub use_channel: Vec<str> = [], pub usage_billing_path: str = "" }
+
+// ── Text ─────────────────────────────────────────────────────────────────────
+
+pub const QUOTA_PER_UNIT: i64 = 500_000
+
+/// `x` with at most `digits` decimals and no trailing zeros.
+pub fn trim_decimal(x: f64, digits: u32) -> str {
+    let scale: i64 = 1
+    for _ in 0u32..digits { scale *= 10 }
+    let negative = x < 0.0
+    let size = if negative { 0.0 - x } else { x }
+    let n = (size * scale.to_f64() + 0.5).to_i64()
+    let whole = n / scale
+    let rest = n % scale
+    let sign = if negative && n > 0 { "-" } else { "" }
+    if rest == 0 { return "$sign$whole" }
+    let frac = "$rest"
+    while frac.len() < digits.to_u64() { frac = "0$frac" }
+    while frac.ends_with("0") { frac = frac[0..frac.len() - 1].clone() }
+    "$sign$whole.$frac"
+}
+
+@derive(std.Json)
+pub struct CheckinDay { pub checkin_date: str = "", pub quota_awarded: i64 = 0 }
+
+@derive(std.Json)
+pub struct CheckinStats { pub total_quota: i64 = 0, pub total_checkins: i64 = 0, pub checked_in_today: bool = false, pub records: Vec<CheckinDay> = [] }
+
+@derive(std.Json)
+pub struct CheckinState { pub stats: CheckinStats = CheckinStats {} }
+
+@derive(std.Json)
+pub struct CheckinReply { pub success: bool = false, pub message: str = "", pub data: Option<CheckinState> = .None }
+
+@derive(std.Json)
+pub struct CheckinPaid { pub data: Option<CheckinDay> = .None }
+
+/// Days from 1970-01-01 to the first of a month; `month` counts months from year 0.
+pub fn month_start(month: i64) -> i64 {
+    // Years that begin in March put the leap day last.
+    let y = if month % 12 < 2 { month / 12 - 1 } else { month / 12 }
+    let m = (month + 10) % 12
+    y * 365 + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 - 719_468
+}
+
+pub fn month_name(month: i64) -> str {
+    let n = month % 12 + 1
+    "${month / 12}-${if n < 10 { "0" } else { "" }}$n"
+}
+
+test "months of the calendar" {
+    assert month_start(1970 * 12) == 0
+    assert month_start(2026 * 12 + 11) == 20_788
+    assert month_start(2024 * 12 + 2) - month_start(2024 * 12 + 1) == 29
+    assert month_start(2100 * 12 + 2) - month_start(2100 * 12 + 1) == 28
+    assert month_name(2026 * 12 + 8) == "2026-09"
+}
+
+/// One decimal, always shown: `0.0`, `12.3`.
+pub fn one_decimal(x: f64) -> str {
+    let n = (x * 10.0 + 0.5).to_i64()
+    "${n / 10}.${n % 10}"
+}
+
+priv fn civil_number(at: std.time.DateTime, directive: str) -> i64 { std.num.parse_i64(std.time.format_civil(at, directive)) ?? 0 }
+
+/// Local time as `2026-12-28 21:25:31`, or in another `strftime` layout.
+pub fn clock_text(s: State, at: i64, layout: str) -> str {
+    let ns = (at + s.tz_min * 60) * 1_000_000_000
+    let at_civil = std.time.utc(std.time.Timestamp { ns })
+    if !layout.contains("%-") && !layout.contains("%p") { return std.time.format_civil(at_civil, layout) }
+    // The clock of the standard library has no numbers without a leading zero, and no twelve hours.
+    let hour = civil_number(at_civil, "%H")
+    let noon = (hour + 11) % 12 + 1
+    let short = layout.replace("%-m", "${civil_number(at_civil, "%m")}").replace("%-d", "${civil_number(at_civil, "%d")}").replace("%-I", "$noon").replace("%I", "${if noon < 10 { "0" } else { "" }}$noon").replace("%p", if hour < 12 { "AM" } else { "PM" })
+    std.time.format_civil(at_civil, short)
+}
+
+test "short dates have no leading zeros" {
+    let s = State {}
+    assert clock_text(s, 1_798_515_086, "%-m/%-d/%Y, %-I:%M:%S %p") == "12/29/2026, 3:31:26 AM"
+    assert clock_text(s, 1_798_502_400, "%b %-d, %I %p") == "Dec 29, 12 AM"
+    assert clock_text(s, 1_798_515_086, "%b %-d, %I %p") == "Dec 29, 03 AM"
+}
+
+/// `3m ago`, in the short English form browsers use.
+pub fn ago(s: State, at: i64) -> str {
+    let gap = std.num.max(s.now - at, 0)
+    if gap < 60 { return "Just now" }
+    if gap < 3600 { return "${gap / 60}m ago" }
+    if gap < 86_400 { return "${gap / 3600}h ago" }
+    if gap < 2_592_000 { return "${gap / 86_400}d ago" }
+    if gap < 31_536_000 { return "${gap / 2_592_000}mo ago" }
+    "${gap / 31_536_000}y ago"
+}
+
+/// Splits on commas and lines, trims, and drops blanks and repeats.
+pub fn words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.replace("\n", ",").split(",") {
+        let w = part.trim()
+        let seen = false
+        for o in out { if o == w { seen = true } }
+        if !w.is_empty() && !seen { out.push(w) }
+    }
+    out
+}
+
+pub fn joined(list: [str], with: str) -> str {
+    let out = ""
+    for i in 0..list.len() {
+        if i > 0 { out.push(with) }
+        out.push(list[i])
+    }
+    out
+}
+
+/// The avatar colour the original derives from a name.
+pub fn avatar_style(name: str) -> str {
+    let hash: u64 = 0
+    for i in 0..name.len() { hash = (hash * 31 + name.byte(i).to_u64()) % 4_294_967_296 }
+    let hue = hash % 360
+    let sat = 54 + hash % 8
+    let light = 52 + (hash / 16) % 8
+    "background-color: hsl($hue $sat% $light%); color: white;"
+}
+
+pub fn initial(name: str) -> str {
+    let t = name.trim()
+    if t.is_empty() { "?" } else { std.text.ascii_upper_str(t[0..std.num.min(t.len(), 1)].clone()) }
+}
+
+test "money is trimmed like the original" {
+    assert trim_decimal(2.5, 4) == "2.5"
+}
+
+test "lists split and drop repeats" {
+    assert joined(words("a, b\n\na ,c"), ",") == "a,b,c"
+}
+
+test "routes round trip" {
+    assert route_of("/keys?x=1") == Route.Keys
+    for item in nav_items() { assert route_path(route_of(item.path)) == item.path }
+    assert route_of("/zzz") == Route.NotFound
+}

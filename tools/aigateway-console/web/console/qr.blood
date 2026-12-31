@@ -1,0 +1,371 @@
+/// QR codes for short texts: byte mode, versions 1 to 10 (ISO/IEC 18004), drawn as the outline of an SVG.
+namespace console
+
+/// Error correction codewords in each block, by level (L, M, Q, H) and version.
+priv const QR_ECC: [[u64; 10]; 4] = [
+    [7, 10, 15, 20, 26, 18, 20, 24, 30, 18],
+    [10, 16, 26, 18, 24, 16, 18, 22, 22, 26],
+    [13, 22, 18, 26, 18, 24, 18, 22, 20, 24],
+    [17, 28, 22, 16, 22, 28, 26, 26, 24, 28],
+]
+priv const QR_BLOCKS: [[u64; 10]; 4] = [
+    [1, 1, 1, 1, 1, 2, 2, 2, 2, 4],
+    [1, 1, 1, 2, 2, 4, 4, 4, 5, 5],
+    [1, 1, 2, 2, 4, 4, 6, 6, 8, 8],
+    [1, 1, 2, 4, 4, 4, 5, 6, 8, 8],
+]
+/// How the format field writes the levels.
+priv const QR_LEVELS: [u32; 4] = [1, 0, 3, 2]
+/// Codewords of a version, data and correction together.
+priv const QR_TOTAL: [u64; 10] = [26, 44, 70, 100, 134, 172, 196, 242, 292, 346]
+
+/// Rows of cells: 1 is dark. Cells of the fixed patterns are marked in `fixed`.
+priv struct Qr { size: u64, dark: Vec<u8>, fixed: Vec<u8> }
+
+priv fn Qr.at(q: Qr, x: u64, y: u64) -> bool { q.dark[y * q.size + x] == 1 }
+
+priv fn Qr.set(mut q: Qr, x: u64, y: u64, dark: bool) {
+    q.dark[y * q.size + x] = if dark { 1 } else { 0 }
+    q.fixed[y * q.size + x] = 1
+}
+
+/// The product of two elements of GF(2^8) with the polynomial 0x11D.
+priv fn qr_times(a: u32, b: u32) -> u32 {
+    let z: u32 = 0
+    let i: u32 = 8
+    while i > 0 {
+        i -= 1
+        z = ((z << 1) ^ ((z >> 7) * 0x11D)) & 255 ^ (((b >> i) & 1) * a)
+    }
+    z & 255
+}
+
+/// Reed-Solomon codewords for `data`.
+priv fn qr_correction(data: [u32], n: u64) -> Vec<u32> {
+    let divisor: Vec<u32> = std.Vec.filled(n, 0u32)
+    divisor[n - 1] = 1
+    let root: u32 = 1
+    for _ in 0..n {
+        for j in 0..n {
+            divisor[j] = qr_times(divisor[j], root)
+            if j + 1 < n { divisor[j] = divisor[j] ^ divisor[j + 1] }
+        }
+        root = qr_times(root, 2)
+    }
+    let rest: Vec<u32> = std.Vec.filled(n, 0u32)
+    for b in data {
+        let factor = b ^ rest[0]
+        for j in 0..n {
+            let next = if j + 1 < n { rest[j + 1] } else { 0 }
+            rest[j] = next ^ qr_times(divisor[j], factor)
+        }
+    }
+    rest
+}
+
+/// Where the centres of the alignment patterns are, along one side.
+priv fn qr_centres(version: u64) -> Vec<u64> {
+    if version == 1 { return [] }
+    let last = version * 4 + 10
+    if version < 7 { return [6, last] }
+    [6, (last + 6) / 2, last]
+}
+
+/// Data codewords of a version at a level.
+priv fn qr_room(level: u64, version: u64) -> u64 { QR_TOTAL[version - 1] - QR_ECC[level][version - 1] * QR_BLOCKS[level][version - 1] }
+
+priv fn qr_push(mut bits: Vec<u8>, value: u32, n: u32) {
+    let i = n
+    while i > 0 {
+        i -= 1
+        bits.push(((value >> i) & 1).to_u8())
+    }
+}
+
+/// The code for `text`, or none when it is too long for version 10.
+priv fn Qr.of(text: str) -> Option<Qr> {
+    let bytes = std.bytes.of_str(text)
+    let version: u64 = 0
+    let need: u64 = 0
+    for v in 1u64..11 {
+        need = 4 + (if v < 10 { 8 } else { 16 }) + bytes.len() * 8
+        if version == 0 && need <= qr_room(0, v) * 8 { version = v }
+        if version != 0 { break }
+    }
+    if version == 0 { return .None }
+    // The strongest correction that doesn't need a bigger code.
+    let level: u64 = 0
+    for l in 1u64..4 { if need <= qr_room(l, version) * 8 { level = l } }
+    let room = qr_room(level, version)
+    let bits: Vec<u8> = []
+    qr_push(mut bits, 4, 4)
+    qr_push(mut bits, bytes.len().to_u32(), if version < 10 { 8 } else { 16 })
+    for b in bytes { qr_push(mut bits, b.to_u32(), 8) }
+    let end = std.num.min(4, room * 8 - bits.len())
+    for _ in 0..end { bits.push(0) }
+    while bits.len() % 8 != 0 { bits.push(0) }
+    let words: Vec<u32> = []
+    for i in 0..bits.len() / 8 {
+        let w: u32 = 0
+        for k in 0..8 { w = w * 2 + bits[i * 8 + k].to_u32() }
+        words.push(w)
+    }
+    let pad: u32 = 0xEC
+    while words.len() < room {
+        words.push(pad)
+        pad = pad ^ (0xEC ^ 0x11)
+    }
+    // The blocks take turns: first all their data, then all their correction.
+    let count = QR_BLOCKS[level][version - 1]
+    let extra = QR_ECC[level][version - 1]
+    let short = room / count
+    let long_from = count - room % count
+    let blocks: Vec<Vec<u32>> = []
+    let marks: Vec<Vec<u32>> = []
+    let at: u64 = 0
+    for i in 0..count {
+        let n = if i >= long_from { short + 1 } else { short }
+        let block: Vec<u32> = []
+        for k in 0..n { block.push(words[at + k]) }
+        at += n
+        marks.push(qr_correction(block, extra))
+        blocks.push(block)
+    }
+    let all: Vec<u32> = []
+    for k in 0..short + 1 { for block in blocks { if k < block.len() { all.push(block[k]) } } }
+    for k in 0..extra { for mark in marks { all.push(mark[k]) } }
+    let size = version * 4 + 17
+    let q = Qr { size, dark: std.Vec.filled(size * size, 0u8), fixed: std.Vec.filled(size * size, 0u8) }
+    q.draw_fixed(version)
+    q.draw_words(all)
+    // Of the eight masks, the one that is easiest to read.
+    let best: u32 = 0
+    let least: i64 = -1
+    for m in 0u32..8 {
+        q.mask(m)
+        q.draw_format(QR_LEVELS[level], m)
+        let cost = q.penalty()
+        if least < 0 || cost < least {
+            best = m
+            least = cost
+        }
+        q.mask(m)
+    }
+    q.mask(best)
+    q.draw_format(QR_LEVELS[level], best)
+    .Some(q)
+}
+
+priv fn Qr.draw_fixed(mut q: Qr, version: u64) {
+    let size = q.size
+    for i in 0..size {
+        q.set(6, i, i % 2 == 0)
+        q.set(i, 6, i % 2 == 0)
+    }
+    for (cx, cy) in [(3u64, 3u64), (size - 4, 3), (3, size - 4)] {
+        for y in 0..size {
+            for x in 0..size {
+                let far = std.num.max(if x > cx { x - cx } else { cx - x }, if y > cy { y - cy } else { cy - y })
+                if far <= 4 { q.set(x, y, far != 2 && far != 4) }
+            }
+        }
+    }
+    let centres = qr_centres(version)
+    for cx in centres {
+        for cy in centres {
+            let corner = (cx == 6 && (cy == 6 || cy == size - 7)) || (cx == size - 7 && cy == 6)
+            if corner { continue }
+            for y in cy - 2..cy + 3 {
+                for x in cx - 2..cx + 3 { q.set(x, y, x == cx - 2 || x == cx + 2 || y == cy - 2 || y == cy + 2 || (x == cx && y == cy)) }
+            }
+        }
+    }
+    q.draw_format(0, 0)
+    if version >= 7 {
+        let rest = version.to_u32()
+        for _ in 0..12 { rest = (rest << 1) ^ ((rest >> 11) * 0x1F25) }
+        let field = version.to_u32() << 12 | rest
+        for i in 0u32..18 {
+            let on = (field >> i) & 1 == 1
+            let a = size - 11 + (i % 3).to_u64()
+            let b = (i / 3).to_u64()
+            q.set(a, b, on)
+            q.set(b, a, on)
+        }
+    }
+}
+
+priv fn Qr.draw_format(mut q: Qr, level: u32, mask: u32) {
+    let data = level << 3 | mask
+    let rest = data
+    for _ in 0..10 { rest = (rest << 1) ^ ((rest >> 9) * 0x537) }
+    let field = (data << 10 | rest) ^ 0x5412
+    let size = q.size
+    for i in 0u32..15 {
+        let on = (field >> i) & 1 == 1
+        let n = i.to_u64()
+        // Beside the top left corner.
+        if n < 6 { q.set(8, n, on) } else if n < 8 { q.set(8, n + 1, on) } else if n == 8 { q.set(7, 8, on) } else { q.set(14 - n, 8, on) }
+        // And split between the other two.
+        if n < 8 { q.set(size - 1 - n, 8, on) } else { q.set(8, size - 15 + n, on) }
+    }
+    q.set(8, size - 8, true)
+}
+
+/// Lays the codewords in the two-wide columns, from the right, up and down in turn.
+priv fn Qr.draw_words(mut q: Qr, words: [u32]) {
+    let size = q.size
+    let i: u64 = 0
+    let right = size - 1
+    let up = true
+    while right >= 1 {
+        if right == 6 { right = 5 }
+        for step in 0..size {
+            let y = if up { size - 1 - step } else { step }
+            for j in 0u64..2 {
+                let x = right - j
+                if q.fixed[y * size + x] == 0 && i < words.len() * 8 {
+                    q.dark[y * size + x] = ((words[i / 8] >> (7 - (i % 8).to_u32())) & 1).to_u8()
+                    i += 1
+                }
+            }
+        }
+        up = !up
+        if right < 2 { break }
+        right -= 2
+    }
+}
+
+priv fn Qr.mask(mut q: Qr, m: u32) {
+    for y in 0..q.size {
+        for x in 0..q.size {
+            let flip = match m {
+                0 => (x + y) % 2 == 0,
+                1 => y % 2 == 0,
+                2 => x % 3 == 0,
+                3 => (x + y) % 3 == 0,
+                4 => (x / 3 + y / 2) % 2 == 0,
+                5 => x * y % 2 + x * y % 3 == 0,
+                6 => (x * y % 2 + x * y % 3) % 2 == 0,
+                _ => ((x + y) % 2 + x * y % 3) % 2 == 0,
+            }
+            let i = y * q.size + x
+            if flip && q.fixed[i] == 0 { q.dark[i] = 1 - q.dark[i] }
+        }
+    }
+}
+
+/// How hard the code is to read: long runs, squares, shapes like the corners, and too much of one colour.
+priv fn Qr.penalty(q: Qr) -> i64 {
+    let size = q.size
+    let cost: i64 = 0
+    let darks: i64 = 0
+    for turned in [false, true] {
+        for a in 0..size {
+            let last = false
+            let run: i64 = 0
+            let past: Vec<i64> = [0, 0, 0, 0, 0, 0, 0]
+            for b in 0..size {
+                let now = if turned { q.at(a, b) } else { q.at(b, a) }
+                if now == last {
+                    run += 1
+                    if run == 5 { cost += 3 } else if run > 5 { cost += 1 }
+                } else {
+                    qr_remember(mut past, run, size)
+                    if !last { cost += qr_corners(past) * 40 }
+                    last = now
+                    run = 1
+                }
+            }
+            if last {
+                qr_remember(mut past, run, size)
+                run = 0
+            }
+            qr_remember(mut past, run + size.to_i64(), size)
+            cost += qr_corners(past) * 40
+        }
+    }
+    for y in 0..size {
+        for x in 0..size {
+            let c = q.at(x, y)
+            if c { darks += 1 }
+            if x + 1 < size && y + 1 < size && q.at(x + 1, y) == c && q.at(x, y + 1) == c && q.at(x + 1, y + 1) == c { cost += 3 }
+        }
+    }
+    let total = (size * size).to_i64()
+    let gap = darks * 20 - total * 10
+    let k = ((if gap < 0 { -gap } else { gap }) + total - 1) / total - 1
+    cost + k * 10
+}
+
+priv fn qr_remember(mut past: Vec<i64>, run: i64, size: u64) {
+    // A light border surrounds the first run.
+    let n = if past[0] == 0 { run + size.to_i64() } else { run }
+    let i: u64 = 6
+    while i > 0 {
+        past[i] = past[i - 1]
+        i -= 1
+    }
+    past[0] = n
+}
+
+priv fn qr_corners(past: [i64]) -> i64 {
+    let n = past[1]
+    let core = n > 0 && past[2] == n && past[3] == n * 3 && past[4] == n && past[5] == n
+    let out: i64 = 0
+    if core && past[0] >= n * 4 && past[6] >= n { out += 1 }
+    if core && past[6] >= n * 4 && past[0] >= n { out += 1 }
+    out
+}
+
+/// The dark cells as one SVG path, run by run.
+priv fn Qr.path(q: Qr) -> str {
+    let out = ""
+    for y in 0..q.size {
+        let start: Option<u64> = .None
+        for x in 0..q.size {
+            let dark = q.at(x, y)
+            if start is .Some(from) {
+                if !dark {
+                    out.push("M$from ${y}h${x - from}v1H${from}z")
+                    start = .None
+                } else if x == q.size - 1 {
+                    out.push("M$from,$y h${x + 1 - from}v1H${from}z")
+                }
+            } else if dark {
+                if x == q.size - 1 { out.push("M$x,$y h1v1H${x}z") } else { start = .Some(x) }
+            }
+        }
+    }
+    out
+}
+
+/// Draws `text` as a QR code.
+pub fn qr_code(mut v: web.View<Msg>, text: str, side: str) {
+    let .Some(q) = Qr.of(text) else { return }
+    v.svg_el("svg") { v =>
+        v.attr("height", side)
+        v.attr("width", side)
+        v.attr("viewBox", "0 0 ${q.size} ${q.size}")
+        v.attr("role", "img")
+        v.svg_el("path") { v =>
+            v.attr("fill", "#FFFFFF")
+            v.attr("d", "M0,0 h${q.size}v${q.size}H0z")
+            v.attr("shape-rendering", "crispEdges")
+        }
+        v.svg_el("path") { v =>
+            v.attr("fill", "#000000")
+            v.attr("d", q.path())
+            v.attr("shape-rendering", "crispEdges")
+        }
+    }
+}
+
+test "a QR code equals the one of the original page" {
+    let q = Qr.of("otpauth://totp/New API:alice (New API)?secret=PIK5QGJY6MQGWY47YPQQ52KNSZB6MP7T&issuer=New API&digits=6&period=30") ?? Qr { size: 0, dark: [], fixed: [] }
+    assert q.size == 41
+    let sum: u64 = 0
+    for b in std.bytes.of_str(q.path()) { sum = (sum * 31 + b.to_u64()) % 4294967296 }
+    assert q.path().len() == 5832
+    assert sum == 4187255349
+}

@@ -1,0 +1,78 @@
+/// Channel providers, in the order of the original picker.
+namespace console
+
+pub struct Provider {
+    pub kind: i64
+    pub name: str
+    pub about: str
+    pub icon: str
+    /// Plugin the original offers for it, or "".
+    pub plugin: str
+}
+
+pub fn providers() -> Vec<Provider> {
+    [
+        Provider { kind: 1, name: "OpenAI", about: "Connect to the OpenAI API or compatible services", icon: "brand-openai", plugin: "Sora" },
+        Provider { kind: 14, name: "Anthropic", about: "Connect to the Anthropic API or compatible services", icon: "brand-claude", plugin: "" },
+        Provider { kind: 24, name: "Gemini", about: "Connect to models through the Google Gemini API", icon: "brand-gemini", plugin: "Google Veo (Gemini API)" },
+        Provider { kind: 33, name: "AWS", about: "Access models through Amazon Bedrock", icon: "brand-aws", plugin: "" },
+        Provider { kind: 43, name: "DeepSeek", about: "Connect to DeepSeek model services", icon: "brand-deepseek", plugin: "" },
+        Provider { kind: 3, name: "Azure", about: "Connect to OpenAI models deployed on Azure", icon: "brand-azure", plugin: "" },
+        Provider { kind: 41, name: "Vertex AI", about: "Access models through Google Cloud Vertex AI", icon: "brand-gemini", plugin: "Google Veo & Gemini Omni (Vertex AI)" },
+        Provider { kind: 17, name: "Alibaba Bailian", about: "Connect to Alibaba Cloud Bailian model services", icon: "brand-qwen", plugin: "Alibaba Bailian" },
+        Provider { kind: 45, name: "VolcEngine", about: "Connect to Volcengine Ark model services", icon: "brand-volcengine", plugin: "Doubao" },
+        Provider { kind: 25, name: "Moonshot", about: "Connect to Moonshot AI model services", icon: "brand-moonshotai", plugin: "" },
+        Provider { kind: 26, name: "Zhipu GLM", about: "Access Zhipu models through the V4 API", icon: "brand-zhipu", plugin: "" },
+        Provider { kind: 23, name: "Tencent", about: "Connect to Tencent Hunyuan model services", icon: "brand-hunyuan", plugin: "" },
+        Provider { kind: 48, name: "xAI", about: "Connect to xAI Grok model services", icon: "brand-grok", plugin: "xAI" },
+        Provider { kind: 60, name: "New API", about: "Connect to New API model services with support for multiple task plugins", icon: "brand-new-api", plugin: "" },
+        Provider { kind: 58, name: "Advanced Custom", about: "Configure endpoint routing, authentication and protocol conversion for different upstream services", icon: "brand-new-api", plugin: "" },
+        Provider { kind: 59, name: "Sub2API", about: "Connect to model services through a Sub2API gateway", icon: "brand-sub2api", plugin: "" },
+        Provider { kind: 42, name: "Mistral", about: "Connect to Mistral AI model services", icon: "brand-mistral", plugin: "" },
+        Provider { kind: 34, name: "Cohere", about: "Connect to Cohere model services", icon: "brand-cohere", plugin: "" },
+        Provider { kind: 20, name: "OpenRouter", about: "Access models from multiple providers through OpenRouter", icon: "brand-openrouter", plugin: "" },
+        Provider { kind: 64, name: "OpenCode", about: "Connect to OpenCode model inference services", icon: "brand-opencode", plugin: "" },
+        Provider { kind: 4, name: "Ollama", about: "Connect to local or self-hosted Ollama models", icon: "brand-ollama", plugin: "" },
+        Provider { kind: 62, name: "vLLM", about: "Connect to self-hosted models served by vLLM", icon: "brand-vllm", plugin: "" },
+        Provider { kind: 40, name: "SiliconFlow", about: "Connect to SiliconFlow model inference services", icon: "brand-siliconcloud", plugin: "" },
+        Provider { kind: 27, name: "Perplexity", about: "Connect to Perplexity model services", icon: "brand-perplexity", plugin: "" },
+        Provider { kind: 15, name: "Baidu", about: "Access Baidu Qianfan models through the legacy API", icon: "brand-baidu", plugin: "" },
+        Provider { kind: 46, name: "Baidu V2", about: "Access Baidu Qianfan models through the V2 API", icon: "brand-baidu", plugin: "" },
+        Provider { kind: 18, name: "Xunfei", about: "Connect to iFlytek Spark model services", icon: "brand-spark", plugin: "" },
+        Provider { kind: 31, name: "LingYiWanWu", about: "Connect to LingYiWanWu model services", icon: "brand-yi", plugin: "" },
+        Provider { kind: 35, name: "MiniMax", about: "Connect to MiniMax model services", icon: "brand-minimax", plugin: "Hailuo Video" },
+        Provider { kind: 49, name: "Coze", about: "Connect to Coze bots", icon: "brand-coze", plugin: "" },
+        Provider { kind: 19, name: "360", about: "Connect to 360 model services", icon: "brand-ai360", plugin: "" },
+        Provider { kind: 47, name: "Xinference", about: "Connect to self-hosted models served by Xinference", icon: "brand-xinference", plugin: "" },
+        Provider { kind: 37, name: "Dify", about: "Connect to Dify applications and workflows", icon: "brand-dify", plugin: "" },
+        Provider { kind: 38, name: "Jina", about: "Connect to Jina embedding and reranking services", icon: "brand-jina", plugin: "" },
+        Provider { kind: 39, name: "Cloudflare", about: "Access models through Cloudflare Workers AI", icon: "brand-cloudflare", plugin: "" },
+        Provider { kind: 8, name: "Custom", about: "Legacy full-URL integration; use Advanced Custom for new channels", icon: "brand-openai", plugin: "" },
+        Provider { kind: 57, name: "ChatGPT Subscription (Codex)", about: "Access Codex using ChatGPT subscription credentials", icon: "brand-openai", plugin: "" },
+        Provider { kind: 22, name: "FastGPT", about: "Connect to FastGPT applications", icon: "brand-fastgpt", plugin: "" },
+        Provider { kind: 44, name: "MokaAI", about: "Access model services through MokaAI", icon: "brand-openai", plugin: "" },
+        Provider { kind: 2, name: "MjProxy", about: "Generate Midjourney images through MjProxy", icon: "brand-midjourney", plugin: "" },
+        Provider { kind: 5, name: "MjProxyPlus", about: "Generate Midjourney images through MjProxyPlus", icon: "brand-midjourney", plugin: "" },
+        Provider { kind: 53, name: "Submodel", about: "Connect to Submodel model services", icon: "brand-openai", plugin: "" },
+        Provider { kind: 56, name: "Replicate", about: "Access hosted model predictions through Replicate", icon: "brand-replicate", plugin: "" },
+        Provider { kind: 63, name: "SGLang", about: "Connect to self-hosted models served by SGLang", icon: "brand-sglang", plugin: "" },
+    ]
+}
+
+/// Channel types only plugins serve: the picker does not offer them.
+priv const PLUGIN_KINDS: [(i64, str); 8] = [(7, "OhMyGPT"), (16, "Zhipu"), (36, "SunoAPI"), (50, "Kling"), (51, "Jimeng"), (52, "Vidu"), (54, "Doubao"), (55, "Sora")]
+
+pub fn provider_name(kind: i64) -> str {
+    for p in providers() {
+        if p.kind == kind { return p.name.clone() }
+    }
+    for (k, name) in PLUGIN_KINDS { if k == kind { return name.clone() } }
+    "Unknown"
+}
+
+pub fn provider_icon(kind: i64) -> str {
+    for p in providers() {
+        if p.kind == kind { return p.icon.clone() }
+    }
+    match kind { 50 => "brand-kling", 51 => "brand-jimeng", 52 => "brand-vidu", 54 => "brand-doubao", 55 => "brand-sora", 16 => "brand-zhipu", _ => "brand-openai" }
+}

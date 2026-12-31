@@ -1,0 +1,1113 @@
+/// What each page of the system settings holds, in New API's words and order.
+namespace console
+
+pub enum Part { Open, End, Rule, Words, Toggle, Thin, Field, Number, Counted, Secret, Area, Json, Choice, Radios, Table, Special, When }
+
+/// One line of a settings page. `options` holds `value=Label` pairs, or the columns of a table, split by `|`.
+pub struct Item {
+    pub part: Part
+    pub key: str = ""
+    pub label: str = ""
+    pub hint: str = ""
+    pub help: str = ""
+    pub options: str = ""
+    pub rows: u32 = 0
+}
+
+pub struct Section { pub path: str, pub title: str, pub save: str, pub reset: str }
+
+pub const GROUP_NAMES: [(str, str, str); 8] = [
+    ("site", "Site & Branding", "settings"),
+    ("auth", "Authentication", "shield"),
+    ("billing", "Billing & Payment", "credit-card"),
+    ("models", "Models", "box"),
+    ("request-policies", "Request policies", "route"),
+    ("security", "Security & Limits", "shield-alert"),
+    ("content", "Console Content", "panels-top-left"),
+    ("operations", "Operations", "wrench"),
+]
+
+pub const SECTIONS: [Section; 39] = [
+    Section { path: "site/system-info", title: "System Information", save: "Save Changes", reset: "Reset" },
+    Section { path: "site/notice", title: "System Notice", save: "Save notice", reset: "" },
+    Section { path: "site/header-navigation", title: "Header navigation", save: "Save navigation", reset: "Reset to default" },
+    Section { path: "site/sidebar-modules", title: "Sidebar modules", save: "Save sidebar modules", reset: "Reset to default" },
+    Section { path: "auth/basic-auth", title: "Basic Authentication", save: "Save Changes", reset: "" },
+    Section { path: "auth/oauth", title: "OAuth Integrations", save: "Save Changes", reset: "Reset" },
+    Section { path: "auth/passkey", title: "Passkey Authentication", save: "Save Changes", reset: "" },
+    Section { path: "auth/bot-protection", title: "Bot Protection", save: "Save Changes", reset: "" },
+    Section { path: "auth/custom-oauth", title: "Custom OAuth", save: "", reset: "" },
+    Section { path: "billing/quota", title: "Quota Settings", save: "Save Changes", reset: "" },
+    Section { path: "billing/currency", title: "Currency & Display", save: "Save Changes", reset: "Reset" },
+    Section { path: "billing/model-pricing", title: "Model Pricing", save: "", reset: "" },
+    Section { path: "billing/group-pricing", title: "Group Pricing", save: "Save group settings", reset: "" },
+    Section { path: "billing/payment", title: "Payment Gateway", save: "Save all settings", reset: "" },
+    Section { path: "billing/checkin", title: "Check-in Rewards", save: "Save check-in settings", reset: "" },
+    Section { path: "models/global", title: "Global Model Configuration", save: "Save Changes", reset: "" },
+    Section { path: "models/gemini", title: "Gemini", save: "Save Changes", reset: "" },
+    Section { path: "models/claude", title: "Claude", save: "Save Changes", reset: "" },
+    Section { path: "models/grok", title: "Grok", save: "Save Changes", reset: "" },
+    Section { path: "models/model-deployment", title: "Model Deployment", save: "Save io.net settings", reset: "" },
+    Section { path: "request-policies/routing", title: "Sessions and retries", save: "Save Changes", reset: "" },
+    Section { path: "request-policies/health", title: "Channel health", save: "Save Changes", reset: "" },
+    Section { path: "security/rate-limit", title: "Rate Limiting", save: "Save rate limits", reset: "" },
+    Section { path: "security/ssrf", title: "SSRF Protection", save: "Save SSRF settings", reset: "" },
+    Section { path: "security/token-limits", title: "Token Limits", save: "Save token limits", reset: "" },
+    Section { path: "content/dashboard", title: "Data Dashboard", save: "Save Changes", reset: "" },
+    Section { path: "content/announcements", title: "Announcements", save: "Save Settings", reset: "" },
+    Section { path: "content/api-info", title: "API Addresses", save: "Save Settings", reset: "" },
+    Section { path: "content/faq", title: "FAQ", save: "Save Settings", reset: "" },
+    Section { path: "content/uptime-kuma", title: "Uptime Kuma", save: "Save Settings", reset: "" },
+    Section { path: "content/chat", title: "Chat Presets", save: "Save chat settings", reset: "" },
+    Section { path: "content/drawing", title: "Drawing", save: "Save drawing settings", reset: "" },
+    Section { path: "operations/behavior", title: "System Behavior", save: "Save Changes", reset: "" },
+    Section { path: "operations/alerts", title: "Model performance metrics", save: "Save Changes", reset: "" },
+    Section { path: "operations/email", title: "Email & Notifications", save: "Save Changes", reset: "" },
+    Section { path: "operations/worker", title: "Worker Proxy", save: "Save Worker settings", reset: "" },
+    Section { path: "operations/logs", title: "Log Maintenance", save: "Save log settings", reset: "" },
+    Section { path: "operations/performance", title: "Performance", save: "Save Changes", reset: "" },
+    Section { path: "operations/update-checker", title: "System maintenance", save: "", reset: "" },
+]
+
+/// Settings the gateway or the console acts on. The others are kept, and used by nothing yet.
+pub const WORKING: [str; 195] = [
+    "MjAccountFilterEnabled",
+    "MjActionCheckSuccessEnabled",
+    "MjForwardUrlEnabled",
+    "MjModeClearEnabled",
+    "MjNotifyEnabled",
+    "general_setting.ping_interval_enabled",
+    "general_setting.ping_interval_seconds",
+    "TopupGroupRatio",
+    "general_setting.quota_display_type",
+    "general_setting.custom_currency_symbol",
+    "general_setting.custom_currency_exchange_rate",
+    "MaxTokenAutoGroups",
+    "DefaultUseAutoGroup",
+    "GroupGroupRatio",
+    "AutoGroups",
+    "group_ratio_setting.group_special_usable_group",
+    "fetch_setting.enable_ssrf_protection",
+    "fetch_setting.allow_private_ip",
+    "fetch_setting.domain_filter_mode",
+    "fetch_setting.domain_list",
+    "fetch_setting.ip_filter_mode",
+    "fetch_setting.ip_list",
+    "fetch_setting.allowed_ports",
+    "fetch_setting.apply_ip_filter_for_domain",
+    "QuotaRemindEnabled",
+    "QuotaRemindThreshold",
+    "quota_setting.enable_free_model_pre_consume",
+    "quota_setting.pre_consume_multiplier",
+    "quota_setting.trust_quota_usd",
+    "TurnstileCheckEnabled",
+    "TurnstileSiteKey",
+    "TurnstileSecretKey",
+    "checkin_setting.enabled",
+    "checkin_setting.min_quota",
+    "checkin_setting.max_quota",
+    "SystemName",
+    "list.chats",
+    "Footer",
+    "HomePageContent",
+    "DemoSiteEnabled",
+    "Logo",
+    "Notice",
+    "ServerAddress",
+    "general_setting.docs_link",
+    "RegisterEnabled",
+    "PasswordRegisterEnabled",
+    "PasswordLoginEnabled",
+    "QuotaForNewUser",
+    "TopUpLink",
+    "list.groups",
+    "list.announcements",
+    "list.api_info",
+    "list.faq",
+    "list.rate_limits",
+    "console_setting.announcements_enabled",
+    "console_setting.api_info_enabled",
+    "console_setting.faq_enabled",
+    "RetryTimes",
+    "AutomaticRetryStatusCodes",
+    "AutomaticDisableChannelEnabled",
+    "AutomaticDisableStatusCodes",
+    "AutomaticDisableKeywords",
+    "ModelRequestRateLimitEnabled",
+    "ModelRequestRateLimitDurationMinutes",
+    "ModelRequestRateLimitCount",
+    "ModelRequestRateLimitSuccessCount",
+    "token_setting.max_user_tokens",
+    "DefaultCollapseSidebar",
+    "SelfUseModeEnabled",
+    "LogConsumeEnabled",
+    "Price",
+    "USDExchangeRate",
+    "MinTopUp",
+    "PayMethods",
+    "payment_setting.amount_options",
+    "payment_setting.amount_discount",
+    "TopupGroupRatio",
+    "PayAddress",
+    "CustomCallbackAddress",
+    "EpayId",
+    "EpayKey",
+    "claude.default_max_tokens",
+    "perf_metrics_setting.enabled",
+    "perf_metrics_setting.bucket_time",
+    "perf_metrics_setting.retention_days",
+    "QuotaForInviter",
+    "QuotaForInvitee",
+    "console_setting.uptime_kuma_enabled",
+    "list.uptime",
+    "monitor_setting.auto_test_channel_enabled",
+    "monitor_setting.auto_test_channel_minutes",
+    "monitor_setting.channel_test_mode",
+    "ChannelDisableThreshold",
+    "AutomaticEnableChannelEnabled",
+    "channel_affinity_setting.enabled",
+    "channel_affinity_setting.session_mode",
+    "channel_affinity_setting.switch_on_success",
+    "channel_affinity_setting.keep_on_channel_disabled",
+    "channel_affinity_setting.max_entries",
+    "channel_affinity_setting.default_ttl_seconds",
+    "claude.model_headers_settings",
+    "claude.thinking_adapter_enabled",
+    "claude.thinking_adapter_budget_tokens_percentage",
+    "gemini.safety_settings",
+    "gemini.version_settings",
+    "gemini.thinking_adapter_enabled",
+    "gemini.thinking_adapter_budget_tokens_percentage",
+    "gemini.supported_imagine_models",
+    "gemini.function_call_thought_signature_enabled",
+    "gemini.remove_function_response_id_enabled",
+    "global.pass_through_request_enabled",
+    "global.thinking_model_blacklist",
+    "DataExportEnabled",
+    "log_setting.max_range_days",
+    "log_setting.user_export_enabled",
+    "system_task_setting.retention_days",
+    "TelegramOAuthEnabled",
+    "telegram.client_id",
+    "telegram.client_secret",
+    "WeChatAuthEnabled",
+    "WeChatServerAddress",
+    "WeChatServerToken",
+    "WeChatAccountQRCodeImageURL",
+    "DisplayTokenStatEnabled",
+    "legal.user_agreement",
+    "legal.privacy_policy",
+    "About",
+    "EmailVerificationEnabled",
+    "EmailDomainRestrictionEnabled",
+    "EmailDomainWhitelist",
+    "EmailAliasRestrictionEnabled",
+    "EmailProvider",
+    "ResendFrom",
+    "ResendApiKey",
+    "ResendSenderName",
+    "SMTPServer",
+    "SMTPPort",
+    "SMTPSecurity",
+    "SMTPForceAuthLogin",
+    "SMTPAccount",
+    "SMTPFrom",
+    "SMTPToken",
+    "GitHubOAuthEnabled",
+    "GitHubClientId",
+    "GitHubClientSecret",
+    "discord.enabled",
+    "discord.client_id",
+    "discord.client_secret",
+    "oidc.enabled",
+    "oidc.display_name",
+    "oidc.client_id",
+    "oidc.client_secret",
+    "oidc.well_known",
+    "oidc.authorization_endpoint",
+    "oidc.token_endpoint",
+    "oidc.user_info_endpoint",
+    "LinuxDOOAuthEnabled",
+    "LinuxDOClientId",
+    "LinuxDOClientSecret",
+    "LinuxDOMinimumTrustLevel",
+    "StripeApiSecret",
+    "StripeWebhookSecret",
+    "StripePriceId",
+    "StripeUnitPrice",
+    "StripeMinTopUp",
+    "StripePromotionCodesEnabled",
+    "payment_setting.epay_sign_type",
+    "payment_setting.epay_merchant_private_key",
+    "payment_setting.epay_platform_public_key",
+    "CreemApiKey",
+    "CreemWebhookSecret",
+    "CreemTestMode",
+    "CreemProducts",
+    "WaffoEnabled",
+    "WaffoSandbox",
+    "WaffoApiKey",
+    "WaffoSandboxApiKey",
+    "WaffoMerchantId",
+    "WaffoPrivateKey",
+    "WaffoSandboxPrivateKey",
+    "WaffoPublicCert",
+    "WaffoSandboxPublicCert",
+    "WaffoCurrency",
+    "WaffoUnitPrice",
+    "WaffoMinTopUp",
+    "WaffoNotifyUrl",
+    "WaffoReturnUrl",
+    "WaffoPayMethods",
+    "WaffoPancakeMerchantID",
+    "WaffoPancakePrivateKey",
+    "WaffoPancakeStoreID",
+    "WaffoPancakeProductID",
+    "WaffoPancakeReturnURL",
+    "model_deployment.ionet.enabled",
+    "model_deployment.ionet.api_key",
+]
+
+priv fn open(class: str) -> Item { Item { part: .Open, options: class.clone() } }
+/// A box shown only while tab `value` is open (key `tab`), or while setting `key` is `value`.
+priv fn when(move key: str, move value: str, move class: str) -> Item { Item { part: .When, key, label: value, options: class } }
+priv fn end() -> Item { Item { part: .End } }
+priv fn rule() -> Item { Item { part: .Rule } }
+priv fn words_of(move tag: str, move class: str, move text: str) -> Item { Item { part: .Words, key: tag, options: class, label: text } }
+priv fn toggle(move key: str, move label: str, move help: str) -> Item { Item { part: .Toggle, key, label, help } }
+priv fn toggle_thin(move key: str, move label: str, move help: str) -> Item { Item { part: .Thin, key, label, help } }
+priv fn field(move key: str, move label: str, move hint: str, move help: str) -> Item { Item { part: .Field, key, label, hint, help } }
+priv fn number(move key: str, move label: str, move hint: str, move help: str) -> Item { Item { part: .Number, key, label, hint, help } }
+priv fn counted(move key: str, move label: str, move unit: str, move help: str) -> Item { Item { part: .Counted, key, label, hint: unit, help } }
+priv fn secret(move key: str, move label: str, move hint: str, move help: str) -> Item { Item { part: .Secret, key, label, hint, help } }
+priv fn area(move key: str, move label: str, move hint: str, move help: str, rows: u32) -> Item { Item { part: .Area, key, label, hint, help, rows } }
+/// The same for a key, in small type.
+priv fn code_area(move key: str, move label: str, move hint: str, move help: str, rows: u32) -> Item { Item { part: .Area, key, label, hint, help, rows, options: "code" } }
+/// A part of the payment page in gates.t. A name with `-` only shows something; the others are settings.
+priv fn gate(move key: str) -> Item { Item { part: .Special, key, options: "gate" } }
+/// The same for a list that is saved with commas and typed line by line.
+priv fn lines(move key: str, move label: str, move hint: str, move help: str, rows: u32) -> Item { Item { part: .Area, key, label, hint, help, rows, options: "lines" } }
+priv fn json_box(move key: str, move label: str, move help: str) -> Item { Item { part: .Json, key, label, help } }
+/// The same with a lower box.
+priv fn json_low(move key: str, move label: str, move help: str) -> Item { Item { part: .Json, key, label, help, rows: 1 } }
+priv fn choice(move key: str, move label: str, move options: str, move help: str) -> Item { Item { part: .Choice, key, label, options, help } }
+priv fn radios(move key: str, move label: str, move options: str, move help: str, cards: u32) -> Item { Item { part: .Radios, key, label, options, help, rows: cards } }
+/// A list edited line by line. `add` names the button, `none` is shown for an empty list.
+priv fn table(move key: str, move label: str, move help: str, move add: str, move columns: str, move none: str) -> Item {
+    Item { part: .Table, key, label, help, options: "$add|$columns", hint: none }
+}
+priv fn special(move key: str) -> Item { Item { part: .Special, key } }
+
+pub fn settings_items(path: str) -> Vec<Item> {
+    match path {
+        "site/system-info" => site_system_info(),
+        "site/notice" => site_notice(),
+        "site/header-navigation" => site_header_navigation(),
+        "site/sidebar-modules" => site_sidebar_modules(),
+        "auth/basic-auth" => auth_basic_auth(),
+        "auth/oauth" => auth_oauth(),
+        "auth/passkey" => auth_passkey(),
+        "auth/bot-protection" => auth_bot_protection(),
+        "auth/custom-oauth" => auth_custom_oauth(),
+        "billing/quota" => billing_quota(),
+        "billing/currency" => billing_currency(),
+        "billing/model-pricing" => billing_model_pricing(),
+        "billing/group-pricing" => billing_group_pricing(),
+        "billing/payment" => billing_payment(),
+        "billing/checkin" => billing_checkin(),
+        "models/global" => models_global(),
+        "models/gemini" => models_gemini(),
+        "models/claude" => models_claude(),
+        "models/grok" => models_grok(),
+        "models/model-deployment" => models_model_deployment(),
+        "request-policies/routing" => request_policies_routing(),
+        "request-policies/health" => request_policies_health(),
+        "security/rate-limit" => security_rate_limit(),
+        "security/ssrf" => security_ssrf(),
+        "security/token-limits" => security_token_limits(),
+        "content/dashboard" => content_dashboard(),
+        "content/announcements" => content_announcements(),
+        "content/api-info" => content_api_info(),
+        "content/faq" => content_faq(),
+        "content/uptime-kuma" => content_uptime_kuma(),
+        "content/chat" => content_chat(),
+        "content/drawing" => content_drawing(),
+        "operations/behavior" => operations_behavior(),
+        "operations/alerts" => operations_alerts(),
+        "operations/email" => operations_email(),
+        "operations/worker" => operations_worker(),
+        "operations/logs" => operations_logs(),
+        "operations/performance" => operations_performance(),
+        "operations/update-checker" => operations_update_checker(),
+        _ => [],
+    }
+}
+
+priv fn site_system_info() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        open(SET_GRID),
+        field("SystemName", "System Name", "New API", "The name displayed across the application"),
+        field("ServerAddress", "Server Address", "https://yourdomain.com", "The public URL of your server, used for OAuth callbacks, webhooks, and other external integrations"),
+        field("TaskPublicAddress", "Async Task Public Address", "https://media.example.com/tasks", "Public base URL for async task media. Supports a dedicated media domain, port, or Nginx path prefix; falls back to Server Address when empty."),
+        field("Logo", "Logo URL", "https://example.com/logo.png", "URL to your logo image (optional)"),
+        field("general_setting.docs_link", "Documentation Link", "https://docs.example.com", "Link to your documentation site"),
+        area("Footer", "Footer", "© 2025 Your Company. All rights reserved.", "Footer text displayed at the bottom of pages", 4),
+        area("About", "About", "Enter HTML code (e.g., <p>About us...</p>) or a URL (e.g., https://example.com) to embed as iframe", "Supports HTML markup or iframe embedding. Enter HTML code directly, or provide a complete URL to automatically embed it as an iframe.", 4),
+        open("min-w-0 lg:col-span-2"),
+        area("HomePageContent", "Home Page Content", "Welcome to our New API...", "Content displayed on the home page (supports Markdown)", 6),
+        end(),
+        area("legal.user_agreement", "User Agreement", "Provide Markdown, HTML, or an external URL for the user agreement", "Leave empty to disable the agreement requirement. Supports Markdown, HTML, or a full URL to redirect users.", 6),
+        area("legal.privacy_policy", "Privacy Policy", "Provide Markdown, HTML, or an external URL for the privacy policy", "Leave empty to disable the privacy policy requirement. Supports Markdown, HTML, or a full URL to redirect users.", 6),
+        end(),
+        end(),
+    ]
+}
+
+priv fn site_notice() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        area("Notice", "Announcement content", "Planned maintenance on Friday at 22:00 UTC...", "", 8),
+        end(),
+    ]
+}
+
+priv fn site_header_navigation() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        open("grid gap-4 md:grid-cols-2"),
+        toggle("nav.home", "Home", "Landing page with system overview."),
+        toggle("nav.console", "Console", "User dashboard and quota controls."),
+        toggle("nav.docs", "Docs", "Documentation or external knowledge base."),
+        toggle("nav.about", "About", "Static page describing the platform."),
+        end(),
+        open("grid gap-4 lg:grid-cols-2"),
+        open("bg-muted/20 min-w-0 space-y-3 rounded-xl border px-3 py-2.5"),
+        toggle("nav.pricing", "Model Square", "Public model catalog and pricing page."),
+        open("border-border/70 ml-2 min-w-0 border-l pl-3"),
+        toggle_thin("nav.pricing.login", "Require login to view models", "Visitors must authenticate before accessing the pricing directory."),
+        end(),
+        end(),
+        open("bg-muted/20 min-w-0 space-y-3 rounded-xl border px-3 py-2.5"),
+        toggle("nav.rankings", "Rankings", "Public rankings page based on live usage data."),
+        open("border-border/70 ml-2 min-w-0 border-l pl-3"),
+        toggle_thin("nav.rankings.login", "Require login to view rankings", "Visitors must authenticate before accessing the rankings page."),
+        end(),
+        end(),
+        end(),
+        end(),
+    ]
+}
+
+priv fn site_sidebar_modules() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        open("bg-muted/20 min-w-0 space-y-3 rounded-xl border px-3 py-2.5"),
+        toggle("side.chat", "Chat area", "Playground experiments and live conversations."),
+        open("border-border/70 ml-2 min-w-0 border-l pl-3 grid gap-3 md:grid-cols-2"),
+        toggle_thin("side./playground", "Playground", "Experiment with prompts and models in real time."),
+        toggle_thin("side./chat", "Chat", "Access previous conversations and start new ones."),
+        end(),
+        end(),
+        open("bg-muted/20 min-w-0 space-y-3 rounded-xl border px-3 py-2.5"),
+        toggle("side.console", "Console area", "Dashboards, tokens, and usage analytics."),
+        open("border-border/70 ml-2 min-w-0 border-l pl-3 grid gap-3 md:grid-cols-2"),
+        toggle_thin("side./dashboard", "Dashboard", "Aggregated usage metrics and trend charts."),
+        toggle_thin("side./keys", "Token management", "Create, revoke, and audit API tokens."),
+        toggle_thin("side./usage-logs/common", "Usage logs", "Detailed request logs for investigations."),
+        toggle_thin("side./usage-logs/audit", "Audit Logs", "Login, security and access records"),
+        toggle_thin("side.drawing", "Drawing logs", "History of MjProxy-style image tasks."),
+        toggle_thin("side./usage-logs/task", "Task logs", "Background job tracker for queued work."),
+        end(),
+        end(),
+        open("bg-muted/20 min-w-0 space-y-3 rounded-xl border px-3 py-2.5"),
+        toggle("side.personal", "Personal area", "Wallet management and personal preferences."),
+        open("border-border/70 ml-2 min-w-0 border-l pl-3 grid gap-3 md:grid-cols-2"),
+        toggle_thin("side./wallet", "Wallet", "Top up balance and view billing history."),
+        toggle_thin("side./profile", "Profile", "Personal settings and profile management."),
+        toggle_thin("side./security", "Security & Access", "Manage your security settings and account access"),
+        end(),
+        end(),
+        open("bg-muted/20 min-w-0 space-y-3 rounded-xl border px-3 py-2.5"),
+        toggle("side.admin", "Admin area", "Global configuration and administrative tools."),
+        open("border-border/70 ml-2 min-w-0 border-l pl-3 grid gap-3 md:grid-cols-2"),
+        toggle_thin("side./channels", "Channels", "Configure upstream providers and routing."),
+        toggle_thin("side./models/metadata", "Models", "Manage catalog visibility and pricing."),
+        toggle_thin("side./redemption-codes", "Redeem codes", "Create and review invite or credit codes."),
+        toggle_thin("side./users", "Users", "Administer user accounts and roles."),
+        toggle_thin("side./system-settings", "System settings", "Advanced platform configuration."),
+        toggle_thin("side./subscriptions", "Subscription Management", "Manage subscription plans and pricing."),
+        end(),
+        end(),
+        end(),
+    ]
+}
+
+priv fn auth_basic_auth() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        toggle("PasswordLoginEnabled", "Password Login", "Allow users to log in with password"),
+        toggle("RegisterEnabled", "Registration Enabled", "Allow new users to register"),
+        toggle("PasswordRegisterEnabled", "Password Registration", "Allow registration with password"),
+        toggle("EmailVerificationEnabled", "Email Verification", "Require email verification for new accounts"),
+        toggle("EmailDomainRestrictionEnabled", "Email Domain Restriction", "Only allow specific email domains"),
+        toggle("EmailAliasRestrictionEnabled", "Email Alias Restriction", "Block email aliases (e.g., user+alias@domain.com)"),
+        area("EmailDomainWhitelist", "Email Domain Whitelist", "example.com\ncompany.com", "One domain per line (only used when domain restriction is enabled)", 4),
+        end(),
+    ]
+}
+
+priv fn auth_oauth() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        open("flex flex-col gap-2"),
+        special("oauth-tabs"),
+        when("tab", "0", "flex-1 text-sm outline-none grid min-w-0 gap-x-5 gap-y-6 lg:grid-cols-2 [&>[data-slot=form-item]]:min-w-0"),
+        special("guide-github"),
+        toggle("GitHubOAuthEnabled", "Enable GitHub OAuth", "Allow users to sign in with GitHub"),
+        field("GitHubClientId", "Client ID", "Your GitHub OAuth Client ID", ""),
+        secret("GitHubClientSecret", "Client Secret", "Your GitHub OAuth Client Secret", ""),
+        end(),
+        when("tab", "1", "flex-1 text-sm outline-none grid min-w-0 gap-x-5 gap-y-6 lg:grid-cols-2 [&>[data-slot=form-item]]:min-w-0"),
+        special("guide-discord"),
+        toggle("discord.enabled", "Enable Discord OAuth", "Allow users to sign in with Discord"),
+        field("discord.client_id", "Client ID", "Your Discord OAuth Client ID", ""),
+        secret("discord.client_secret", "Client Secret", "Your Discord OAuth Client Secret", ""),
+        end(),
+        when("tab", "2", "flex-1 text-sm outline-none grid min-w-0 gap-x-5 gap-y-6 lg:grid-cols-2 [&>[data-slot=form-item]]:min-w-0"),
+        special("guide-oidc"),
+        toggle("oidc.enabled", "Enable OIDC", "Allow users to sign in with OpenID Connect"),
+        field("oidc.display_name", "OIDC Display Name", "e.g. Company SSO", "Defaults to \"OIDC\" if left blank"),
+        field("oidc.client_id", "Client ID", "OIDC Client ID", ""),
+        secret("oidc.client_secret", "Client Secret", "OIDC Client Secret", ""),
+        field("oidc.well_known", "Well-Known URL", "https://provider.com/.well-known/openid-configuration", "Auto-discovers endpoints from the provider"),
+        field("oidc.authorization_endpoint", "Authorization Endpoint (Optional)", "Override auto-discovered endpoint", ""),
+        field("oidc.token_endpoint", "Token Endpoint (Optional)", "Override auto-discovered endpoint", ""),
+        field("oidc.user_info_endpoint", "User Info Endpoint (Optional)", "Override auto-discovered endpoint", ""),
+        end(),
+        when("tab", "3", "flex-1 text-sm outline-none grid min-w-0 gap-x-5 gap-y-6 lg:grid-cols-2 [&>[data-slot=form-item]]:min-w-0"),
+        special("guide-telegram"),
+        toggle("TelegramOAuthEnabled", "Enable Telegram OAuth", "Allow users to sign in with Telegram"),
+        secret("telegram.client_secret", "Client Secret", "Telegram OAuth Client Secret from BotFather", ""),
+        field("telegram.client_id", "Client ID", "Telegram OAuth Client ID from BotFather", ""),
+        end(),
+        when("tab", "4", "flex-1 text-sm outline-none grid min-w-0 gap-x-5 gap-y-6 lg:grid-cols-2 [&>[data-slot=form-item]]:min-w-0"),
+        special("guide-linuxdo"),
+        toggle("LinuxDOOAuthEnabled", "Enable LinuxDO OAuth", "Allow users to sign in with LinuxDO"),
+        field("LinuxDOClientId", "Client ID", "LinuxDO Client ID", ""),
+        secret("LinuxDOClientSecret", "Client Secret", "LinuxDO Client Secret", ""),
+        field("LinuxDOMinimumTrustLevel", "Minimum Trust Level", "0", "Minimum LinuxDO trust level required"),
+        end(),
+        when("tab", "5", "flex-1 text-sm outline-none grid min-w-0 gap-x-5 gap-y-6 lg:grid-cols-2 [&>[data-slot=form-item]]:min-w-0"),
+        toggle("WeChatAuthEnabled", "Enable WeChat Auth", "Allow users to sign in with WeChat"),
+        field("WeChatServerAddress", "Server Address", "https://wechat-server.example.com", ""),
+        secret("WeChatServerToken", "Server Token", "Server Token", ""),
+        field("WeChatAccountQRCodeImageURL", "QR Code Image URL", "https://example.com/qr-code.png", ""),
+        end(),
+        end(),
+        end(),
+    ]
+}
+
+priv fn auth_passkey() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        toggle("passkey.enabled", "Enable Passkey", "Allow users to register and sign in with Passkey (WebAuthn)"),
+        field("passkey.rp_display_name", "Passkey display name", "e.g. New API Console", "Human-readable name shown to users during Passkey prompts."),
+        open("bg-muted/20 min-w-0 rounded-xl border grid items-start gap-4 space-y-0 p-4 lg:grid-cols-2"),
+        words_of("h4", "text-sm font-medium lg:col-span-2", "Passkey domains"),
+        special("pass-domains"),
+        field("passkey.rp_id", "Primary Passkey domain", "e.g. example.com", "Enter a domain such as example.com or localhost, without a protocol, port or path. Put addresses with ports in Allowed Passkey websites."),
+        lines("passkey.legacy_rp_ids", "Compatible Passkey domains", "www.example.com", "Enter previous domains, one per line, without a protocol, port or path. Different ports on the same domain do not need compatible domains.", 3),
+        end(),
+        choice("passkey.user_verification", "User Verification", "required=Required|preferred=Recommended|discouraged=Discouraged", "Controls whether user verification (biometrics/PIN) is required during Passkey flows."),
+        choice("passkey.attachment_preference", "Device Type Preference", "=Unlimited|platform=Built-in Device|cross-platform=External Device", "Built-in: phone fingerprint/face, or Windows Hello; External: USB security key"),
+        toggle("passkey.allow_insecure_origin", "Allow Insecure Origins", "Permit Passkey registration on non-HTTPS origins (only recommended for development)"),
+        lines("passkey.origins", "Allowed Passkey websites", "https://example.com", "Enter one website address per line, such as https://example.com. Do not include a page path.", 4),
+        end(),
+    ]
+}
+
+priv fn auth_bot_protection() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        toggle("TurnstileCheckEnabled", "Enable Turnstile", "Protect login and registration with Cloudflare Turnstile"),
+        field("TurnstileSiteKey", "Site Key", "Your Turnstile site key", ""),
+        secret("TurnstileSecretKey", "Secret Key", "Your Turnstile secret key", ""),
+        end(),
+    ]
+}
+
+priv fn auth_custom_oauth() -> Vec<Item> {
+    [
+        special("custom-oauth"),
+    ]
+}
+
+priv fn billing_quota() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        open(SET_GRID),
+        number("QuotaForNewUser", "New User Quota", "", "Initial quota given to new users ($$0)"),
+        number("quota_setting.trust_quota_usd", "Wallet pre-consume bypass threshold (USD)", "", "Skip pre-consumption when the wallet balance and limited API key balance both exceed this amount. Set to 0 to always pre-consume. Subscriptions and asynchronous tasks always reserve quota."),
+        number("quota_setting.pre_consume_multiplier", "Input pre-consume multiplier", "", "Reserve the estimated input cost multiplied by this value, without estimating output tokens. Defaults to 1; positive decimals such as 0.5 and 1.5 are supported. Final charges use actual usage. Per-request and task prices are unaffected."),
+        number("QuotaForInviter", "Inviter Reward", "", "Quota given to users who invite others ($$0)"),
+        number("QuotaForInvitee", "Invitee Reward", "", "Quota given to invited users ($$0)"),
+        open("min-w-0 lg:col-span-2"),
+        toggle("quota_setting.enable_free_model_pre_consume", "Pre-Consume for Free Models", "When enabled, zero-cost models also pre-consume quota before final settlement."),
+        end(),
+        field("TopUpLink", "Top-Up Link", "https://example.com/topup", "External link for users to purchase quota"),
+        end(),
+        end(),
+    ]
+}
+
+priv fn billing_currency() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        when("general_setting.quota_display_type", "TOKENS", ""),
+        field("=QuotaPerUnit", "Quota Per Unit", "500000", "Number of tokens per unit quota"),
+        end(),
+        choice("general_setting.quota_display_type", "Display Mode", "USD=USD|CNY=CNY|CUSTOM=Custom Currency", "Choose how quota values are shown to users"),
+        when("general_setting.quota_display_type", "!TOKENS", ""),
+        number("USDExchangeRate", "USD Exchange Rate", "", "Real exchange rate between USD and your payment gateway currency"),
+        end(),
+        when("general_setting.quota_display_type", "CUSTOM", "grid gap-4 sm:grid-cols-2"),
+        field("general_setting.custom_currency_symbol", "Custom Currency Symbol", "e.g. ¥ or HK$", "Prefix used when displaying prices"),
+        number("general_setting.custom_currency_exchange_rate", "Units per USD", "e.g. 8 means 1 USD = 8 units", "Conversion rate from USD to your custom currency"),
+        end(),
+        toggle("DisplayTokenStatEnabled", "Display Token Statistics", "Show token usage statistics in the UI"),
+        end(),
+    ]
+}
+
+priv fn billing_model_pricing() -> Vec<Item> {
+    [
+        special("model-pricing"),
+    ]
+}
+
+priv fn billing_group_pricing() -> Vec<Item> {
+    [
+        special("groups"),
+        when("groups-json", "", "mt-2 grid min-w-0 gap-x-5 gap-y-6 lg:grid-cols-2 lg:[&>*:not([data-slot=form-item])]:col-span-2 lg:[&>[data-settings-form-span=full]]:col-span-2 lg:[&>[data-slot=alert]]:col-span-2 [&>[data-slot=form-item]]:min-w-0 lg:[&>[data-slot=form-item]:has(textarea)]:col-span-2 lg:[&>[data-slot=form-item]:has([data-slot=switch])]:col-span-2"),
+        json_box("=GroupRatio", "Group ratios", "JSON map of group → ratio applied when the user selects the group explicitly."),
+        json_low("TopupGroupRatio", "Top-up group ratios", "Optional multiplier per user group used when calculating recharge pricing. Provide a JSON object such as { \"default\": 1, \"vip\": 1.2 }."),
+        json_low("=UserUsableGroups", "Selectable groups", "JSON map of group → description exposed when users create API keys."),
+        json_box("GroupGroupRatio", "Inter-group overrides", "Nested JSON: source group → { targetGroup: ratio } to override billing when a user in one group uses a token of another group."),
+        json_low("AutoGroups", "Auto group order", "Priority order for tokens in the auto group. The system tries groups from top to bottom."),
+        number("MaxTokenAutoGroups", "Maximum custom groups per token", "", "Limits only token-specific Auto snapshots. Global Auto inheritance remains unlimited."),
+        json_box("group_ratio_setting.group_special_usable_group", "Special usable group rules", "Nested JSON defining per-group rules for adding (+:), removing (-:), or appending usable groups."),
+        toggle("DefaultUseAutoGroup", "Default to auto groups", "If default auto group is enabled, newly created tokens start with auto instead of an empty group."),
+        end(),
+    ]
+}
+
+priv fn billing_payment() -> Vec<Item> {
+    [
+        special("compliance"),
+        open("flex min-w-0 flex-col gap-2 pt-6"),
+        special("pay-tabs"),
+        when("tab", "0", "mt-6 min-w-0 flex-1 text-sm outline-none"),
+        open("space-y-4"),
+        open(""),
+        words_of("h3", "text-lg font-medium", "General Settings"),
+        words_of("p", "text-muted-foreground text-sm", "Shared configuration for all payment gateways"),
+        end(),
+        open("grid gap-6 md:grid-cols-2"),
+        number("Price", "Price (local currency / USD)", "", "How much to charge for each US dollar of balance (Epay)"),
+        number("MinTopUp", "Minimum top-up (USD)", "", "Smallest USD amount users can recharge (Epay)"),
+        end(),
+        table("PayMethods", "Payment methods", "Configured as PayMethods JSON. The type value decides which payment flow is used: stripe for Stripe, waffo_pancake for Waffo Pancake, and other values are sent to Epay as the type parameter.", "Add method", "name=Name|type=Payment type key|icon=Icon|min_topup=Min Top-up", "No payment methods configured"),
+        open("grid gap-6 md:grid-cols-2 md:items-start"),
+        json_box("payment_setting.amount_options", "Top-up amount options", "Preset recharge amounts (JSON array)"),
+        json_box("payment_setting.amount_discount", "Amount discount", "Discount map by recharge amount (JSON object)"),
+        end(),
+        json_box("TopupGroupRatio", "Top-up group ratios", "Multiplier for recharge pricing based on user groups."),
+        end(),
+        end(),
+        when("tab", "1", "mt-6 min-w-0 flex-1 text-sm outline-none"),
+        open("space-y-4"),
+        open(""),
+        words_of("h3", "text-lg font-medium", "Epay Gateway"),
+        words_of("p", "text-muted-foreground text-sm", "Configuration for Epay payment integration"),
+        end(),
+        special("epay-reminder"),
+        open("grid gap-6 md:grid-cols-2"),
+        field("PayAddress", "Epay endpoint", "https://pay.example.com", "Base address provided by your Epay service"),
+        field("CustomCallbackAddress", "Callback address", "https://gateway.example.com", "Only enter the site origin, for example https://api.example.com. Do not include any path such as /api/user/epay/notify. Leave blank to use the server address."),
+        end(),
+        open("grid gap-6 md:grid-cols-2 md:items-start"),
+        field("EpayId", "Epay merchant ID", "10001", ""),
+        choice("payment_setting.epay_sign_type", "Signature type", "MD5=MD5|RSA=RSA", "Use the same signature type as in your Epay merchant console"),
+        end(),
+        when("payment_setting.epay_sign_type", "!RSA", "grid gap-6 md:grid-cols-2"),
+        secret("EpayKey", "Epay secret key", "Enter new key to update", "Leave blank unless rotating the secret"),
+        end(),
+        when("payment_setting.epay_sign_type", "RSA", "grid gap-6 md:grid-cols-2 md:items-start"),
+        code_area("payment_setting.epay_merchant_private_key", "Merchant private key", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC...", "Leave blank to keep the existing key", 4),
+        code_area("payment_setting.epay_platform_public_key", "Platform public key", "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A...", "", 4),
+        end(),
+        end(),
+        end(),
+        when("tab", "2", "mt-6 min-w-0 flex-1 text-sm outline-none"),
+        open("space-y-4"),
+        open(""),
+        words_of("h3", "text-lg font-medium", "Stripe Gateway"),
+        words_of("p", "text-muted-foreground text-sm", "Configuration for Stripe payment integration"),
+        end(),
+        special("stripe-hook"),
+        open("grid gap-6 md:grid-cols-3"),
+        secret("StripeApiSecret", "API secret", "sk_xxx or rk_xxx", "Stripe API key (leave blank unless updating)"),
+        secret("StripeWebhookSecret", "Webhook secret", "whsec_xxx", "Webhook signing secret (leave blank unless updating)"),
+        field("StripePriceId", "Price ID", "price_xxx", "Stripe product price ID"),
+        end(),
+        open("grid gap-6 md:grid-cols-3"),
+        number("StripeUnitPrice", "Unit price (local currency / USD)", "", "e.g., 8 means 8 local currency per USD"),
+        number("StripeMinTopUp", "Minimum top-up (USD)", "", "Minimum recharge amount in USD"),
+        toggle("StripePromotionCodesEnabled", "Promotion codes", "Allow users to enter promo codes"),
+        end(),
+        end(),
+        end(),
+        when("tab", "3", "mt-6 min-w-0 flex-1 text-sm outline-none"),
+        open("space-y-4"),
+        open(""),
+        words_of("h3", "text-lg font-medium", "Creem Gateway"),
+        words_of("p", "text-muted-foreground text-sm", "Configuration for Creem payment integration"),
+        end(),
+        gate("creem-hook"),
+        open("grid gap-6 md:grid-cols-2"),
+        secret("CreemApiKey", "API Key", "Enter Creem API key", "Creem API key (leave blank unless updating)"),
+        secret("CreemWebhookSecret", "Webhook Secret", "Enter webhook secret", "Webhook signing secret (leave blank unless updating)"),
+        end(),
+        toggle("CreemTestMode", "Test Mode", "Enable test mode for Creem payments"),
+        gate("CreemProducts"),
+        end(),
+        end(),
+        when("tab", "4", "mt-6 min-w-0 flex-1 text-sm outline-none"),
+        open("space-y-4 pt-4"),
+        open(""),
+        words_of("h3", "text-lg font-medium", "Waffo Pancake MoR"),
+        words_of("p", "text-muted-foreground text-sm", "Start collecting payments globally without registering a company. Built for indie developers, OPC sole proprietorships, and startups. Waffo Pancake acts as your Merchant of Record, taking on the compliance burden of global payment collection — consumption tax, invoicing, subscription management, refunds, and chargebacks. Solo developers can launch fast and stay focused on product instead of compliance. Onboard in minutes — one prompt to a full integration."),
+        end(),
+        open("grid min-w-0 gap-x-5 gap-y-4 lg:grid-cols-2"),
+        gate("pancake-hook"),
+        field("WaffoPancakeMerchantID", "Merchant ID", "MER_xxx", ""),
+        code_area("WaffoPancakePrivateKey", "API Private Key", "Leave blank to keep the existing key", "The environment (test vs production) is decided by the key you paste here — use the Test key while integrating, then swap to the Production key when going live.", 4),
+        gate("WaffoPancakeStoreID"),
+        gate("WaffoPancakeProductID"),
+        gate("WaffoPancakeReturnURL"),
+        end(),
+        end(),
+        end(),
+        when("tab", "5", "mt-6 min-w-0 flex-1 text-sm outline-none"),
+        open("space-y-4 pt-4"),
+        open(""),
+        words_of("h3", "text-lg font-medium", "Waffo Aggregator Gateway"),
+        words_of("p", "text-muted-foreground text-sm", "Payment aggregator mode — onboard with your own registered company (offshore entity). Built for Enterprise."),
+        end(),
+        gate("waffo-note"),
+        open("grid gap-4 sm:grid-cols-2"),
+        toggle_thin("WaffoEnabled", "Enable Waffo", ""),
+        toggle_thin("WaffoSandbox", "Sandbox mode", ""),
+        end(),
+        open("grid grid-cols-2 gap-4"),
+        secret("WaffoApiKey", "API Key (Production)", "", ""),
+        secret("WaffoSandboxApiKey", "API Key (Sandbox)", "", ""),
+        end(),
+        field("WaffoMerchantId", "Merchant ID", "", ""),
+        open("grid grid-cols-2 gap-4"),
+        code_area("WaffoPrivateKey", "RSA Private Key (Production)", "", "", 3),
+        code_area("WaffoSandboxPrivateKey", "RSA Private Key (Sandbox)", "", "", 3),
+        end(),
+        open("grid grid-cols-2 gap-4"),
+        code_area("WaffoPublicCert", "Waffo Public Key (Production)", "", "", 3),
+        code_area("WaffoSandboxPublicCert", "Waffo Public Key (Sandbox)", "", "", 3),
+        end(),
+        open("grid grid-cols-3 gap-4"),
+        field("WaffoCurrency", "Currency", "", ""),
+        number("WaffoUnitPrice", "Unit price (USD)", "", ""),
+        number("WaffoMinTopUp", "Minimum top-up quantity", "", ""),
+        end(),
+        open("grid grid-cols-2 gap-4"),
+        field("WaffoNotifyUrl", "Callback notification URL", "https://example.com/api/waffo/webhook", ""),
+        field("WaffoReturnUrl", "Payment return URL", "https://example.com/wallet", ""),
+        end(),
+        rule(),
+        gate("WaffoPayMethods"),
+        end(),
+        end(),
+        end(),
+    ]
+}
+
+priv fn billing_checkin() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        toggle("checkin_setting.enabled", "Enable check-in feature", "Allow users to check in daily for random quota rewards"),
+        when("checkin_setting.enabled", "true", "grid gap-6 sm:grid-cols-2"),
+        number("checkin_setting.min_quota", "Minimum check-in quota", "1000", "Minimum quota amount awarded for check-in"),
+        number("checkin_setting.max_quota", "Maximum check-in quota", "10000", "Maximum quota amount awarded for check-in"),
+        end(),
+        end(),
+    ]
+}
+
+priv fn models_global() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        toggle("global.pass_through_request_enabled", "Enable Request Passthrough", "Forward requests directly to upstream providers without any post-processing."),
+        json_box("global.thinking_model_blacklist", "Models that skip thinking suffix processing", "Models listed here skip automatic -thinking / -nothinking suffix handling. Matched names are also exempt from @-modifier parsing and 400 validation. Prefix an entry with re: to match the full model name as a Go regular expression, for example re:.*@sha256:.*"),
+        rule(),
+        open("space-y-4"),
+        open("flex items-center gap-2"),
+        words_of("h3", "text-base font-semibold", "ChatCompletions -> Responses Compatibility"),
+        end(),
+        json_box("global.chat_completions_to_responses_policy", "Policy JSON", "Empty value will be saved as {}."),
+        end(),
+        rule(),
+        toggle("general_setting.ping_interval_enabled", "Keep-alive Ping", "Periodically send ping frames to keep streaming connections active."),
+        number("general_setting.ping_interval_seconds", "Ping Interval (seconds)", "", "Recommended to keep this high to avoid upstream throttling."),
+        end(),
+    ]
+}
+
+priv fn models_gemini() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        json_box("gemini.safety_settings", "Safety Settings", "Provide per-category safety overrides as JSON. Use `default` for fallback values."),
+        json_box("gemini.version_settings", "Version Overrides", "Map model identifiers to Gemini API versions. A `default` entry applies when no specific match is found."),
+        json_box("gemini.supported_imagine_models", "Supported Imagine Models", "Accepts a JSON array of model identifiers that support the Imagine API."),
+        open("bg-muted/20 min-w-0 space-y-3 rounded-xl border px-3 py-2.5"),
+        toggle("gemini.thinking_adapter_enabled", "Thinking Suffix Adapter", "Supports `-thinking`, `-thinking-{{budget}}`, `-nothinking`, and effort suffixes such as `-high` while routing to the correct Gemini variant. When off, model names are sent upstream unchanged."),
+        field("gemini.thinking_adapter_budget_tokens_percentage", "Budget Tokens Ratio", "", "Budget tokens = max tokens × ratio. Accepts a decimal between 0.002 and 1. Recommended to keep aligned with upstream billing."),
+        words_of("p", "text-muted-foreground text-sm", "Gemini will continue to auto-detect thinking mode even with the adapter disabled. Enable this only when you need finer control over pricing and budgeting."),
+        end(),
+        toggle("gemini.function_call_thought_signature_enabled", "Enable FunctionCall thoughtSignature Fill", "Fill thoughtSignature only for Gemini/Vertex channels using the OpenAI format"),
+        toggle("gemini.remove_function_response_id_enabled", "Remove functionResponse.id field", "Vertex AI does not support functionResponse.id. Enable this to remove the field automatically."),
+        end(),
+    ]
+}
+
+priv fn models_claude() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        json_box("claude.model_headers_settings", "Request Header Overrides", "Provide per-model header overrides as JSON. Useful for enabling beta features such as expanded context windows."),
+        json_box("claude.default_max_tokens", "Default Max Tokens", "Example { \"default\": 8192, \"claude-3-haiku-20240307\": 4096, \"claude-3-opus-20240229\": 4096, \"claude-3-7-sonnet-20250219-thinking\": 8192 }"),
+        open("bg-muted/20 min-w-0 space-y-3 rounded-xl border px-3 py-2.5"),
+        toggle("claude.thinking_adapter_enabled", "Thinking Suffix Adapter", "Adapt `-thinking`, `-nothinking`, and effort suffixes such as `-high` to Anthropic native thinking behavior while keeping billing predictable. When off, model names are sent upstream unchanged."),
+        field("claude.thinking_adapter_budget_tokens_percentage", "Budget Tokens Ratio", "", "Budget tokens = max tokens × ratio. Accepts a decimal between 0.1 and 1."),
+        end(),
+        end(),
+    ]
+}
+
+priv fn models_grok() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        toggle("grok.violation_deduction_enabled", "Enable violation deduction", "When enabled, violation requests will incur additional charges. Official documentation"),
+        number("grok.violation_deduction_amount", "Violation deduction amount", "", "Base amount. Actual deduction = base amount × system group rate."),
+        end(),
+    ]
+}
+
+priv fn models_model_deployment() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        toggle("model_deployment.ionet.enabled", "Enable io.net deployments", "Enable io.net model deployment service in console"),
+        when("model_deployment.ionet.enabled", "true", "grid min-w-0 gap-x-5 gap-y-6 lg:col-span-2 lg:grid-cols-2 lg:[&>[data-slot=alert]]:col-span-2 [&>[data-slot=form-item]]:min-w-0"),
+        gate("model_deployment.ionet.api_key"),
+        end(),
+        end(),
+    ]
+}
+
+priv fn request_policies_routing() -> Vec<Item> {
+    [
+        open(SET_CARD),
+        open("grid auto-rows-min items-start gap-1 px-4"),
+        words_of("div", "text-base leading-snug font-medium", "Session defaults"),
+        words_of("div", "text-muted-foreground text-sm", "Rules can inherit or override these defaults."),
+        end(),
+        open("px-4"),
+        toggle("channel_affinity_setting.enabled", "Enable session affinity", ""),
+        radios("channel_affinity_setting.session_mode", "", "off=Do not keep sessions|prefer=Prefer the original channel, allow switching|strict=Require the original channel", "", 3),
+        toggle("channel_affinity_setting.switch_on_success", "Update the session binding after a successful switch", "Later requests follow the new channel."),
+        toggle("channel_affinity_setting.keep_on_channel_disabled", "Keep the session binding when the channel is unavailable", "Otherwise the binding is removed."),
+        open("grid gap-4 pt-4 md:grid-cols-2"),
+        number("channel_affinity_setting.max_entries", "Maximum cached sessions", "", ""),
+        number("channel_affinity_setting.default_ttl_seconds", "Default session lifetime (seconds)", "", ""),
+        end(),
+        end(),
+        end(),
+        open(SET_CARD),
+        open("grid auto-rows-min items-start gap-1 px-4"),
+        words_of("div", "text-base leading-snug font-medium", "Retry budget"),
+        end(),
+        open("px-4 grid gap-4"),
+        number("RetryTimes", "Maximum retries", "", "Excludes the first attempt. Counted per group."),
+        field("AutomaticRetryStatusCodes", "Auto-retry status codes", "e.g. 401, 403, 429, 500-599", "2xx, 504 and 524 are always excluded."),
+        end(),
+        end(),
+    ]
+}
+
+priv fn request_policies_health() -> Vec<Item> {
+    [
+        open("text-muted-foreground space-y-1 text-sm"),
+        words_of("p", "", "Source: global settings. Changes take effect after saving."),
+        words_of("p", "", "With these settings, automatic disabling is off for all channels."),
+        end(),
+        open(SET_FORM),
+        open("flex min-w-0 flex-col gap-4"),
+        words_of("h4", "text-sm font-medium", "Channel health checks"),
+        open(SET_GRID),
+        open("bg-muted/20 min-w-0 space-y-3 rounded-xl border px-3 py-2.5"),
+        toggle("monitor_setting.auto_test_channel_enabled", "Scheduled channel tests", "Run background checks using the selected test mode"),
+        open("border-border/70 ml-2 min-w-0 border-l pl-3 grid gap-x-5 gap-y-4 lg:grid-cols-2"),
+        choice("monitor_setting.channel_test_mode", "Channel test mode", "scheduled_all=Actively check all channels|auto_ban_only=Check auto-disabled channels only|passive_recovery=Passive recovery", "Periodically checks all channels except manually disabled ones to detect failures and recover channels automatically."),
+        number("monitor_setting.auto_test_channel_minutes", "Test interval (minutes)", "", "Time between scheduled channel checks"),
+        end(),
+        end(),
+        number("monitor_setting.channel_test_concurrency", "Channel test concurrency", "", "Maximum number of channels tested at the same time (1-32)"),
+        toggle("AutomaticEnableChannelEnabled", "Re-enable on success", "Successful scheduled or bulk checks can restore automatically disabled channels. Manually disabled channels stay disabled."),
+        end(),
+        end(),
+        rule(),
+        open("flex min-w-0 flex-col gap-4"),
+        words_of("h4", "text-sm font-medium", "Auto-disable rules"),
+        open(SET_GRID),
+        toggle("AutomaticDisableChannelEnabled", "Disable on failure", "Apply disable rules to upstream request errors and scheduled or bulk health checks"),
+        number("ChannelDisableThreshold", "Health check timeout threshold (seconds)", "", "Scheduled or bulk health checks can disable a channel when this duration is exceeded, if both global and channel auto-disable are enabled."),
+        field("AutomaticDisableStatusCodes", "Auto-disable status codes", "e.g. 401, 403, 429, 500-599", "Accepts comma-separated status codes and inclusive ranges."),
+        area("AutomaticDisableKeywords", "Failure keywords", "one keyword per line", "If an upstream error contains any of these keywords (case insensitive), the channel will be disabled automatically.", 6),
+        end(),
+        end(),
+        end(),
+    ]
+}
+
+priv fn security_rate_limit() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        toggle("ModelRequestRateLimitEnabled", "Enable rate limiting", "This controls model request rate limiting. Web/API route throttling is configured by environment variables and may still return 429."),
+        open("grid gap-4 md:grid-cols-3"),
+        counted("ModelRequestRateLimitDurationMinutes", "Limit period", "minutes", "Time window for rate limiting"),
+        counted("ModelRequestRateLimitCount", "Max requests per period", "times", "Including failed requests, 0 = unlimited"),
+        counted("ModelRequestRateLimitSuccessCount", "Max successful requests", "times", "Only successful requests"),
+        end(),
+        table("list.rate_limits", "Group-based rate limits", "", "Add group", "group=Group Name|total=Max Requests (incl. failures)|success=Max Success", "No group-based rate limits configured. Click \"Add group\" to get started."),
+        end(),
+    ]
+}
+
+priv fn security_ssrf() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        toggle("fetch_setting.enable_ssrf_protection", "Enable SSRF Protection", "Prevent server-side request forgery attacks"),
+        toggle("fetch_setting.allow_private_ip", "Allow Private IPs", "Allow requests to private IP ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16)"),
+        choice("fetch_setting.domain_filter_mode", "Domain Filter Mode", "false=Blacklist (Block listed domains)|true=Whitelist (Only allow listed domains)", "Choose how to filter domains"),
+        area("fetch_setting.domain_list", "Domain Blacklist", "example.com\nblocked-site.com", "One domain per line", 4),
+        choice("fetch_setting.ip_filter_mode", "IP Filter Mode", "false=Blacklist (Block listed IPs)|true=Whitelist (Only allow listed IPs)", "Choose how to filter IP addresses"),
+        area("fetch_setting.ip_list", "IP Blacklist", "192.168.1.1\n10.0.0.0/8", "One IP or CIDR range per line", 4),
+        field("fetch_setting.allowed_ports", "Allowed Ports", "80,443,8080", "Comma-separated list of allowed ports (empty = all ports)"),
+        toggle("fetch_setting.apply_ip_filter_for_domain", "Apply IP Filter to Resolved Domains", "Check resolved IPs against IP filters even when accessing by domain"),
+        end(),
+    ]
+}
+
+priv fn security_token_limits() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        number("token_setting.max_user_tokens", "Maximum tokens per user", "", "Maximum number of tokens each user can create. Default 1000. Setting too large may affect performance."),
+        end(),
+    ]
+}
+
+priv fn content_dashboard() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        toggle("DataExportEnabled", "Enable Data Dashboard", ""),
+        open("grid gap-6 sm:grid-cols-2"),
+        number("DataExportInterval", "Refresh interval (minutes)", "", "Keep this above 1 minute to avoid heavy database load"),
+        choice("DataExportDefaultTime", "Default time granularity", "hour=Hour|day=Day|week=Week", "UI granularity only — data is still aggregated hourly"),
+        end(),
+        end(),
+    ]
+}
+
+priv fn content_announcements() -> Vec<Item> {
+    [
+        toggle("console_setting.announcements_enabled", "Enabled", ""),
+        table("list.announcements", "", "", "Add Announcement", "content=Content|publishDate=Publish Date|type=Type|extra=Extra", "No announcements yet. Click \"Add Announcement\" to create one."),
+    ]
+}
+
+priv fn content_api_info() -> Vec<Item> {
+    [
+        toggle("console_setting.api_info_enabled", "Enabled", ""),
+        table("list.api_info", "", "", "Add API", "url=URL|route=Route|description=Description|color=Color", "No API Domains yet. Click \"Add API\" to create one."),
+    ]
+}
+
+priv fn content_faq() -> Vec<Item> {
+    [
+        toggle("console_setting.faq_enabled", "Enabled", ""),
+        table("list.faq", "", "", "Add FAQ", "question=Question|answer=Answer", "No FAQ entries yet. Click \"Add FAQ\" to create one."),
+    ]
+}
+
+priv fn content_uptime_kuma() -> Vec<Item> {
+    [
+        toggle("console_setting.uptime_kuma_enabled", "Enabled", ""),
+        table("list.uptime", "", "", "Add Group", "category=Category Name|url=Uptime Kuma URL|slug=Status Page Slug", "No Uptime Kuma groups yet. Click \"Add Group\" to create one."),
+    ]
+}
+
+priv fn content_chat() -> Vec<Item> {
+    [
+        table("list.chats", "", "", "Add chat preset", "name=Chat Client Name|url=URL", "No chat presets yet. Click \"Add chat preset\" to create one."),
+    ]
+}
+
+priv fn content_drawing() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        open("space-y-4"),
+        toggle("DrawingEnabled", "Enable drawing features", "Required to expose MjProxy-style image generation to end users."),
+        toggle("MjNotifyEnabled", "Allow upstream callbacks", "When enabled, MjProxy callbacks are accepted (reveals server IP)."),
+        toggle("MjAccountFilterEnabled", "Allow accountFilter parameter", "Keep enabled if you need to proxy requests for different upstream accounts."),
+        toggle("MjForwardUrlEnabled", "Rewrite callback URLs to the local server", "Automatically replaces upstream callback URLs with the server address."),
+        toggle("MjModeClearEnabled", "Clear mode flags in prompts", "Removes MjProxy flags such as --fast, --relax, and --turbo from user prompts."),
+        toggle("MjActionCheckSuccessEnabled", "Require job success before follow-up actions", "Users must wait for a successful drawing before upscales or variations."),
+        end(),
+        end(),
+    ]
+}
+
+priv fn operations_behavior() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        toggle("DefaultCollapseSidebar", "Default Collapse Sidebar", "Sidebar collapsed by default for new users"),
+        toggle("DemoSiteEnabled", "Demo Site Mode", "Enable demo mode with limited functionality"),
+        toggle("SelfUseModeEnabled", "Self-Use Mode", "Optimize system for self-hosted single-user usage"),
+        end(),
+    ]
+}
+
+priv fn operations_alerts() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        words_of("p", "text-muted-foreground text-xs", "Collect relay latency and success-rate metrics for the model square."),
+        open("grid grid-cols-1 gap-4 md:grid-cols-4"),
+        toggle("perf_metrics_setting.enabled", "Enable model performance metrics", ""),
+        number("perf_metrics_setting.flush_interval", "Flush interval (minutes)", "", ""),
+        choice("perf_metrics_setting.bucket_time", "Aggregation bucket", "minute=1 minute|5min=5 minutes|hour=1 hour", ""),
+        number("perf_metrics_setting.retention_days", "Retention days", "", "0 means data is kept permanently"),
+        end(),
+        end(),
+    ]
+}
+
+priv fn operations_email() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        radios("EmailProvider", "Email sending method", "smtp=SMTP|resend=Resend API", "Only the selected method sends email. The other method keeps its settings.", 2),
+        when("EmailProvider", "resend", ""),
+        field("ResendFrom", "Sender email address", "noreply@example.com", "The domain must be verified in Resend."),
+        field("ResendSenderName", "Sender name", "New API", "The name recipients see. Leave blank to use the site name."),
+        secret("ResendApiKey", "Resend API key", "Enter new token to update", "Leave blank to keep the existing key"),
+        end(),
+        when("EmailProvider", "smtp", ""),
+        field("SMTPServer", "SMTP Host", "smtp.example.com", "Hostname or IP of your SMTP provider"),
+        open("grid gap-6 md:grid-cols-2"),
+        number("SMTPPort", "Port", "587", "Common ports include 25, 465, and 587"),
+        radios("SMTPSecurity", "SMTP encryption", "none=No encryption|ssl_tls=SSL/TLS|starttls=STARTTLS", "Choose one SMTP transport security mode", 0),
+        toggle("SMTPInsecureSkipVerify", "Skip SMTP TLS certificate verification", "Allow self-signed or hostname-mismatched SMTP certificates"),
+        toggle("SMTPForceAuthLogin", "Force AUTH LOGIN", "Force SMTP authentication using AUTH LOGIN method"),
+        end(),
+        field("SMTPAccount", "Username", "noreply@example.com", "Account used when authenticating with the SMTP server"),
+        field("SMTPFrom", "From Address", "New API <noreply@example.com>", "Display name and email used in outgoing messages"),
+        secret("SMTPToken", "Password / Access Token", "Enter new token to update", "Leave blank to keep the existing credential"),
+        end(),
+        open("bg-muted/20 min-w-0 space-y-3 rounded-xl border px-3 py-2.5"),
+        toggle("QuotaRemindEnabled", "Low balance reminder", "Remind users through their chosen notification method when their balance drops below the threshold"),
+        open("border-border/70 ml-2 min-w-0 border-l pl-3"),
+        number("QuotaRemindThreshold", "Default reminder threshold (USD)", "", ""),
+        end(),
+        end(),
+        end(),
+    ]
+}
+
+priv fn operations_worker() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        field("WorkerUrl", "Worker URL", "https://worker.example.workers.dev", "Requests will be forwarded to this worker. Trailing slashes are removed automatically."),
+        secret("WorkerValidKey", "Worker Access Key", "Enter new key to update", "Used to authenticate with the worker. Leave blank to keep the existing secret."),
+        toggle("WorkerAllowHttpImageRequestEnabled", "Allow HTTP image requests", "Enable when proxying workers that fetch images over HTTP."),
+        end(),
+    ]
+}
+
+priv fn operations_logs() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        open("flex min-w-0 flex-col gap-4"),
+        words_of("h4", "font-medium", "Log recording"),
+        toggle("LogConsumeEnabled", "Record quota usage", "Track per-request consumption to power usage analytics. Keeping this on increases database writes."),
+        end(),
+        rule(),
+        open("flex min-w-0 flex-col gap-4"),
+        words_of("h4", "font-medium", "Log search and export"),
+        open(SET_GRID),
+        toggle("log_setting.user_export_enabled", "Allow users to export logs", "Users can download their own logs from the usage log page. Administrators can always export."),
+        number("log_setting.max_range_days", "Longest log time range (days)", "", "The longest time range a user can view at once in the logs and on the dashboard, and the longest range any export can cover."),
+        end(),
+        end(),
+        rule(),
+        open("flex min-w-0 flex-col gap-4"),
+        words_of("h4", "font-medium", "System task records"),
+        open(SET_GRID),
+        number("system_task_setting.retention_days", "Keep finished tasks for (days)", "30", "Finished system tasks older than this are deleted automatically every day."),
+        end(),
+        end(),
+        rule(),
+        special("clean-logs"),
+        end(),
+    ]
+}
+
+priv fn operations_performance() -> Vec<Item> {
+    [
+        open(SET_FORM),
+        open(""),
+        words_of("h4", "font-medium", "Disk Cache Settings"),
+        words_of("p", "text-muted-foreground mt-1 text-xs", "When enabled, large request bodies are temporarily stored on disk instead of memory, significantly reducing memory usage. SSD recommended."),
+        end(),
+        open("grid grid-cols-1 gap-4 md:grid-cols-3"),
+        toggle("performance_setting.disk_cache_enabled", "Enable Disk Cache", ""),
+        number("performance_setting.disk_cache_threshold_mb", "Disk Cache Threshold (MB)", "", "Use disk cache when request body exceeds this size"),
+        number("performance_setting.disk_cache_max_size_mb", "Max Disk Cache Size (MB)", "", ""),
+        end(),
+        field("performance_setting.disk_cache_path", "Cache Directory", "Leave empty to use system temp directory", ""),
+        rule(),
+        open(""),
+        words_of("h4", "font-medium", "System Performance Monitoring"),
+        words_of("p", "text-muted-foreground mt-1 text-xs", "When performance monitoring is enabled and system resource usage exceeds the set threshold, new Relay requests will be rejected."),
+        end(),
+        open("grid grid-cols-1 gap-4 md:grid-cols-4"),
+        toggle("performance_setting.monitor_enabled", "Enable Performance Monitoring", ""),
+        number("performance_setting.monitor_cpu_threshold", "CPU Threshold (%)", "", ""),
+        number("performance_setting.monitor_memory_threshold", "Memory Threshold (%)", "", ""),
+        number("performance_setting.monitor_disk_threshold", "Disk Threshold (%)", "", ""),
+        end(),
+        end(),
+    ]
+}
+
+priv fn operations_update_checker() -> Vec<Item> {
+    [
+        special("version"),
+    ]
+}

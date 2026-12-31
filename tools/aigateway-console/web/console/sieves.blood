@@ -1,0 +1,2652 @@
+/// The page "Request processing": the instances, the editor of one of them with its trial, the dry run, and the record of what was done to a request.
+namespace console
+
+priv const SV_TILE: str = "bg-muted/70 ring-foreground/5 grid shrink-0 place-items-center rounded-xl ring-1"
+priv const SV_PAPER: str = "bg-background space-y-1 rounded-xl border p-3"
+priv const SV_LINES: str = "line-clamp-6 text-sm leading-6 break-words"
+priv const SV_TITLE_LINE: str = "text-muted-foreground text-xs font-medium"
+priv const SV_SCOPES: [(SvScope, str, str, str); 4] = [
+    (.Plugin, "sparkles", "Where the plugin suggests", "The channels and models the plugin is made for, new ones included"),
+    (.All, "globe", "All requests", "Whatever the group or channel"),
+    (.Groups, "users", "Chosen groups", "Only requests from the groups you pick"),
+    (.Channels, "plug", "Channels that add it", "Runs once a channel adds it in its settings"),
+]
+
+pub fn draw_sieves(s: State, mut v: web.View<Msg>) {
+    let d = s.sieves
+    let stuck = d.saving || d.keeping
+    box(mut v, "flex min-h-0 flex-1 flex-col overflow-hidden") { v =>
+        box(mut v, "shrink-0 px-3 pt-3 pb-2.5 sm:px-4 sm:pt-5 sm:pb-3") { v =>
+            box(mut v, TITLE_ROW) { v =>
+                box(mut v, "min-w-0 flex-1") { v =>
+                    leaf(mut v, "h2", "truncate text-base font-bold tracking-tight sm:text-lg", "Request processing")
+                }
+                box(mut v, TITLE_ACTIONS) { v =>
+                    v.button { v =>
+                        v.class(BTN_OUTLINE)
+                        v.attr("id", "sieve-dry")
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.disabled(!d.ready)
+                        v.on_click(.Sieve(.Dry))
+                        icon(mut v, "play", "24", "")
+                        v.text("Dry run")
+                    }
+                    v.button { v =>
+                        v.class(BTN_PRIMARY)
+                        v.attr("id", "sieve-add")
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.disabled(stuck)
+                        v.on_click(.Sieve(.Add))
+                        icon(mut v, "plus", "24", "")
+                        v.text("Add")
+                    }
+                }
+            }
+        }
+        box(mut v, "min-h-0 flex-1 overflow-auto px-3 pt-1 pb-3 sm:px-4 sm:pt-1.5 sm:pb-4") { v =>
+            v.span { v =>
+                v.attr("id", GEAR_PICTURES)
+                v.attr("hidden", "")
+                v.attr("data-bw-hook", "pictures")
+            }
+            box(mut v, "space-y-4") { v =>
+                leaf(mut v, "p", "text-muted-foreground text-sm", "Instances run from top to bottom. Those for all requests run first, then those for the request's group, then those a channel adds.")
+                if !d.problem.is_empty() {
+                    sync_oops("Failed to load", d.problem, "Retry", false, .Sieve(.Retry), mut v)
+                } else if !d.ready {
+                    sync_wait("Loading...", mut v)
+                } else if d.list.is_empty() {
+                    v.div { v =>
+                        v.key("none")
+                        v.div { v =>
+                            v.class(EMPTY_TALL)
+                            v.attr("data-slot", "empty")
+                            v.div { v =>
+                                v.class("flex max-w-sm flex-col items-center gap-2")
+                                v.attr("data-slot", "empty-header")
+                                v.div { v =>
+                                    v.class(EMPTY_ICON)
+                                    v.attr("data-slot", "empty-icon")
+                                    v.attr("data-variant", "icon")
+                                    icon(mut v, "database", "24", "size-6")
+                                }
+                                v.div { v =>
+                                    v.class("text-sm font-medium tracking-tight")
+                                    v.attr("data-slot", "empty-title")
+                                    v.text("No request processing yet")
+                                }
+                                v.div { v =>
+                                    v.class("text-muted-foreground [&>a:hover]:text-primary text-sm/relaxed [&>a]:underline [&>a]:underline-offset-4")
+                                    v.attr("data-slot", "empty-description")
+                                    v.text("Add an instance to check or change requests before they reach the model.")
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    v.div { v =>
+                        v.class("overflow-x-auto rounded-md border")
+                        v.key("rows")
+                        v.div { v =>
+                            v.class("relative w-full overflow-x-auto overflow-y-hidden")
+                            v.attr("data-slot", "table-container")
+                            v.table { v =>
+                                v.class(TABLE)
+                                v.attr("data-slot", "table")
+                                v.attr("aria-label", "Request processing")
+                                v.thead { v =>
+                                    v.class("[&_tr]:border-b")
+                                    v.attr("data-slot", "table-header")
+                                    v.tr { v =>
+                                        v.class(HEAD_ROW)
+                                        v.attr("data-slot", "table-row")
+                                        v.th { v =>
+                                            v.class(TH_ORDER)
+                                            v.attr("data-slot", "table-head")
+                                            v.text("Order")
+                                        }
+                                        for label in ["Name", "Plugin", "Applies to", "Enabled"] {
+                                            v.th { v =>
+                                                v.class(TH_FACTS)
+                                                v.attr("data-slot", "table-head")
+                                                v.text(label)
+                                            }
+                                        }
+                                        v.th { v =>
+                                            v.class("text-foreground h-10 px-2 align-middle font-medium whitespace-nowrap [&:has([role=checkbox])]:pr-0 text-right")
+                                            v.attr("data-slot", "table-head")
+                                            v.text("Actions")
+                                        }
+                                    }
+                                }
+                                v.tbody { v =>
+                                    v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+                                    v.attr("data-slot", "table-body")
+                                    for i in 0..d.list.len() {
+                                        sieve_line(s, i, stuck, mut v)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        leaf(mut v, "div", PAGE_FOOT, "")
+    }
+}
+
+priv fn sieve_line(s: State, i: u64, stuck: bool, mut v: web.View<Msg>) {
+    let d = s.sieves
+    let r = d.list[i]
+    let up_off = stuck || i == 0
+    let down_off = stuck || i + 1 == d.list.len()
+    v.tr { v =>
+        v.class(HEAD_ROW)
+        v.key("row-${r.id}")
+        v.attr("data-slot", "table-row")
+        v.td { v =>
+            v.class("p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0")
+            v.attr("data-slot", "table-cell")
+            box(mut v, "flex items-center gap-1") { v =>
+                leaf(mut v, "span", "text-muted-foreground w-5 text-xs tabular-nums", "${i + 1}")
+                v.button { v =>
+                    v.class(ROW_ICON)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.attr("aria-label", s.say("Move {{name}} up", [("name", r.name.clone())]))
+                    v.disabled(up_off)
+                    if up_off { v.attr("data-disabled", "") }
+                    v.on_click(.Sieve(.Move(i, true)))
+                    icon(mut v, "arrow-up", "24", "")
+                }
+                v.button { v =>
+                    v.class(ROW_ICON)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.attr("aria-label", s.say("Move {{name}} down", [("name", r.name.clone())]))
+                    v.disabled(down_off)
+                    if down_off { v.attr("data-disabled", "") }
+                    v.on_click(.Sieve(.Move(i, false)))
+                    icon(mut v, "arrow-down", "24", "")
+                }
+            }
+        }
+        v.td { v =>
+            v.class("p-2 align-middle [&:has([role=checkbox])]:pr-0 max-w-48 font-medium break-words whitespace-normal")
+            v.attr("data-slot", "table-cell")
+            v.attr("translate", "no")
+            v.text(r.name)
+        }
+        v.td { v =>
+            v.class("p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0")
+            v.attr("data-slot", "table-cell")
+            box(mut v, "flex min-w-0 items-center gap-2") { v =>
+                let g = d.row_of(r.plugin)
+                own_logo(g, 18, mut v)
+                v.span { v =>
+                    v.class("min-w-0 truncate")
+                    v.attr("translate", "no")
+                    v.text(s.gear_name(g))
+                }
+                let gone = d.plugins_ready && d.find(r.plugin) is .None
+                if gone {
+                    v.span { v =>
+                        v.class(PICKER_BADGE)
+                        v.attr("data-slot", "badge")
+                        v.attr("data-variant", "secondary")
+                        v.text("Plugin disabled")
+                    }
+                }
+            }
+        }
+        v.td { v =>
+            v.class("p-2 align-middle [&:has([role=checkbox])]:pr-0 max-w-72 break-words whitespace-normal")
+            v.attr("data-slot", "table-cell")
+            if !r.scope.is_empty() {
+                box(mut v, "space-y-1.5") { v =>
+                    leaf(mut v, "span", "", "Where the plugin suggests")
+                    sieve_place(s, r.scope, "space-y-1.5 text-xs", mut v)
+                    if d.moved(r) {
+                        v.button { v =>
+                            v.class("text-primary inline-flex items-center gap-1.5 text-sm font-medium underline-offset-4 hover:underline")
+                            v.attr("type", "button")
+                            v.attr("data-slot", "button")
+                            v.disabled(stuck)
+                            v.on_click(.Sieve(.Edit(i)))
+                            badge(BADGE_WARN, "Plugin changed where it runs", mut v)
+                            v.text("Review")
+                        }
+                    }
+                }
+            } else {
+                if r.global {
+                    v.text("All requests")
+                } else if !r.groups.is_empty() {
+                    v.text(joined(r.groups, ", "))
+                } else {
+                    v.text("Channels only")
+                }
+                if !r.models.is_empty() {
+                    v.span { v =>
+                        v.class("text-muted-foreground block text-xs")
+                        v.attr("translate", "no")
+                        v.text(s.say("Models: {{models}}", [("models", joined(r.models, ", "))]))
+                    }
+                }
+            }
+        }
+        v.td { v =>
+            v.class("p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0")
+            v.attr("data-slot", "table-cell")
+            sieve_switch("", r.enabled, s.say("Enable {{name}}", [("name", r.name.clone())]), stuck, .Sieve(.Turn(i)), mut v)
+        }
+        v.td { v =>
+            v.class("p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0")
+            v.attr("data-slot", "table-cell")
+            box(mut v, "flex justify-end gap-1") { v =>
+                v.button { v =>
+                    v.class(ROW_ICON)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.attr("aria-label", s.say("Edit {{name}}", [("name", r.name.clone())]))
+                    v.disabled(stuck)
+                    v.on_click(.Sieve(.Edit(i)))
+                    icon(mut v, "pencil", "24", "")
+                }
+                v.button { v =>
+                    v.class(ROW_ICON)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.attr("aria-label", s.say("Delete {{name}}", [("name", r.name.clone())]))
+                    v.disabled(stuck)
+                    v.on_click(.Sieve(.Drop(i)))
+                    icon(mut v, "trash2", "24", "")
+                }
+            }
+        }
+    }
+}
+
+priv fn sieve_switch(id: str, on: bool, label: str, off: bool, msg: Msg, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(SWITCH)
+        v.attr("id", id)
+        v.attr("type", "button")
+        v.attr("role", "switch")
+        v.attr("aria-checked", if on { "true" } else { "false" })
+        v.attr("aria-label", label)
+        v.attr("data-slot", "switch")
+        v.attr("data-size", "default")
+        if on { v.attr("data-checked", "") }
+        if !on { v.attr("data-unchecked", "") }
+        v.disabled(off)
+        if off { v.attr("data-disabled", "") }
+        v.on_click(msg)
+        v.span { v =>
+            v.class(SWITCH_THUMB)
+            v.attr("data-slot", "switch-thumb")
+            if on { v.attr("data-checked", "") }
+            if !on { v.attr("data-unchecked", "") }
+        }
+    }
+}
+
+/// The channels and models a plugin is made for.
+priv fn sieve_place(s: State, scope: str, class: str, mut v: web.View<Msg>) {
+    let p = read_place(scope)
+    box(mut v, class) { v =>
+        box(mut v, "flex flex-wrap items-center gap-x-3 gap-y-1") { v =>
+            leaf(mut v, "span", "text-muted-foreground shrink-0", "Channels")
+            if p.kinds.is_empty() {
+                leaf(mut v, "span", "", "All channels")
+            }
+            for k in p.kinds {
+                span(mut v, "inline-flex items-center gap-1.5") { v =>
+                    icon(mut v, provider_icon(k), "16", "")
+                    v.text(provider_name(k))
+                }
+            }
+        }
+        box(mut v, "flex flex-wrap items-center gap-x-3 gap-y-1") { v =>
+            leaf(mut v, "span", "text-muted-foreground shrink-0", "Models")
+            if p.models.is_empty() {
+                leaf(mut v, "span", "", "All models")
+            }
+            for m in p.models {
+                v.span { v =>
+                    v.class("inline-flex min-w-0 items-center gap-1.5")
+                    v.attr("translate", "no")
+                    if m.starts_with("re:") {
+                        v.span { v =>
+                            v.class(BADGE_OUTLINE_SMALL)
+                            v.attr("data-slot", "badge")
+                            v.attr("data-variant", "outline")
+                            v.text("Regex")
+                        }
+                        leaf(mut v, "code", "break-all whitespace-pre-wrap", m)
+                    } else {
+                        icon(mut v, model_icon(m), "16", "")
+                        leaf(mut v, "span", "break-all", m)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── Adding one: the plugins to choose from ───────────────────────────────────
+
+priv fn sieve_tile(g: GearRow, large: bool, mut v: web.View<Msg>) {
+    v.span { v =>
+        v.class(if large { "$SV_TILE size-12" } else { "$SV_TILE size-11" })
+        v.attr("aria-hidden", "true")
+        own_logo(g, if large { 28 } else { 24 }, mut v)
+    }
+}
+
+/// When a plugin runs, and what happens when it fails.
+priv fn sieve_runs(s: State, p: SvPlugin, more: str, mut v: web.View<Msg>) {
+    let checks = p.row.stages.is_empty() || !all_late(p.row.stages)
+    let replies = p.reads_replies()
+    span(mut v, "text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-normal$more") { v =>
+        for n in 0..p.row.stages.len() {
+            let dot = checks || replies || n + 1 < p.row.stages.len()
+            leaf(mut v, "span", if dot { "after:ml-2 after:content-['·']" } else { "" }, stage_name(p.row.stages[n]))
+        }
+        if checks || replies {
+            span(mut v, "inline-flex items-center gap-1.5") { v =>
+                v.span { v =>
+                    v.class(if p.optional { "size-1.5 rounded-full bg-success" } else { "size-1.5 rounded-full bg-warning" })
+                    v.attr("aria-hidden", "true")
+                }
+                v.text(if p.optional { "Skipped when it fails" } else if checks { "Refuses the request when it fails" } else { "Stops the reply when it fails" })
+            }
+        }
+    }
+}
+
+priv fn sieve_picker(s: State, mut v: web.View<Msg>) {
+    let d = s.sieves
+    v.div { v =>
+        v.class(PICTURE_DIALOG)
+        v.key("pick")
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Add request processing")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--nested-dialogs: 0; --dialog-content-height: auto;")
+        dialog_head("", "Add request processing", "Pick a plugin to start. You can change its settings at any time.", mut v)
+        box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+            box(mut v, DIALOG_BODY) { v =>
+                if d.plugins.is_empty() {
+                    leaf(mut v, "p", "text-muted-foreground py-10 text-center text-sm", "No request processing plugins installed")
+                } else {
+                    box(mut v, "grid gap-3 sm:grid-cols-2") { v =>
+                        for i in 0..d.plugins.len() {
+                            let p = d.plugins[i]
+                            v.button { v =>
+                                v.class(SV_ITEM)
+                                v.key("pick-${p.row.key}")
+                                v.attr("type", "button")
+                                v.attr("data-slot", "item")
+                                v.attr("data-variant", "outline")
+                                v.attr("data-size", "default")
+                                v.on_click(.Sieve(.Pick(i)))
+                                sieve_tile(p.row, false, mut v)
+                                v.div { v =>
+                                    v.class("flex flex-1 flex-col group-data-[size=xs]/item:gap-0 [&+[data-slot=item-content]]:flex-none min-w-0 gap-1")
+                                    v.attr("data-slot", "item-content")
+                                    v.div { v =>
+                                        v.class(SV_ITEM_NAME)
+                                        v.attr("data-slot", "item-title")
+                                        v.text(s.gear_name(p.row))
+                                        if d.used(p.row.key) > 0 {
+                                            leaf(mut v, "span", "text-muted-foreground text-xs font-normal", s.say("{{count}} added", [("count", "${d.used(p.row.key)}")]))
+                                        }
+                                    }
+                                    v.p { v =>
+                                        v.class(SV_ITEM_TEXT)
+                                        v.attr("data-slot", "item-description")
+                                        v.text(s.worded(p.about))
+                                    }
+                                    sieve_runs(s, p, " pt-1.5", mut v)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        dialog_cross(.CloseDialog, mut v)
+    }
+}
+
+// ── The editor ───────────────────────────────────────────────────────────────
+
+pub fn draw_sieve(s: State, mut v: web.View<Msg>) {
+    let d = s.sieves
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    if d.plugin.is_empty() {
+        sieve_picker(s, mut v)
+    } else {
+        sieve_editor(s, mut v)
+    }
+}
+
+priv fn sieve_editor(s: State, mut v: web.View<Msg>) {
+    let d = s.sieves
+    let g = d.row_of(d.plugin)
+    let at = d.find(d.plugin)
+    let name = if d.name.is_empty() { s.gear_name(g) } else { d.name.clone() }
+    v.div { v =>
+        v.class(if at is .Some(_) { DIALOG_FACTS } else { DIALOG_FACTS.replace("sm:max-w-5xl", "sm:max-w-2xl") })
+        v.key("edit")
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", name)
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--nested-dialogs: 0; --dialog-content-height: auto;")
+        v.div { v =>
+            v.class("flex flex-col gap-2 flex-shrink-0 text-start")
+            v.attr("data-slot", "dialog-header")
+            v.h2 { v =>
+                v.class("text-base leading-none font-medium")
+                v.attr("data-slot", "dialog-title")
+                span(mut v, "flex items-center gap-3.5") { v =>
+                    sieve_tile(g, true, mut v)
+                    span(mut v, "flex min-w-0 flex-1 flex-col gap-1") { v =>
+                        span(mut v, "flex min-w-0 items-center gap-1.5") { v =>
+                            if d.renaming {
+                                v.input { v =>
+                                    v.class(INPUT.replace("h-8", "h-8 max-w-sm text-base font-semibold").replace("text-base md:text-sm", ""))
+                                    v.attr("id", "sieve-name")
+                                    v.key("naming")
+                                    v.attr("type", "text")
+                                    v.attr("autocomplete", "off")
+                                    v.attr("maxlength", "64")
+                                    v.attr("aria-label", "Name")
+                                    v.attr("data-slot", "input")
+                                    v.prop_str("value", d.name)
+                                    v.on_input(.Type(.Sieve(.Name)))
+                                    v.on_blur(.Sieve(.Named))
+                                    v.on_keydown(.Sieve(.NameKey))
+                                }
+                            } else {
+                                v.span { v =>
+                                    v.class("truncate text-lg font-semibold")
+                                    v.key("named")
+                                    v.attr("translate", "no")
+                                    v.text(name)
+                                }
+                                v.button { v =>
+                                    v.class(ICON_TINY)
+                                    v.attr("type", "button")
+                                    v.attr("data-slot", "button")
+                                    v.attr("aria-label", "Rename")
+                                    v.disabled(d.keeping)
+                                    v.on_click(.Sieve(.Rename))
+                                    icon(mut v, "pencil", "24", "")
+                                }
+                            }
+                        }
+                        if at is .Some(i) {
+                            sieve_runs(s, d.plugins[i], "", mut v)
+                        }
+                    }
+                }
+            }
+            if at is .Some(i) {
+                v.p { v =>
+                    v.class("text-muted-foreground *:[a]:hover:text-foreground text-sm *:[a]:underline *:[a]:underline-offset-3")
+                    v.attr("data-slot", "dialog-description")
+                    v.text(s.worded(d.plugins[i].about))
+                }
+            }
+        }
+        box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+            box(mut v, DIALOG_BODY) { v =>
+                box(mut v, if at is .Some(_) { "grid gap-8 lg:grid-cols-[minmax(0,1fr)_360px]" } else { "space-y-7" }) { v =>
+                    v.form { v =>
+                        v.class("min-w-0 space-y-7")
+                        v.attr("id", "sieve-form")
+                        v.section { v =>
+                            v.class("space-y-2.5")
+                            leaf(mut v, "h3", SV_TITLE_LINE, "Settings")
+                            if at is .Some(_) {
+                                sieve_settings(s, mut v)
+                            } else {
+                                leaf(mut v, "p", "text-muted-foreground rounded-xl border p-4 text-sm", "This plugin is disabled or not installed, so the instance does not run. It keeps its settings.")
+                            }
+                        }
+                        sieve_where(s, mut v)
+                        if !d.refusal.is_empty() {
+                            v.div { v =>
+                                v.class("text-destructive text-sm font-normal whitespace-pre-wrap")
+                                v.attr("id", "sieve-refusal")
+                                v.attr("role", "alert")
+                                v.attr("data-slot", "field-error")
+                                v.text(d.refusal)
+                            }
+                        }
+                    }
+                    if at is .Some(i) {
+                        sieve_trial(s, d.plugins[i], mut v)
+                    }
+                }
+            }
+        }
+        v.div { v =>
+            v.class(DIALOG_BAR)
+            v.attr("data-slot", "dialog-footer")
+            box(mut v, "flex w-full flex-wrap items-center justify-between gap-3") { v =>
+                box(mut v, "flex items-center gap-3") { v =>
+                    if d.at < 0 {
+                        v.button { v =>
+                            v.class(BTN_SMALL_GHOST)
+                            v.attr("type", "button")
+                            v.attr("data-slot", "button")
+                            v.disabled(d.keeping)
+                            v.on_click(.Sieve(.Others))
+                            icon(mut v, "arrow-left", "24", "")
+                            v.text("Other plugins")
+                        }
+                    }
+                    v.label { v =>
+                        v.class("flex items-center gap-2.5 text-sm")
+                        sieve_switch("sieve-on", d.on, "Enabled", d.keeping, .Sieve(.On), mut v)
+                        v.text("Enabled")
+                    }
+                }
+                box(mut v, "flex gap-2") { v =>
+                    v.button { v =>
+                        v.class(BTN_OUTLINE)
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.disabled(d.keeping)
+                        v.on_click(.CloseDialog)
+                        v.text("Cancel")
+                    }
+                    v.button { v =>
+                        v.class(BTN_PRIMARY)
+                        v.attr("id", "sieve-save")
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.disabled(d.keeping)
+                        v.on_click(.Sieve(.Save))
+                        if d.keeping {
+                            icon(mut v, "loader-circle", "24", "size-4 animate-spin")
+                        }
+                        v.text(if d.keeping { "Saving..." } else { "Save" })
+                    }
+                }
+            }
+        }
+        dialog_cross(.CloseDialog, mut v)
+    }
+}
+
+priv fn sieve_settings(s: State, mut v: web.View<Msg>) {
+    let d = s.sieves
+    if d.specs.is_empty() {
+        leaf(mut v, "p", "text-muted-foreground text-sm", "This plugin has no settings.")
+    } else {
+        box(mut v, "divide-y rounded-xl border") { v =>
+            for i in 0..d.specs.len() {
+                let f = d.specs[i]
+                if sv_shown(d.specs, i, d.draft) {
+                    if f.kind == SvKind.Rows || f.kind == SvKind.Values {
+                        sieve_rows(s, i.to_u32(), mut v)
+                    } else {
+                        v.div { v =>
+                            v.class("px-4 py-3.5")
+                            v.key("set-${f.name}")
+                            sieve_setting(s, SvAt { field: i.to_u32(), row: 0, cell: 0 }, mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn sieve_hint(text: str, mut v: web.View<Msg>) {
+    if !text.is_empty() {
+        v.button { v =>
+            v.class("text-muted-foreground hover:text-foreground inline-flex rounded-sm")
+            v.attr("type", "button")
+            v.attr("aria-label", text)
+            v.attr("title", text)
+            v.attr("data-slot", "tooltip-trigger")
+            icon(mut v, "info", "24", "size-3.5")
+        }
+    }
+}
+
+priv fn sieve_star(on: bool, mut v: web.View<Msg>) {
+    if on {
+        v.span { v =>
+            v.class("text-destructive")
+            v.attr("aria-hidden", "true")
+            v.text("*")
+        }
+    }
+}
+
+priv fn sieve_wrong(text: str, small: bool, mut v: web.View<Msg>) {
+    if !text.is_empty() {
+        v.div { v =>
+            v.class(if small { "text-destructive font-normal text-xs" } else { "text-destructive text-sm font-normal" })
+            v.attr("role", "alert")
+            v.attr("data-slot", "field-error")
+            v.text(text)
+        }
+    }
+}
+
+/// A setting of its own: short ones beside the title, the others under it.
+priv fn sieve_setting(s: State, at: SvAt, mut v: web.View<Msg>) {
+    let d = s.sieves
+    let f = d.spec(at)
+    let id = d.box_id(at)
+    let wrong = s.sv_wrong(at)
+    let bad = !wrong.is_empty()
+    let about = s.worded(f.about)
+    let range = s.sv_range(f)
+    let hint = f.hint()
+    if f.kind == SvKind.Choices {
+        v.div { v =>
+            v.class(RULE_FIELD)
+            v.attr("role", "group")
+            v.attr("data-slot", "field")
+            v.attr("data-orientation", "vertical")
+            v.attr("data-invalid", if bad { "true" } else { "false" })
+            v.label { v =>
+                v.class(FIELD_LABEL)
+                v.attr("data-slot", "field-label")
+                v.text(s.sv_title(f))
+                sieve_star(f.needed, mut v)
+            }
+            if !about.is_empty() {
+                v.p { v =>
+                    v.class(FIELD_HINT)
+                    v.attr("data-slot", "field-description")
+                    v.text(about)
+                }
+            }
+            sieve_control(s, at, bad, mut v)
+            sieve_wrong(wrong, false, mut v)
+        }
+    } else if f.inline() {
+        v.div { v =>
+            v.class(SV_INLINE)
+            v.attr("role", "group")
+            v.attr("data-slot", "field")
+            v.attr("data-orientation", "vertical")
+            v.attr("data-invalid", if bad { "true" } else { "false" })
+            v.div { v =>
+                v.class("group/field-content flex flex-1 flex-col gap-0.5 leading-snug min-w-0")
+                v.attr("data-slot", "field-content")
+                v.label { v =>
+                    v.class(FIELD_LABEL)
+                    v.attr("data-slot", "field-label")
+                    v.attr("for", id)
+                    v.text(s.sv_title(f))
+                    sieve_star(f.needed, mut v)
+                }
+                if !about.is_empty() {
+                    v.p { v =>
+                        v.class(FIELD_HINT)
+                        v.attr("data-slot", "field-description")
+                        v.text(about)
+                    }
+                }
+                if !range.is_empty() {
+                    v.p { v =>
+                        v.class(FIELD_HINT)
+                        v.attr("data-slot", "field-description")
+                        v.text(range)
+                    }
+                }
+                sieve_wrong(wrong, false, mut v)
+            }
+            box(mut v, if f.kind == SvKind.Flag { "shrink-0 sm:w-56 w-auto sm:flex sm:justify-end" } else { "shrink-0 sm:w-56 w-full" }) { v =>
+                sieve_control(s, at, bad, mut v)
+            }
+        }
+    } else {
+        v.div { v =>
+            v.class(RULE_FIELD)
+            v.attr("role", "group")
+            v.attr("data-slot", "field")
+            v.attr("data-orientation", "vertical")
+            v.attr("data-invalid", if bad { "true" } else { "false" })
+            box(mut v, "flex flex-wrap items-center justify-between gap-2") { v =>
+                v.label { v =>
+                    v.class(FIELD_LABEL)
+                    v.attr("data-slot", "field-label")
+                    v.attr("for", id)
+                    v.text(s.sv_title(f))
+                    sieve_star(f.needed, mut v)
+                }
+                if d.plugin == "param-override" && f.name == "override" {
+                    v.button { v =>
+                        v.class(BTN_SMALL)
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.disabled(d.keeping)
+                        v.on_click(.Unavailable)
+                        icon(mut v, "wand-sparkles", "24", "")
+                        v.text("Visual edit")
+                    }
+                }
+            }
+            if !about.is_empty() {
+                v.p { v =>
+                    v.class(FIELD_HINT)
+                    v.attr("data-slot", "field-description")
+                    v.text(about)
+                }
+            }
+            sieve_control(s, at, bad, mut v)
+            if !range.is_empty() {
+                v.p { v =>
+                    v.class(FIELD_HINT)
+                    v.attr("data-slot", "field-description")
+                    v.text(range)
+                }
+            }
+            if !hint.is_empty() && f.kind != SvKind.Area {
+                if hint.contains("\n") {
+                    box(mut v, "space-y-1") { v =>
+                        leaf(mut v, "span", "text-muted-foreground text-xs", "Example")
+                        v.pre { v =>
+                            v.class("bg-muted/40 max-h-40 overflow-auto rounded-md p-2 font-mono text-xs break-all whitespace-pre-wrap")
+                            v.attr("translate", "no")
+                            v.text(hint)
+                        }
+                    }
+                } else {
+                    v.p { v =>
+                        v.class(FIELD_HINT)
+                        v.attr("data-slot", "field-description")
+                        v.text(s.say("Example: {{value}}", [("value", hint.clone())]))
+                    }
+                }
+            }
+            sieve_wrong(wrong, false, mut v)
+        }
+    }
+}
+
+/// The box itself.
+priv fn sieve_control(s: State, at: SvAt, bad: bool, mut v: web.View<Msg>) {
+    let d = s.sieves
+    let f = d.spec(at)
+    let had = d.cell(at)
+    let id = d.box_id(at)
+    let off = d.keeping
+    let title = s.sv_title(f)
+    let hint = f.hint()
+    let unit = f.unit_word()
+    let invalid = if bad { "true" } else { "false" }
+    match f.kind {
+        .Flag => sieve_switch(id, had.on, title, off, .Sieve(.Flip(at)), mut v),
+        .Choices => {
+            v.div { v =>
+                v.class(SV_PILLS)
+                v.attr("role", "group")
+                v.attr("data-slot", "toggle-group")
+                v.attr("data-variant", "outline")
+                v.attr("data-spacing", "2")
+                v.attr("data-orientation", "horizontal")
+                v.attr("aria-label", title)
+                v.attr("style", "--gap: 2;")
+                for n in 0..f.options.len() {
+                    let on = had.picked.contains(sv_plain(f.options[n].0))
+                    v.button { v =>
+                        v.class(SV_PILL)
+                        v.attr("type", "button")
+                        v.attr("aria-pressed", if on { "true" } else { "false" })
+                        if on { v.attr("data-pressed", "") }
+                        v.attr("data-slot", "toggle-group-item")
+                        v.attr("data-variant", "outline")
+                        v.attr("data-size", "sm")
+                        v.attr("data-spacing", "2")
+                        v.disabled(off)
+                        v.on_click(.Sieve(.Tick(at.field, n)))
+                        v.text(s.sv_option(f, f.options[n].0))
+                    }
+                }
+            }
+        }
+        .Choice => {
+            let unset = had.text.is_empty() || had.text == "\"\""
+            let usual = if unset && f.fallback.len() > 2 { s.sv_option(f, f.fallback) } else { "" }
+            v.button { v =>
+                v.class(SELECT_WHOLE)
+                v.attr("id", id)
+                v.attr("data-box", at.mark())
+                v.attr("type", "button")
+                v.attr("role", "combobox")
+                v.attr("aria-label", title)
+                v.attr("data-slot", "select-trigger")
+                v.attr("data-size", "default")
+                if unset { v.attr("data-placeholder", "") }
+                v.disabled(off)
+                v.on_click(.OpenMenu(.Sieve(.Choice(at))))
+                v.span { v =>
+                    v.class("flex flex-1 text-left")
+                    v.attr("data-slot", "select-value")
+                    if unset { v.attr("data-placeholder", "") }
+                    v.text(if !unset { s.sv_option(f, had.text) } else if usual.is_empty() { s.tr("Not set") } else { usual })
+                }
+                icon(mut v, "caret", "24", "text-muted-foreground pointer-events-none size-4")
+            }
+        }
+        .Json => json_code(had.text, id, title, hint, true, s.copied == CELL_COPIED + at.field.to_i64(), .Sieve(.CopyCell(at)), .Sieve(.TidyCell(at)), .Sieve(.Cell(at)), mut v),
+        .Area => {
+            let filled = sv_filled(had.text)
+            box(mut v, "space-y-1") { v =>
+                v.textarea { v =>
+                    v.class(SV_AREA)
+                    v.attr("id", id)
+                    v.attr("spellcheck", "false")
+                    v.attr("data-slot", "textarea")
+                    v.attr("placeholder", hint)
+                    v.attr("aria-invalid", invalid)
+                    v.disabled(off)
+                    v.prop_str("value", had.text)
+                    v.on_input(.Type(.Sieve(.Cell(at))))
+                }
+                if filled > 0 {
+                    leaf(mut v, "p", "text-muted-foreground text-right text-xs tabular-nums", s.say("Lines: {{value}}", [("value", grouped(filled))]))
+                }
+            }
+        }
+        .Lines => {
+            v.textarea { v =>
+                v.class(SV_AREA.replace("min-h-28 break-words whitespace-pre-wrap", "min-h-16 font-mono text-xs break-all whitespace-pre-wrap"))
+                v.attr("id", id)
+                v.attr("rows", "4")
+                v.attr("spellcheck", "false")
+                v.attr("data-slot", "textarea")
+                v.attr("placeholder", hint)
+                v.attr("aria-invalid", invalid)
+                v.disabled(off)
+                v.prop_str("value", had.text)
+                v.on_input(.Type(.Sieve(.Cell(at))))
+            }
+        }
+        .Bytes => {
+            box(mut v, "flex gap-2") { v =>
+                v.input { v =>
+                    v.class("$INPUT flex-1")
+                    v.attr("id", id)
+                    v.attr("type", "number")
+                    v.attr("inputmode", "decimal")
+                    v.attr("min", "0")
+                    v.attr("step", "any")
+                    v.attr("data-slot", "input")
+                    v.attr("placeholder", hint)
+                    v.attr("aria-invalid", invalid)
+                    v.disabled(off)
+                    v.prop_str("value", had.text)
+                    v.on_input(.Type(.Sieve(.Cell(at))))
+                }
+                v.button { v =>
+                    v.class(SV_UNIT)
+                    v.attr("data-box", at.mark())
+                    v.attr("type", "button")
+                    v.attr("role", "combobox")
+                    v.attr("aria-label", s.say("Unit of {{name}}", [("name", title.clone())]))
+                    v.attr("data-slot", "select-trigger")
+                    v.attr("data-size", "default")
+                    v.disabled(off)
+                    v.on_click(.OpenMenu(.Sieve(.Unit(at))))
+                    v.span { v =>
+                        v.class("flex flex-1 text-left")
+                        v.attr("data-slot", "select-value")
+                        v.text(if had.unit == 1 { "B" } else if had.unit == 1000 { "KB" } else { "MB" })
+                    }
+                    icon(mut v, "caret", "24", "text-muted-foreground pointer-events-none size-4")
+                }
+            }
+        }
+        .Number => {
+            if f.scale() is .Some(edges) {
+                sieve_scale(s, at, edges.0, edges.1, bad, mut v)
+            } else if !unit.is_empty() {
+                v.div { v =>
+                    v.class(INPUT_BOX)
+                    v.attr("data-slot", "input-group")
+                    v.attr("role", "group")
+                    v.input { v =>
+                        v.class(PICK_INPUT)
+                        v.attr("id", id)
+                        v.attr("type", "number")
+                        v.attr("inputmode", "decimal")
+                        v.attr("step", "any")
+                        v.attr("data-slot", "input-group-control")
+                        v.attr("placeholder", hint)
+                        v.attr("aria-invalid", invalid)
+                        v.disabled(off)
+                        v.prop_str("value", had.text)
+                        v.on_input(.Type(.Sieve(.Cell(at))))
+                    }
+                    v.div { v =>
+                        v.class(PICK_END)
+                        v.attr("role", "group")
+                        v.attr("data-slot", "input-group-addon")
+                        v.attr("data-align", "inline-end")
+                        v.text(unit)
+                    }
+                }
+            } else {
+                v.input { v =>
+                    v.class(INPUT)
+                    v.attr("id", id)
+                    v.attr("type", "number")
+                    v.attr("inputmode", "decimal")
+                    v.attr("step", "any")
+                    v.attr("data-slot", "input")
+                    v.attr("placeholder", hint)
+                    v.attr("aria-invalid", invalid)
+                    v.disabled(off)
+                    v.prop_str("value", had.text)
+                    v.on_input(.Type(.Sieve(.Cell(at))))
+                }
+            }
+        }
+        _ => {
+            v.input { v =>
+                v.class(if f.format == "regex" { "$INPUT font-mono" } else { INPUT })
+                v.attr("id", id)
+                v.attr("type", if f.format == "password" { "password" } else if f.format == "url" { "url" } else { "text" })
+                v.attr("autocomplete", if f.format == "password" { "new-password" } else { "off" })
+                v.attr("spellcheck", "false")
+                v.attr("data-slot", "input")
+                v.attr("placeholder", hint)
+                v.attr("aria-invalid", invalid)
+                v.disabled(off)
+                v.prop_str("value", had.text)
+                v.on_input(.Type(.Sieve(.Cell(at))))
+            }
+        }
+    }
+}
+
+priv fn sieve_scale(s: State, at: SvAt, low: i64, high: i64, bad: bool, mut v: web.View<Msg>) {
+    let d = s.sieves
+    let f = d.spec(at)
+    let had = d.cell(at)
+    let id = d.box_id(at)
+    let now = std.num.parse_i64(had.text.trim()) ?? (std.num.parse_i64(f.fallback) ?? low)
+    let share = if now <= low || high <= low { 0.0 } else if now >= high { 1.0 } else { (now - low).to_f64() / (high - low).to_f64() }
+    let spot = "calc(6px + ${std.text.fmt_f64_fixed(share, 4)} * (100% - 12px))"
+    box(mut v, "flex items-center gap-3") { v =>
+        v.div { v =>
+            v.class("data-horizontal:w-full data-vertical:h-full flex-1 py-1.5")
+            if true { v.attr("data-horizontal", "") }
+            v.attr("data-orientation", "horizontal")
+            v.attr("role", "group")
+            v.attr("data-slot", "slider")
+            v.div { v =>
+                v.class(SLIDER)
+                if true { v.attr("data-horizontal", "") }
+                v.attr("data-orientation", "horizontal")
+                if d.keeping { v.attr("data-disabled", "") }
+                v.div { v =>
+                    v.class(SLIDER_TRACK)
+                    if true { v.attr("data-horizontal", "") }
+                    v.attr("data-orientation", "horizontal")
+                    v.attr("data-slot", "slider-track")
+                    v.attr("style", "position: relative;")
+                    v.div { v =>
+                        v.class("bg-primary select-none data-horizontal:h-full data-vertical:w-full")
+                        if true { v.attr("data-horizontal", "") }
+                        v.attr("data-orientation", "horizontal")
+                        v.attr("data-slot", "slider-range")
+                        v.attr("style", "position: relative; height: inherit; inset-inline-start: 0px; width: $spot;")
+                    }
+                }
+                v.div { v =>
+                    v.class(SLIDER_THUMB)
+                    v.attr("data-orientation", "horizontal")
+                    v.attr("data-slot", "slider-thumb")
+                    v.attr("style", "position: absolute; inset-inline-start: $spot; top: 50%; translate: -50% -50%;")
+                }
+                v.input { v =>
+                    v.attr("type", "range")
+                    v.attr("aria-label", s.sv_title(f))
+                    v.attr("min", "$low")
+                    v.attr("max", "$high")
+                    v.attr("step", "1")
+                    v.disabled(d.keeping)
+                    v.prop_str("value", "$now")
+                    v.attr("style", "position: absolute; inset: -6px 0; width: 100%; height: 16px; margin: 0; opacity: 0; cursor: pointer;")
+                    v.on_input(.Type(.Sieve(.Cell(at))))
+                }
+            }
+        }
+        v.input { v =>
+            v.class("$INPUT w-20")
+            v.attr("id", id)
+            v.attr("type", "number")
+            v.attr("inputmode", "decimal")
+            v.attr("data-slot", "input")
+            v.attr("aria-invalid", if bad { "true" } else { "false" })
+            v.disabled(d.keeping)
+            v.prop_str("value", had.text)
+            v.on_input(.Type(.Sieve(.Cell(at))))
+        }
+    }
+}
+
+/// A setting of a line of a list: in a table without its title, in a card with it.
+priv fn sieve_cell(s: State, at: SvAt, table: bool, mut v: web.View<Msg>) {
+    let d = s.sieves
+    let f = d.spec(at)
+    let id = d.box_id(at)
+    let wrong = s.sv_wrong(at)
+    let bad = !wrong.is_empty()
+    let title = s.sv_title(f)
+    if table {
+        if f.kind == SvKind.Flag {
+            v.div { v =>
+                v.class(SV_CELL_SWITCH)
+                v.attr("role", "group")
+                v.attr("data-slot", "field")
+                v.attr("data-orientation", "horizontal")
+                v.label { v =>
+                    v.class(SV_CELL_LABEL)
+                    v.attr("data-slot", "field-label")
+                    v.attr("for", id)
+                    v.text(title)
+                }
+                sieve_control(s, at, bad, mut v)
+            }
+        } else {
+            v.div { v =>
+                v.class(SV_CELL)
+                v.attr("role", "group")
+                v.attr("data-slot", "field")
+                v.attr("data-orientation", "vertical")
+                v.attr("data-invalid", if bad { "true" } else { "false" })
+                v.label { v =>
+                    v.class(SV_CELL_LABEL)
+                    v.attr("data-slot", "field-label")
+                    v.attr("for", id)
+                    v.text(title)
+                }
+                sieve_control(s, at, bad, mut v)
+                sieve_wrong(wrong, true, mut v)
+            }
+        }
+    } else {
+        v.div { v =>
+            v.class(if f.kind == SvKind.Flag { SV_SMALL.replace("*:w-full", "*:w-auto").replace("min-w-0 ", "items-start ") } else { SV_SMALL })
+            v.attr("role", "group")
+            v.attr("data-slot", "field")
+            v.attr("data-orientation", "vertical")
+            v.attr("data-invalid", if bad { "true" } else { "false" })
+            box(mut v, "flex items-center gap-1") { v =>
+                v.label { v =>
+                    v.class(SV_SMALL_LABEL)
+                    v.attr("data-slot", "field-label")
+                    v.attr("for", id)
+                    v.text(title)
+                    sieve_star(f.needed && f.kind != SvKind.Flag, mut v)
+                }
+                sieve_hint(s.worded(f.about), mut v)
+            }
+            sieve_control(s, at, bad, mut v)
+            sieve_wrong(wrong, true, mut v)
+        }
+    }
+}
+
+/// The buttons that move a line and take it away.
+priv fn sieve_moves(s: State, field: u32, n: u64, count: u64, name: str, mut v: web.View<Msg>) {
+    let off = s.sieves.keeping
+    let up_off = off || n == 0
+    let down_off = off || n + 1 == count
+    box(mut v, "flex items-center") { v =>
+        v.button { v =>
+            v.class(ROW_ICON)
+            v.attr("type", "button")
+            v.attr("data-slot", "button")
+            v.attr("aria-label", s.say("Move {{name}} up", [("name", name.clone())]))
+            v.disabled(up_off)
+            if up_off { v.attr("data-disabled", "") }
+            v.on_click(.Sieve(.RowMove(field, n, true)))
+            icon(mut v, "arrow-up", "24", "")
+        }
+        v.button { v =>
+            v.class(ROW_ICON)
+            v.attr("type", "button")
+            v.attr("data-slot", "button")
+            v.attr("aria-label", s.say("Move {{name}} down", [("name", name.clone())]))
+            v.disabled(down_off)
+            if down_off { v.attr("data-disabled", "") }
+            v.on_click(.Sieve(.RowMove(field, n, false)))
+            icon(mut v, "arrow-down", "24", "")
+        }
+        v.button { v =>
+            v.class(ROW_ICON)
+            v.attr("type", "button")
+            v.attr("data-slot", "button")
+            v.attr("aria-label", s.say("Delete {{name}}", [("name", name.clone())]))
+            v.disabled(off)
+            v.on_click(.Sieve(.RowDrop(field, n)))
+            icon(mut v, "x", "24", "")
+        }
+    }
+}
+
+priv fn sieve_rows(s: State, field: u32, mut v: web.View<Msg>) {
+    let d = s.sieves
+    let f = d.specs[field.to_u64()]
+    let rows = d.draft[field.to_u64()].rows
+    let item = s.sv_item(f)
+    let pairs = f.kind == SvKind.Values
+    let table = pairs || f.table()
+    let full = d.keeping || (f.many >= 0 && rows.len().to_i64() >= f.many)
+    let about = s.worded(f.about)
+    v.el("fieldset") { v =>
+        v.class("flex flex-col has-[>[data-slot=checkbox-group]]:gap-3 has-[>[data-slot=radio-group]]:gap-3 gap-3 px-4 py-3.5")
+        v.key("set-${f.name}")
+        v.attr("data-slot", "field-set")
+        box(mut v, "space-y-0.5") { v =>
+            v.el("legend") { v =>
+                v.class("font-medium data-[variant=label]:text-sm data-[variant=legend]:text-base mb-0")
+                v.attr("data-slot", "field-legend")
+                v.attr("data-variant", "label")
+                v.text(s.sv_title(f))
+            }
+            if !about.is_empty() {
+                v.p { v =>
+                    v.class(FIELD_HINT)
+                    v.attr("data-slot", "field-description")
+                    v.text(about)
+                }
+            }
+        }
+        if rows.is_empty() {
+            v.p { v =>
+                v.class("text-muted-foreground text-sm")
+                v.key("none")
+                v.text("None added yet")
+            }
+        } else if table {
+            v.div { v =>
+                v.class("overflow-x-auto")
+                v.key("table")
+                v.div { v =>
+                    v.class(if pairs { "grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-start gap-2" } else { "grid min-w-max items-start gap-x-2 gap-y-2 sm:min-w-0" })
+                    v.attr("style", if pairs { "" } else { f.columns() })
+                    for one in f.items {
+                        v.div { v =>
+                            v.class("text-muted-foreground flex items-center gap-1 text-xs whitespace-nowrap")
+                            v.key("head-${one.name}")
+                            v.attr("aria-hidden", "true")
+                            leaf(mut v, "span", "", s.sv_title(one))
+                            if !pairs {
+                                sieve_star(one.needed, mut v)
+                            }
+                            sieve_hint(s.worded(one.about), mut v)
+                        }
+                    }
+                    v.div { v =>
+                        v.key("head-end")
+                    }
+                    for n in 0..rows.len() {
+                        let row = rows[n]
+                        let name = "$item ${n + 1}"
+                        v.div { v =>
+                            v.class("contents")
+                            v.key("row-${row.key}")
+                            v.attr("role", "group")
+                            v.attr("aria-label", name)
+                            for c in 0..f.items.len() {
+                                if sv_shown(f.items, c, row.cells) {
+                                    sieve_cell(s, SvAt { field, row: row.key, cell: c.to_u32() }, true, mut v)
+                                } else {
+                                    leaf(mut v, "div", "", "")
+                                }
+                            }
+                            if pairs {
+                                v.button { v =>
+                                    v.class("$ROW_ICON mt-0.5")
+                                    v.attr("type", "button")
+                                    v.attr("data-slot", "button")
+                                    v.attr("aria-label", s.say("Delete {{name}}", [("name", name.clone())]))
+                                    v.disabled(d.keeping)
+                                    v.on_click(.Sieve(.RowDrop(field, n)))
+                                    icon(mut v, "x", "24", "")
+                                }
+                            } else {
+                                sieve_moves(s, field, n, rows.len(), name, mut v)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            v.ol { v =>
+                v.class("space-y-2")
+                v.key("cards")
+                for n in 0..rows.len() {
+                    let row = rows[n]
+                    let name = "$item ${n + 1}"
+                    v.li { v =>
+                        v.class("bg-muted/30 space-y-3 rounded-lg border p-3")
+                        v.key("row-${row.key}")
+                        v.attr("aria-label", name)
+                        box(mut v, "flex items-center justify-between gap-2") { v =>
+                            leaf(mut v, "span", "text-muted-foreground text-xs font-medium", name)
+                            sieve_moves(s, field, n, rows.len(), name, mut v)
+                        }
+                        box(mut v, "grid gap-3 sm:grid-cols-3") { v =>
+                            for c in 0..f.items.len() {
+                                if sv_shown(f.items, c, row.cells) {
+                                    v.div { v =>
+                                        v.class(if f.items[c].wide() { "min-w-0 sm:col-span-3" } else { "min-w-0" })
+                                        v.key("cell-${f.items[c].name}")
+                                        sieve_cell(s, SvAt { field, row: row.key, cell: c.to_u32() }, false, mut v)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        box(mut v, "") { v =>
+            v.button { v =>
+                v.class(SV_MORE)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.disabled(full)
+                v.on_click(.Sieve(.Row(field)))
+                icon(mut v, "plus", "24", "")
+                v.text(if pairs { s.tr("Add model") } else { s.say("Add {{name}}", [("name", item.clone())]) })
+            }
+        }
+    }
+}
+
+// ── Where it runs ────────────────────────────────────────────────────────────
+
+priv fn sieve_card(on: bool, mark: str, title: str, text: str, off: bool, msg: Msg, mut v: web.View<Msg>) {
+    v.label { v =>
+        v.class(FIELD_LABEL)
+        v.attr("data-slot", "field-label")
+        v.on_click(msg)
+        v.div { v =>
+            v.class(SV_CARD)
+            v.attr("role", "group")
+            v.attr("data-slot", "field")
+            v.attr("data-orientation", "horizontal")
+            box(mut v, "min-w-0 flex-1 space-y-1") { v =>
+                span(mut v, "flex items-center gap-1.5 text-sm font-medium") { v =>
+                    icon(mut v, mark, "24", "text-muted-foreground size-4")
+                    v.text(title)
+                }
+                v.p { v =>
+                    v.class(FIELD_NOTE)
+                    v.attr("data-slot", "field-description")
+                    v.text(text)
+                }
+            }
+            v.button { v =>
+                v.class(RADIO_DOT)
+                v.attr("type", "button")
+                v.attr("role", "radio")
+                v.attr("aria-checked", if on { "true" } else { "false" })
+                v.attr("aria-label", title)
+                v.attr("data-slot", "radio-group-item")
+                if on { v.attr("data-checked", "") }
+                if !on { v.attr("data-unchecked", "") }
+                v.disabled(off)
+                if on {
+                    v.span { v =>
+                        v.class("flex size-4 items-center justify-center")
+                        if true { v.attr("data-checked", "") }
+                        v.attr("data-slot", "radio-group-indicator")
+                        leaf(mut v, "span", "bg-primary-foreground absolute top-1/2 left-1/2 size-2 -translate-x-1/2 -translate-y-1/2 rounded-full", "")
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn sieve_where(s: State, mut v: web.View<Msg>) {
+    let d = s.sieves
+    let place = d.place()
+    let follows = d.follows()
+    v.section { v =>
+        v.class("space-y-2.5")
+        v.h3 { v =>
+            v.class(SV_TITLE_LINE)
+            v.attr("id", "sieve-where")
+            v.text("Where it runs")
+        }
+        v.div { v =>
+            v.class(if place.is_empty() { "w-full grid gap-2 sm:grid-cols-3" } else { "w-full grid gap-2 sm:grid-cols-2" })
+            v.attr("role", "radiogroup")
+            v.attr("data-slot", "radio-group")
+            v.attr("aria-labelledby", "sieve-where")
+            for (scope, mark, title, text) in SV_SCOPES {
+                if scope != SvScope.Plugin || !place.is_empty() {
+                    sieve_card(d.scope == scope, mark, title, text, d.keeping, .Sieve(.Scope(scope)), mut v)
+                }
+            }
+        }
+        if follows {
+            v.div { v =>
+                v.class("space-y-2 rounded-xl border p-3")
+                v.key("place")
+                if d.place_gone() {
+                    leaf(mut v, "p", "text-sm font-medium", "The plugin no longer suggests where it runs, so this instance does not run. Choose another place for it.")
+                } else if !d.old_place().is_empty() && d.moved(d.list[d.at.to_u64()]) {
+                    leaf(mut v, "p", "text-sm font-medium", "The plugin changed where it runs. Saving confirms the new range.")
+                }
+                sieve_place(s, place, "space-y-1.5 text-sm", mut v)
+            }
+        }
+        if d.scope == SvScope.Groups {
+            let all = s.sieve_groups()
+            v.div { v =>
+                v.class(CHIPS)
+                v.key("groups")
+                v.attr("id", "menu-sieve-groups")
+                v.attr("data-slot", "combobox-chips")
+                for i in 0..all.len() {
+                    if d.groups.contains(all[i]) {
+                        sieve_chip("", all[i], .Sieve(.Group(i)), mut v)
+                    }
+                }
+                v.input { v =>
+                    v.class("min-w-16 flex-1 outline-none")
+                    v.attr("id", "sieve-groups")
+                    v.key("groups-input")
+                    v.attr("type", "text")
+                    v.attr("role", "combobox")
+                    v.attr("autocomplete", "off")
+                    v.attr("data-slot", "combobox-chip-input")
+                    v.attr("aria-label", "Select groups")
+                    v.attr("placeholder", if d.groups.is_empty() { "Select groups" } else { "" })
+                    v.disabled(d.keeping)
+                    v.prop_str("value", d.group_word)
+                    v.on_input(.Type(.Sieve(.GroupWord)))
+                    v.on_click(.OpenMenu(.Sieve(.Groups)))
+                }
+            }
+            if d.tried && d.groups.is_empty() {
+                sieve_wrong("Pick at least one group", false, mut v)
+            }
+        }
+        if !follows {
+            v.div { v =>
+                v.class("w-full grid gap-2 pt-1 sm:grid-cols-2")
+                v.key("which")
+                v.attr("role", "radiogroup")
+                v.attr("data-slot", "radio-group")
+                v.attr("aria-label", "Models")
+                sieve_card(!d.chosen, "boxes", "All models", "Whatever model the request asks for", d.keeping, .Sieve(.Chosen(false)), mut v)
+                sieve_card(d.chosen, "list-checks", "Chosen models", "Only requests for the models you pick", d.keeping, .Sieve(.Chosen(true)), mut v)
+            }
+            if d.chosen {
+                sieve_models(s, mut v)
+            }
+        }
+    }
+}
+
+priv fn sieve_chip(mark: str, name: str, msg: Msg, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(CHIP)
+        v.key("chip-$name")
+        v.attr("data-slot", "combobox-chip")
+        if !mark.is_empty() {
+            v.span { v =>
+                v.class("inline-flex shrink-0")
+                v.attr("aria-hidden", "true")
+                icon(mut v, mark, "16", "")
+            }
+        }
+        v.span { v =>
+            v.class(CHIP_TEXT)
+            v.attr("translate", "no")
+            v.text(name)
+        }
+        v.button { v =>
+            v.class(CHIP_X)
+            v.attr("type", "button")
+            v.attr("data-slot", "combobox-chip-remove")
+            v.attr("aria-label", "Remove $name")
+            v.on_click(msg)
+            icon(mut v, "close", "24", "pointer-events-none")
+        }
+    }
+}
+
+priv fn model_mark_of(name: str) -> str { if name.starts_with("re:") { "" } else { model_icon(name) } }
+priv const SV_FEW: u64 = 8
+priv const SV_CHIP_MORE: str = "bg-muted text-muted-foreground hover:bg-muted/80 hover:text-foreground flex h-[calc(--spacing(5.25))] w-fit cursor-pointer items-center justify-center rounded-sm px-1.5 text-xs font-medium whitespace-nowrap transition-colors"
+
+priv fn sieve_models(s: State, mut v: web.View<Msg>) {
+    let d = s.sieves
+    let wrong = if d.empty_rule() { "Model regex cannot be empty" } else if d.tried && d.models.is_empty() { "Pick at least one model" } else { "" }
+    let bad = if wrong.is_empty() { "false" } else { "true" }
+    v.div { v =>
+        v.class(RULE_FIELD)
+        v.key("models")
+        v.attr("role", "group")
+        v.attr("data-slot", "field")
+        v.attr("data-orientation", "vertical")
+        v.attr("data-invalid", bad)
+        v.div { v =>
+            v.class(CHIPS)
+            v.attr("id", "menu-sieve-models")
+            v.attr("data-slot", "combobox-chips")
+            for i in 0..d.models.len() {
+                if d.all_chips || i < SV_FEW {
+                    sieve_chip(model_mark_of(d.models[i]), d.models[i], .Sieve(.Unmodel(i)), mut v)
+                }
+            }
+            if d.models.len() > SV_FEW {
+                v.button { v =>
+                    v.class(SV_CHIP_MORE)
+                    v.key("more")
+                    v.attr("type", "button")
+                    v.attr("title", if d.all_chips { "Collapse" } else { "Show All" })
+                    v.on_click(.Sieve(.AllChips))
+                    v.text(if d.all_chips { s.tr("Collapse") } else { s.say("+{{count}} more", [("count", "${d.models.len() - SV_FEW}")]) })
+                }
+            }
+            v.input { v =>
+                v.class("min-w-16 flex-1 outline-none")
+                v.attr("id", "sieve-models")
+                v.key("models-input")
+                v.attr("type", "text")
+                v.attr("role", "combobox")
+                v.attr("autocomplete", "off")
+                v.attr("data-slot", "combobox-chip-input")
+                v.attr("aria-label", "Select models or add custom ones")
+                v.attr("aria-invalid", bad)
+                v.attr("placeholder", if d.models.is_empty() { "Select models or add custom ones" } else { "" })
+                v.disabled(d.keeping)
+                v.prop_str("value", d.model_word)
+                v.on_input(.Type(.Sieve(.ModelWord)))
+                v.on_click(.OpenMenu(.Sieve(.Models)))
+            }
+        }
+        v.p { v =>
+            v.class(FIELD_HINT)
+            v.attr("data-slot", "field-description")
+            v.text("Use exact model names such as gpt-4o, or regex rules prefixed with re: such as re:^gemini-.")
+        }
+        sieve_wrong(wrong, false, mut v)
+    }
+}
+
+pub fn draw_sieve_menu(s: State, m: SieveMenu, mut v: web.View<Msg>) {
+    let d = s.sieves
+    v.div { v =>
+        v.class("isolate z-50")
+        v.attr("style", s.popup_style(false, false))
+        match m {
+            .Choice(at) => {
+                let f = d.spec(at)
+                let now = d.cell(at).text
+                v.div { v =>
+                    v.class(SELECT_POPUP)
+                    if true { v.attr("data-open", "") }
+                    v.attr("role", "presentation")
+                    v.attr("data-slot", "select-content")
+                    v.attr("data-side", "bottom")
+                    v.div { v =>
+                        v.class("scroll-my-1 p-1")
+                        v.attr("role", "listbox")
+                        for n in 0..f.options.len() {
+                            select_row(.Sieve(.Choose(at, n)), s.sv_option(f, f.options[n].0), f.options[n].0 == now, mut v)
+                        }
+                    }
+                }
+            }
+            .Unit(at) => {
+                let now = d.cell(at).unit
+                v.div { v =>
+                    v.class(SELECT_POPUP)
+                    if true { v.attr("data-open", "") }
+                    v.attr("role", "presentation")
+                    v.attr("data-slot", "select-content")
+                    v.attr("data-side", "bottom")
+                    v.div { v =>
+                        v.class("scroll-my-1 p-1")
+                        v.attr("role", "listbox")
+                        for n in 0..SV_UNITS.len() {
+                            select_row(.Sieve(.Unit(at, n)), SV_UNITS[n].0, SV_UNITS[n].1 == now, mut v)
+                        }
+                    }
+                }
+            }
+            .Format => {
+                v.div { v =>
+                    v.class(SELECT_POPUP)
+                    if true { v.attr("data-open", "") }
+                    v.attr("role", "presentation")
+                    v.attr("data-slot", "select-content")
+                    v.attr("data-side", "bottom")
+                    v.div { v =>
+                        v.class("scroll-my-1 p-1")
+                        v.attr("role", "listbox")
+                        for n in 0..SV_FORMATS.len() {
+                            select_row(.Sieve(.Format(n)), SV_FORMATS[n].1, d.trial.format == n, mut v)
+                        }
+                    }
+                }
+            }
+            .DryFormat => {
+                v.div { v =>
+                    v.class(SELECT_POPUP)
+                    if true { v.attr("data-open", "") }
+                    v.attr("role", "presentation")
+                    v.attr("data-slot", "select-content")
+                    v.attr("data-side", "bottom")
+                    v.div { v =>
+                        v.class("scroll-my-1 p-1")
+                        v.attr("role", "listbox")
+                        for n in 0..SV_FORMATS.len() {
+                            select_row(.Sieve(.DryFormat(n)), SV_FORMATS[n].1, d.dry.format == n, mut v)
+                        }
+                    }
+                }
+            }
+            _ => {
+                v.div { v =>
+                    v.class(COMBO_POPUP)
+                    if true { v.attr("data-open", "") }
+                    v.attr("data-side", "bottom")
+                    v.attr("data-align", "start")
+                    v.attr("role", "presentation")
+                    v.attr("data-slot", "combobox-content")
+                    v.attr("data-chips", "true")
+                    v.div { v =>
+                        v.class(COMBO_LIST)
+                        v.attr("role", "listbox")
+                        v.attr("data-slot", "combobox-list")
+                        sieve_choices(s, m, mut v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The instances a channel can add, each with its picture and the name of its plugin.
+priv fn sieve_joins(s: State, mut v: web.View<Msg>) {
+    let left = s.left_sieves()
+    for i in left {
+        let r = s.sieves.list[i]
+        v.div { v =>
+            v.class(TEST_ITEM)
+            v.attr("role", "option")
+            v.attr("aria-selected", "false")
+            v.attr("data-slot", "combobox-item")
+            v.on_click(.Sieve(.Join(i)))
+            sieve_picture(s, r, mut v)
+            span(mut v, "min-w-0 flex-1") { v =>
+                leaf(mut v, "span", "block truncate", r.name)
+                leaf(mut v, "span", "text-muted-foreground block truncate text-xs", s.sieve_maker(r))
+            }
+        }
+    }
+    if left.is_empty() {
+        leaf(mut v, "div", "flex w-full justify-center py-2 text-center text-sm text-muted-foreground", "No more instances")
+    }
+}
+
+priv fn sieve_picture(s: State, r: SieveRow, mut v: web.View<Msg>) {
+    own_logo(GearRow { key: r.plugin.clone(), name: s.sieve_maker(r), has_icon: s.sieves.pictured(r.plugin) }, 16, mut v)
+}
+
+/// The instances of request processing that a channel adds, in the order they run.
+pub fn channel_sieves(s: State, mut v: web.View<Msg>) {
+    let f = s.channel_form
+    let d = s.sieves
+    box(mut v, "space-y-1") { v =>
+        v.span { v =>
+            v.class(LABEL)
+            v.attr("data-slot", "form-label")
+            v.text("Request processing plugins")
+        }
+        help_text("Instances for all requests or for this channel's groups also apply.", mut v)
+    }
+    v.div { v =>
+        v.class("flex flex-col gap-3")
+        v.attr("role", "group")
+        v.attr("aria-label", "Request processing plugins")
+        combo_box("channel-sieves", "Add an instance", "", if d.ready { "Add an instance" } else if d.problem.is_empty() { "Loading..." } else { "Instances could not be loaded" }, .Sieve(.Join), !d.ready, mut v)
+        if !f.sieves.is_empty() {
+            v.ul { v =>
+                v.class("flex flex-col gap-2")
+                for i in 0..f.sieves.len() {
+                    channel_sieve(s, i, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn channel_sieve(s: State, i: u64, mut v: web.View<Msg>) {
+    let id = s.channel_form.sieves[i]
+    let n = s.channel_form.sieves.len()
+    let found = s.sieves.by_id(id)
+    let name = if found is .Some(r) { r.name.clone() } else { id.clone() }
+    v.li { v =>
+        v.class("bg-background relative flex min-w-0 items-center gap-2 rounded-lg border p-2")
+        v.key("join-$id")
+        if found is .Some(r) {
+            sieve_picture(s, r, mut v)
+        }
+        box(mut v, "flex min-w-0 flex-1 flex-wrap items-center gap-2") { v =>
+            v.span { v =>
+                v.class("min-w-0 truncate text-sm font-medium")
+                v.attr("title", name)
+                v.attr("translate", "no")
+                v.text(name)
+            }
+            if found is .None && s.sieves.ready {
+                v.span { v =>
+                    v.class(PICKER_BADGE.replace("bg-secondary text-secondary-foreground", "bg-destructive/10 text-destructive"))
+                    v.attr("data-slot", "badge")
+                    v.attr("data-variant", "destructive")
+                    v.text("Deleted")
+                }
+            }
+            if found is .Some(r) && !r.enabled {
+                v.span { v =>
+                    v.class(STATUS_BADGE)
+                    v.attr("data-slot", "badge")
+                    v.attr("data-variant", "secondary")
+                    v.text("Disabled")
+                }
+            }
+        }
+        box(mut v, "flex shrink-0 gap-1") { v =>
+            v.button { v =>
+                v.class(ROW_ICON)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.attr("aria-label", s.say("Move {{group}} up", [("group", name.clone())]))
+                v.disabled(i == 0)
+                v.on_click(.Sieve(.JoinMove(i, true)))
+                icon(mut v, "svg-6c20", "24", "")
+            }
+            v.button { v =>
+                v.class(ROW_ICON)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.attr("aria-label", s.say("Move {{group}} down", [("group", name.clone())]))
+                v.disabled(i + 1 == n)
+                v.on_click(.Sieve(.JoinMove(i, false)))
+                icon(mut v, "svg-1687", "24", "")
+            }
+            v.button { v =>
+                v.class(ROW_ICON)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.attr("aria-label", s.say("Remove {{group}}", [("group", name.clone())]))
+                v.on_click(.Sieve(.Leave(i)))
+                icon(mut v, "close", "24", "")
+            }
+        }
+    }
+}
+
+priv fn sieve_choices(s: State, m: SieveMenu, mut v: web.View<Msg>) {
+    let d = s.sieves
+    if m == SieveMenu.Join {
+        sieve_joins(s, mut v)
+    } else if m == SieveMenu.Models {
+        let all = d.all_models()
+        let word = d.model_word.trim().lower()
+        let fresh = d.new_model()
+        let left = matching(all, word)
+        if !fresh.is_empty() {
+            rig_choice(.Sieve(.OwnModel), s.say("Add custom model \"{{value}}\"", [("value", fresh.clone())]), false, mut v)
+        }
+        for i in left {
+            rig_choice(.Sieve(.Model(i)), all[i], d.models.contains(all[i]), mut v)
+        }
+        if left.is_empty() && fresh.is_empty() {
+            rig_no_choice(mut v)
+        }
+    } else {
+        let dry = m == SieveMenu.DryGroup
+        let all = s.sieve_groups()
+        let left = matching(all, if dry { d.dry.group.trim().lower() } else { d.group_word.trim().lower() })
+        for i in left {
+            rig_choice(if dry { .Sieve(.DryGroup(i)) } else { .Sieve(.Group(i)) }, all[i], if dry { d.dry.group == all[i] } else { d.groups.contains(all[i]) }, mut v)
+        }
+        if left.is_empty() {
+            rig_no_choice(mut v)
+        }
+    }
+}
+
+/// The places of the names that contain a word.
+priv fn matching(all: [str], word: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..all.len() { if word.is_empty() || all[i].lower().contains(word) { out.push(i) } }
+    out
+}
+
+// ── Trying it ────────────────────────────────────────────────────────────────
+
+priv fn sieve_trial(s: State, p: SvPlugin, mut v: web.View<Msg>) {
+    let t = s.sieves.trial
+    let now = s.sieve_try()
+    let samples = s.sv_samples(p)
+    let sample = std.num.min(t.sample, samples.len() - 1)
+    let run_off = now.is_empty() || t.busy
+    v.aside { v =>
+        v.class("bg-muted/50 h-fit space-y-3 rounded-2xl p-4")
+        v.attr("id", "sieve-trial")
+        v.attr("aria-label", "Try it")
+        box(mut v, "flex items-center justify-between gap-2") { v =>
+            v.h3 { v =>
+                v.class("flex items-center gap-1.5 text-sm font-semibold")
+                icon(mut v, "sparkles", "24", "text-primary size-4")
+                v.text("Try it")
+            }
+            v.button { v =>
+                v.class(SV_RUN)
+                v.attr("id", "sieve-run")
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.disabled(run_off)
+                if run_off { v.attr("data-disabled", "") }
+                v.on_click(.Sieve(.Run))
+                if t.busy {
+                    icon(mut v, "loader-circle", "24", "size-4 animate-spin")
+                } else {
+                    icon(mut v, "play", "24", "")
+                }
+                v.text("Run")
+            }
+        }
+        v.div { v =>
+            v.class("group/tabs flex gap-2 data-horizontal:flex-col")
+            v.attr("data-orientation", "horizontal")
+            if true { v.attr("data-horizontal", "") }
+            v.attr("data-slot", "tabs")
+            v.div { v =>
+                v.class(SV_TABS)
+                v.attr("data-orientation", "horizontal")
+                v.attr("role", "tablist")
+                v.attr("data-slot", "tabs-list")
+                v.attr("data-variant", "default")
+                v.button { v =>
+                    v.class(TAB)
+                    v.attr("type", "button")
+                    v.attr("role", "tab")
+                    v.attr("aria-selected", if t.paste { "false" } else { "true" })
+                    if !t.paste { v.attr("data-active", "") }
+                    v.attr("data-orientation", "horizontal")
+                    v.attr("data-slot", "tabs-trigger")
+                    v.on_click(.Sieve(.Pane(false)))
+                    v.text("Sample request")
+                }
+                v.button { v =>
+                    v.class(TAB)
+                    v.attr("type", "button")
+                    v.attr("role", "tab")
+                    v.attr("aria-selected", if t.paste { "true" } else { "false" })
+                    if t.paste { v.attr("data-active", "") }
+                    v.attr("data-orientation", "horizontal")
+                    v.attr("data-slot", "tabs-trigger")
+                    v.on_click(.Sieve(.Pane(true)))
+                    v.text("Paste a request")
+                }
+            }
+        }
+        if t.paste {
+            v.div { v =>
+                v.class("space-y-2")
+                v.key("paste")
+                v.button { v =>
+                    v.class(SV_FORMAT)
+                    v.attr("id", "menu-sieve-format")
+                    v.attr("type", "button")
+                    v.attr("role", "combobox")
+                    v.attr("aria-label", "Request format")
+                    v.attr("data-slot", "select-trigger")
+                    v.attr("data-size", "default")
+                    v.on_click(.OpenMenu(.Sieve(.Format)))
+                    v.span { v =>
+                        v.class("flex flex-1 text-left")
+                        v.attr("data-slot", "select-value")
+                        v.text(SV_FORMATS[t.format].1)
+                    }
+                    icon(mut v, "caret", "24", "text-muted-foreground pointer-events-none size-4")
+                }
+                json_code(t.pasted, "sieve-pasted", "Request body", "", false, s.copied == PASTE_COPIED, .Sieve(.CopyPaste), .Sieve(.TidyPaste), .Sieve(.Paste), mut v)
+                sieve_wrong(t.wrong, false, mut v)
+                if p.reads_replies() {
+                    v.div { v =>
+                        v.class(SV_SMALL.replace("min-w-0 ", ""))
+                        v.attr("role", "group")
+                        v.attr("data-slot", "field")
+                        v.attr("data-orientation", "vertical")
+                        v.label { v =>
+                            v.class(SV_REPLY_LABEL)
+                            v.attr("data-slot", "field-label")
+                            v.attr("for", "sieve-reply")
+                            v.text("Reply to check (optional)")
+                        }
+                        v.textarea { v =>
+                            v.class(SV_REPLY)
+                            v.attr("id", "sieve-reply")
+                            v.attr("data-slot", "textarea")
+                            v.attr("placeholder", s.sv_reply_hint())
+                            v.prop_str("value", t.reply)
+                            v.on_input(.Type(.Sieve(.Reply)))
+                        }
+                    }
+                }
+            }
+        } else {
+            v.div { v =>
+                v.class("space-y-2")
+                v.key("sample")
+                if samples.len() > 1 {
+                    v.div { v =>
+                        v.class(SV_PILLS)
+                        v.attr("role", "group")
+                        v.attr("aria-label", "Samples")
+                        v.attr("data-slot", "toggle-group")
+                        v.attr("data-variant", "outline")
+                        v.attr("data-spacing", "2")
+                        v.attr("style", "--gap: 2;")
+                        for i in 0..samples.len() {
+                            let on = i == sample
+                            v.button { v =>
+                                v.class("$SV_PILL bg-background")
+                                v.attr("type", "button")
+                                v.attr("aria-pressed", if on { "true" } else { "false" })
+                                if on { v.attr("data-pressed", "") }
+                                v.attr("data-slot", "toggle-group-item")
+                                v.attr("data-variant", "outline")
+                                v.attr("data-size", "sm")
+                                v.attr("data-spacing", "2")
+                                v.on_click(.Sieve(.Sample(i)))
+                                v.text(s.sv_sample_name(samples[i]))
+                            }
+                        }
+                    }
+                }
+                if t.result.is_empty() {
+                    box(mut v, "bg-background space-y-3 rounded-xl border p-3") { v =>
+                        for text in sv_sample_texts(samples[sample]) {
+                            leaf(mut v, "p", "line-clamp-6 text-sm leading-6 break-words whitespace-pre-wrap", text)
+                        }
+                        if p.reads_replies() {
+                            box(mut v, "space-y-1 border-t pt-3") { v =>
+                                leaf(mut v, "p", "text-muted-foreground text-xs", "Sample reply")
+                                leaf(mut v, "p", "line-clamp-6 text-sm leading-6 break-words whitespace-pre-wrap", s.sv_reply(samples[sample]))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if now.is_empty() {
+            v.p { v =>
+                v.class("text-muted-foreground text-xs")
+                v.key("fix")
+                v.text("Fix the settings first, then run.")
+            }
+        }
+        if !t.problem.is_empty() {
+            v.div { v =>
+                v.class("text-destructive text-sm font-normal whitespace-pre-wrap")
+                v.key("oops")
+                v.attr("role", "alert")
+                v.attr("data-slot", "field-error")
+                v.text(t.problem)
+            }
+        }
+        if !t.result.is_empty() {
+            if t.with != now {
+                v.p { v =>
+                    v.class("text-muted-foreground flex items-center gap-1.5 text-xs")
+                    v.key("stale")
+                    v.span { v =>
+                        v.class("bg-warning size-1.5 rounded-full")
+                        v.attr("aria-hidden", "true")
+                    }
+                    v.text("The settings changed since this run.")
+                }
+            }
+            sieve_result(s, p, mut v)
+        } else {
+            v.p { v =>
+                v.class("text-muted-foreground text-[11px]")
+                v.key("uses")
+                v.text("Uses the current settings.")
+            }
+        }
+    }
+}
+
+priv fn sv_sample_texts(sample: str) -> Vec<str> {
+    let out: Vec<str> = []
+    sv_told(sv_sample_body(sample), "", mut out)
+    out
+}
+
+pub fn State.sv_sample_name(s: State, sample: str) -> str {
+    let name = s.worded(bag(sample).raw("name"))
+    if name.is_empty() { s.tr("Sample request") } else { name }
+}
+
+/// Lines with something on them.
+pub fn sv_filled(text: str) -> i64 {
+    let n: i64 = 0
+    for one in text.split("\n") { if !one.trim().is_empty() { n += 1 } }
+    n
+}
+
+/// Whether every stage comes after the request was sent.
+priv fn all_late(v: [str]) -> bool {
+    for one in v { if one != "reply" && one != "report" { return false } }
+    true
+}
+
+priv fn sieve_refused(title: str, about: str, mut v: web.View<Msg>) {
+    let b = bag(about)
+    box(mut v, "border-destructive/30 bg-destructive/5 space-y-1 rounded-xl border p-3 text-sm") { v =>
+        leaf(mut v, "p", "text-destructive font-medium", title)
+        if !b.text("message").is_empty() {
+            leaf(mut v, "p", "", b.text("message"))
+        }
+        v.p { v =>
+            v.class("text-muted-foreground font-mono text-xs")
+            v.attr("translate", "no")
+            v.text(b.text("code"))
+        }
+    }
+}
+
+priv fn sieve_words(c: SvChange, side: str, mut v: web.View<Msg>) {
+    for (mark, text) in c.parts {
+        if mark == "=" || (mark == "<" && side == "-") || (mark == ">" && side == "+") {
+            v.text(text)
+        } else if mark == side {
+            leaf(mut v, "mark", if side == "-" { SV_GONE } else { "rounded px-0.5 bg-primary/10 text-primary" }, text)
+        }
+    }
+}
+
+priv fn sieve_change(c: SvChange, mut v: web.View<Msg>) {
+    box(mut v, SV_PAPER) { v =>
+        leaf(mut v, "p", "text-muted-foreground text-xs", if c.reply { "Answer from the model" } else { "Original text" })
+        v.p { v =>
+            v.class(SV_LINES)
+            v.attr("translate", "no")
+            sieve_words(c, "-", mut v)
+        }
+    }
+    v.div { v =>
+        v.class("flex justify-center")
+        v.attr("aria-hidden", "true")
+        span(mut v, "bg-background text-muted-foreground grid size-6 place-items-center rounded-full border") { v =>
+            icon(mut v, "arrow-down", "24", "size-3.5")
+        }
+    }
+    box(mut v, SV_PAPER) { v =>
+        leaf(mut v, "p", "text-muted-foreground text-xs", if c.reply { "Sent to the client" } else { "Sent upstream" })
+        v.p { v =>
+            v.class(SV_LINES)
+            v.attr("translate", "no")
+            sieve_words(c, "+", mut v)
+        }
+    }
+}
+
+priv fn sieve_result(s: State, p: SvPlugin, mut v: web.View<Msg>) {
+    let t = s.sieves.trial
+    let r = bag(t.result)
+    let steps = json_items(r.raw("steps"))
+    let refused = !r.raw("rejected").is_empty()
+    let reply = bag(r.raw("reply"))
+    let effort = r.text("reasoning_effort")
+    let (failure, late) = sv_failure(r.raw("failed"), steps)
+    let entries = sv_entries(r.raw("record"))
+    v.div { v =>
+        v.class("space-y-2")
+        v.key("result")
+        v.attr("id", "sieve-result")
+        if refused {
+            sieve_refused("This request would be refused", r.raw("rejected"), mut v)
+        } else if !failure.is_empty() {
+            box(mut v, "border-warning/40 bg-warning/5 space-y-1 rounded-xl border p-3 text-sm") { v =>
+                leaf(mut v, "p", "font-medium", sv_failed_title(late, p.optional))
+                leaf(mut v, "p", "text-muted-foreground font-mono text-xs break-all", failure)
+            }
+        } else if t.changes.is_empty() && reply.raw("stopped").is_empty() && !sv_did(entries) {
+            leaf(mut v, "p", "bg-background text-muted-foreground rounded-xl border p-3 text-sm", if r.raw("reply").is_empty() { "No changes. The request is sent as it is." } else { "No changes. The request and the reply go through as they are." })
+        }
+        if !refused {
+            for c in t.changes {
+                if !c.reply {
+                    box(mut v, "space-y-2") { v =>
+                        sieve_change(c, mut v)
+                    }
+                }
+            }
+            if !effort.is_empty() {
+                let before = r.text("reasoning_effort_before")
+                v.div { v =>
+                    v.class("bg-background flex items-center justify-between gap-3 rounded-xl border p-3 text-sm")
+                    v.attr("role", "group")
+                    v.attr("aria-label", "Reasoning Effort")
+                    leaf(mut v, "span", "text-muted-foreground text-xs", "Reasoning Effort")
+                    span(mut v, "flex items-center gap-2") { v =>
+                        leaf(mut v, "span", "text-muted-foreground", if before.is_empty() { "Not set" } else { effort_word(before) })
+                        icon(mut v, "arrow-right", "24", "text-muted-foreground size-3.5")
+                        leaf(mut v, "span", "text-primary font-medium", effort_word(effort))
+                    }
+                }
+            }
+            if !reply.raw("stopped").is_empty() {
+                sieve_refused("This reply would be stopped", reply.raw("stopped"), mut v)
+            }
+            for c in t.changes {
+                if c.reply {
+                    sieve_change(c, mut v)
+                }
+            }
+        }
+        if !entries.is_empty() {
+            box(mut v, "space-y-1.5 pt-2") { v =>
+                leaf(mut v, "p", "text-muted-foreground text-xs", "What the usage log shows")
+                box(mut v, "bg-background rounded-xl border p-3") { v =>
+                    sieve_record(s, entries, false, mut v)
+                }
+            }
+        }
+        leaf(mut v, "p", "text-muted-foreground pt-1 text-[11px]", s.say("Took {{ms}} ms", [("ms", grouped(sv_took(steps)))]))
+    }
+}
+
+/// Only the entries of plugins, not the count of those left out.
+priv fn sv_entries(record: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in json_items(record) { if !bag(one).raw("plugin").is_empty() { out.push(one.clone()) } }
+    out
+}
+
+priv fn sv_did(entries: [str]) -> bool {
+    for one in entries {
+        let e = bag(one)
+        for part in ["changes", "media", "findings"] { if !json_items(e.raw(part)).is_empty() { return true } }
+        let h = bag(e.raw("headers"))
+        if !h.texts("set").is_empty() || !h.texts("remove").is_empty() || !e.text("reasoning_effort").is_empty() || e.num("masked") > 0 { return true }
+    }
+    false
+}
+
+priv fn sv_took(steps: [str]) -> i64 {
+    let n: i64 = 0
+    for one in steps { n += bag(one).num("duration_ms") }
+    n
+}
+
+/// Why the plugin failed, or "", and whether it was while checking the answer.
+priv fn sv_failure(failed: str, steps: [str]) -> (str, bool) {
+    let text = bag(failed).text("error")
+    for one in steps {
+        let step = bag(one)
+        if step.text("error").is_empty() { continue }
+        return (if text.is_empty() { step.text("error") } else { text }, step.text("stage") == "reply")
+    }
+    (text, false)
+}
+
+priv fn sv_failed_title(late: bool, optional: bool) -> str {
+    if late { return if optional { "The plugin failed, so the reply goes on without its changes" } else { "The plugin failed, so the reply would be stopped" } }
+    if optional { "The plugin failed, so the request goes on without its changes" } else { "The plugin failed, so the request would be refused" }
+}
+
+// ── What was done to a request ───────────────────────────────────────────────
+
+priv fn sieve_fact(label: str, value: str, mono: bool, mut v: web.View<Msg>) {
+    box(mut v, DETAILS_ROW) { v =>
+        leaf(mut v, "span", "text-muted-foreground min-w-0 text-xs", label)
+        leaf(mut v, "span", if mono { "max-w-full min-w-0 text-xs break-all sm:wrap-break-word font-mono" } else { "max-w-full min-w-0 text-xs break-all sm:wrap-break-word" }, value)
+    }
+}
+
+/// Names of headers, with those the channel replaced afterwards in grey.
+priv fn sieve_names(label: str, list: [str], over: [str], mut v: web.View<Msg>) {
+    let (kept, gone) = sv_parted(list, over)
+    if !list.is_empty() {
+        box(mut v, DETAILS_ROW) { v =>
+            leaf(mut v, "span", "text-muted-foreground min-w-0 text-xs", label)
+            v.span { v =>
+                v.class("max-w-full min-w-0 text-xs break-all sm:wrap-break-word font-mono")
+                v.attr("translate", "no")
+                if !kept.is_empty() {
+                    leaf(mut v, "span", "block", joined(kept, ", "))
+                }
+                if !gone.is_empty() {
+                    span(mut v, "text-muted-foreground block") { v =>
+                        leaf(mut v, "span", "", joined(gone, ", "))
+                        v.span { v =>
+                            v.class("block font-sans")
+                            v.attr("translate", "yes")
+                            v.text("Replaced by the channel setting")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn sieve_record(s: State, items: [str], pictures: bool, mut v: web.View<Msg>) {
+    box(mut v, "space-y-2") { v =>
+        for one in items {
+            let e = bag(one)
+            if e.raw("plugin").is_empty() {
+                leaf(mut v, "p", "text-muted-foreground text-xs", s.say("{{value}} more steps are not shown", [("value", grouped(e.num("truncated")))]))
+            } else {
+                sieve_entry(s, e, pictures, mut v)
+            }
+        }
+    }
+}
+
+priv fn sieve_entry(s: State, e: Bag, pictures: bool, mut v: web.View<Msg>) {
+    let own = s.worded(e.raw("name"))
+    let name = if own.is_empty() { e.text("plugin") } else { own }
+    let h = bag(e.raw("headers"))
+    let findings = s.sv_findings(e.raw("findings"))
+    box(mut v, "bg-background/60 min-w-0 space-y-1.5 rounded border p-2") { v =>
+        box(mut v, "flex min-w-0 flex-wrap items-center gap-1.5") { v =>
+            own_logo(GearRow { key: e.text("plugin"), name: name.clone(), has_icon: pictures }, 16, mut v)
+            leaf(mut v, "span", "min-w-0 text-xs font-medium break-words", name)
+            badge(CARD_BADGE_OFF, stage_name(e.text("stage")), mut v)
+            if e.on("unchecked") {
+                badge(CARD_BADGE_OFF, if e.on("audio") { "Audio not checked" } else { "Not checked" }, mut v)
+            }
+            if !e.raw("rejected").is_empty() {
+                let code = bag(e.raw("rejected")).text("code")
+                badge(BADGE_DANGER, s.say(if e.text("stage") == "reply" { "Stopped (code: {{code}})" } else { "Blocked (code: {{code}})" }, [("code", code)]), mut v)
+            }
+        }
+        if !s.worded(e.raw("notice")).is_empty() {
+            leaf(mut v, "p", "text-xs break-words", s.worded(e.raw("notice")))
+        }
+        for one in json_items(e.raw("changes")) {
+            sieve_op(s, bag(one), mut v)
+        }
+        if e.num("more_changes") > 0 {
+            leaf(mut v, "p", "text-muted-foreground text-xs", s.say("{{value}} more changes", [("value", grouped(e.num("more_changes")))]))
+        }
+        sieve_names("Headers set", h.texts("set"), h.texts("overridden"), mut v)
+        sieve_names("Headers removed", h.texts("remove"), h.texts("overridden"), mut v)
+        if !e.text("reasoning_effort").is_empty() {
+            sieve_fact("Reasoning Effort", effort_word(e.text("reasoning_effort")), false, mut v)
+        }
+        if e.num("masked") > 0 {
+            sieve_fact("Masked parts", grouped(e.num("masked")), false, mut v)
+        }
+        if !findings.is_empty() {
+            sieve_fact("Findings", findings, false, mut v)
+        }
+    }
+}
+
+priv fn sieve_op(s: State, c: Bag, mut v: web.View<Msg>) {
+    let grey = c.on("overridden")
+    let from = c.text("from")
+    let path = c.text("path")
+    box(mut v, "flex min-w-0 flex-col gap-1 sm:flex-row sm:items-start sm:gap-2") { v =>
+        badge(SV_CHANGE, sv_op(c.text("op")), mut v)
+        v.span { v =>
+            v.class(if grey { "min-w-0 font-mono text-[11px] leading-relaxed break-all text-muted-foreground" } else { "min-w-0 font-mono text-[11px] leading-relaxed break-all" })
+            v.attr("translate", "no")
+            v.text(if from.is_empty() { path } else { "$from → $path" })
+        }
+        if !c.raw("value").is_empty() {
+            v.span { v =>
+                v.class(if grey { "min-w-0 font-mono text-[11px] break-all text-muted-foreground" } else { "min-w-0 font-mono text-[11px] break-all" })
+                v.attr("translate", "no")
+                v.text(c.raw("value"))
+            }
+        } else if !c.text("type").is_empty() {
+            leaf(mut v, "span", "text-muted-foreground text-xs", s.sv_kind(c.text("type"), c.raw("length")))
+        }
+        if grey {
+            leaf(mut v, "span", "text-muted-foreground text-xs", "Replaced by the channel setting")
+        }
+    }
+}
+
+/// What only administrators see of each run.
+pub fn sieve_steps(s: State, items: [str], mut v: web.View<Msg>) {
+    box(mut v, "space-y-2") { v =>
+        for one in items {
+            let e = bag(one)
+            let name = e.text("name")
+            let rules = sv_rules(e)
+            let error = if e.text("error_class").is_empty() { e.text("error") } else { e.text("error_class") }
+            box(mut v, "bg-background/60 min-w-0 space-y-1 rounded border p-2") { v =>
+                sieve_fact("Instance", if name.is_empty() { e.text("instance") } else { "$name (${e.text("instance")})" }, false, mut v)
+                sieve_fact("Plugin", e.text("plugin"), true, mut v)
+                if !e.text("version").is_empty() {
+                    sieve_fact("Version", e.text("version"), true, mut v)
+                }
+                sieve_fact("Stage", stage_name(e.text("stage")), false, mut v)
+                if !e.raw("duration_ms").is_empty() {
+                    sieve_fact("Duration", s.say("{{value}} ms", [("value", grouped(e.num("duration_ms")))]), false, mut v)
+                }
+                if !error.is_empty() {
+                    sieve_fact("Error", error, true, mut v)
+                }
+                if !rules.is_empty() {
+                    sieve_fact("Rules", rules, true, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn sv_rules(e: Bag) -> str {
+    let out: Vec<str> = []
+    if !e.text("rule").is_empty() { out.push(e.text("rule")) }
+    for one in json_items(e.raw("findings")) { let r = bag(one).text("rule"); if !r.is_empty() && !out.contains(r) { out.push(r) } }
+    joined(out, ", ")
+}
+
+priv fn sv_parted(list: [str], over: [str]) -> (Vec<str>, Vec<str>) {
+    let kept: Vec<str> = []
+    let gone: Vec<str> = []
+    for one in list {
+        let found = false
+        for o in over { if o.lower() == one.lower() { found = true } }
+        if found { gone.push(one.clone()) } else { kept.push(one.clone()) }
+    }
+    (kept, gone)
+}
+
+// ── The dry run ──────────────────────────────────────────────────────────────
+
+pub fn draw_sieve_dry(s: State, mut v: web.View<Msg>) {
+    let y = s.sieves.dry
+    let off = y.busy || y.model.trim().is_empty()
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(RESULTS_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Dry run")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--nested-dialogs: 0; --dialog-content-height: auto;")
+        dialog_head("", "Dry run", "Runs the saved instances on a sample request.", mut v)
+        box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+            box(mut v, DIALOG_BODY) { v =>
+                box(mut v, "space-y-5") { v =>
+                    box(mut v, "grid gap-4 sm:grid-cols-2") { v =>
+                        v.div { v =>
+                            v.class(RULE_FIELD)
+                            v.attr("role", "group")
+                            v.attr("data-slot", "field")
+                            v.attr("data-orientation", "vertical")
+                            v.label { v =>
+                                v.class(FIELD_LABEL)
+                                v.attr("data-slot", "field-label")
+                                v.attr("for", "request-plugin-dry-run-format")
+                                v.text("Format")
+                            }
+                            v.button { v =>
+                                v.class(SELECT_WHOLE)
+                                v.attr("id", "request-plugin-dry-run-format")
+                                v.attr("type", "button")
+                                v.attr("role", "combobox")
+                                v.attr("data-slot", "select-trigger")
+                                v.attr("data-size", "default")
+                                v.on_click(.OpenMenu(.Sieve(.DryFormat)))
+                                v.span { v =>
+                                    v.class("flex flex-1 text-left")
+                                    v.attr("data-slot", "select-value")
+                                    v.text(SV_FORMATS[y.format].1)
+                                }
+                                icon(mut v, "caret", "24", "text-muted-foreground pointer-events-none size-4")
+                            }
+                        }
+                        v.div { v =>
+                            v.class(RULE_FIELD)
+                            v.attr("role", "group")
+                            v.attr("data-slot", "field")
+                            v.attr("data-orientation", "vertical")
+                            v.label { v =>
+                                v.class(FIELD_LABEL)
+                                v.attr("data-slot", "field-label")
+                                v.attr("for", "request-plugin-dry-run-model")
+                                v.text("Model")
+                            }
+                            v.input { v =>
+                                v.class(INPUT)
+                                v.attr("id", "request-plugin-dry-run-model")
+                                v.attr("type", "text")
+                                v.attr("autocomplete", "off")
+                                v.attr("data-slot", "input")
+                                v.attr("placeholder", "gpt-4.1-mini")
+                                v.prop_str("value", y.model)
+                                v.on_input(.Type(.Sieve(.DryModel)))
+                            }
+                        }
+                        v.div { v =>
+                            v.class(RULE_FIELD)
+                            v.attr("role", "group")
+                            v.attr("data-slot", "field")
+                            v.attr("data-orientation", "vertical")
+                            v.label { v =>
+                                v.class(FIELD_LABEL)
+                                v.attr("data-slot", "field-label")
+                                v.attr("for", "request-plugin-dry-run-group")
+                                v.text("Group")
+                            }
+                            box(mut v, "relative") { v =>
+                                v.input { v =>
+                                    v.class(MAP_INPUT)
+                                    v.attr("id", "request-plugin-dry-run-group")
+                                    v.attr("type", "text")
+                                    v.attr("role", "combobox")
+                                    v.attr("autocomplete", "off")
+                                    v.attr("aria-autocomplete", "list")
+                                    v.attr("data-slot", "input")
+                                    v.attr("aria-label", "Group")
+                                    v.attr("placeholder", "Optional, for example: default")
+                                    v.prop_str("value", y.group)
+                                    v.on_input(.Type(.Sieve(.DryGroup)))
+                                    v.on_click(.OpenMenu(.Sieve(.DryGroup)))
+                                }
+                                icon(mut v, "chevrons-up-down", "24", "pointer-events-none absolute top-1/2 right-3 size-4 shrink-0 -translate-y-1/2 opacity-50")
+                            }
+                        }
+                        v.div { v =>
+                            v.class(RULE_FIELD)
+                            v.attr("role", "group")
+                            v.attr("data-slot", "field")
+                            v.attr("data-orientation", "vertical")
+                            v.label { v =>
+                                v.class(FIELD_LABEL)
+                                v.attr("data-slot", "field-label")
+                                v.attr("for", "request-plugin-dry-run-channel")
+                                v.text("Channel ID")
+                            }
+                            v.input { v =>
+                                v.class(INPUT)
+                                v.attr("id", "request-plugin-dry-run-channel")
+                                v.attr("type", "text")
+                                v.attr("inputmode", "numeric")
+                                v.attr("autocomplete", "off")
+                                v.attr("data-slot", "input")
+                                v.attr("placeholder", "Optional, for example: 12")
+                                v.prop_str("value", y.channel)
+                                v.on_input(.Type(.Sieve(.DryChannel)))
+                            }
+                            v.p { v =>
+                                v.class(FIELD_HINT)
+                                v.attr("data-slot", "field-description")
+                                v.text("Also runs the instances this channel adds.")
+                            }
+                        }
+                    }
+                    v.div { v =>
+                        v.class(RULE_FIELD)
+                        v.attr("role", "group")
+                        v.attr("data-slot", "field")
+                        v.attr("data-orientation", "vertical")
+                        v.label { v =>
+                            v.class(FIELD_LABEL)
+                            v.attr("data-slot", "field-label")
+                            v.attr("for", "request-plugin-dry-run-body")
+                            v.text("Request body")
+                        }
+                        json_code(y.body, "request-plugin-dry-run-body", "Request body", "", false, s.copied == DRY_COPIED, .Sieve(.CopyDry), .Sieve(.TidyDry), .Sieve(.DryBody), mut v)
+                        sieve_wrong(y.wrong, false, mut v)
+                    }
+                    box(mut v, "flex justify-end") { v =>
+                        v.button { v =>
+                            v.class(BTN_PRIMARY)
+                            v.attr("id", "sieve-dry-run")
+                            v.attr("type", "button")
+                            v.attr("data-slot", "button")
+                            v.disabled(off)
+                            v.on_click(.Sieve(.DryRun))
+                            if y.busy {
+                                icon(mut v, "loader-circle", "24", "size-4 animate-spin")
+                            } else {
+                                icon(mut v, "play", "24", "")
+                            }
+                            v.text("Run")
+                        }
+                    }
+                    if !y.problem.is_empty() {
+                        v.div { v =>
+                            v.class("text-destructive text-sm font-normal whitespace-pre-wrap")
+                            v.key("oops")
+                            v.attr("role", "alert")
+                            v.attr("data-slot", "field-error")
+                            v.text(y.problem)
+                        }
+                    }
+                    if !y.result.is_empty() {
+                        sieve_dry_result(s, mut v)
+                    }
+                }
+            }
+        }
+        dialog_cross(.CloseDialog, mut v)
+    }
+}
+
+priv fn State.sieve_name(s: State, id: str, steps: [str]) -> str {
+    for r in s.sieves.list { if r.id == id { return r.name.clone() } }
+    for one in steps { let e = bag(one); if e.text("instance") == id && !e.text("name").is_empty() { return e.text("name") } }
+    id.clone()
+}
+
+priv fn sv_step_findings(step: Bag) -> str {
+    let out: Vec<str> = []
+    for one in json_items(step.raw("findings")) {
+        let f = bag(one)
+        out.push("${f.text("rule")}${if f.text("category").is_empty() { "" } else { " (${f.text("category")})" }} × ${grouped(f.num("count"))}")
+    }
+    if out.is_empty() { "—" } else { joined(out, ", ") }
+}
+
+priv fn sieve_dry_result(s: State, mut v: web.View<Msg>) {
+    let y = s.sieves.dry
+    let r = bag(y.result)
+    let steps = json_items(r.raw("steps"))
+    let refused = bag(r.raw("rejected"))
+    let failed = bag(r.raw("failed"))
+    let h = bag(r.raw("headers"))
+    let set = bag(h.raw("set")).fields
+    let gone = h.texts("remove")
+    let record = json_items(r.raw("record"))
+    v.section { v =>
+        v.class("space-y-4 border-t pt-4")
+        v.attr("id", "sieve-dry-result")
+        v.attr("aria-label", "Result")
+        leaf(mut v, "h3", "text-sm font-semibold", "Result")
+        if !refused.fields.is_empty() {
+            v.p { v =>
+                v.class("text-destructive text-sm break-words")
+                v.attr("role", "status")
+                v.text(s.say("Refused by {{name}}: {{message}} (code: {{code}})", [("name", s.sieve_name(refused.text("instance"), steps)), ("message", refused.text("message")), ("code", refused.text("code"))]))
+            }
+        } else if !failed.fields.is_empty() {
+            v.p { v =>
+                v.class("text-destructive text-sm break-words")
+                v.attr("role", "status")
+                v.text(s.say("{{name}} failed: {{error}}", [("name", s.sieve_name(failed.text("instance"), steps)), ("error", failed.text("error"))]))
+            }
+        } else {
+            v.p { v =>
+                v.class("text-sm")
+                v.attr("role", "status")
+                v.text("The request passed every instance.")
+            }
+        }
+        if steps.is_empty() {
+            leaf(mut v, "p", "text-muted-foreground text-sm", "No instance ran for this request.")
+        } else {
+            v.div { v =>
+                v.class("relative w-full overflow-x-auto overflow-y-hidden")
+                v.attr("data-slot", "table-container")
+                v.table { v =>
+                    v.class(TABLE)
+                    v.attr("data-slot", "table")
+                    v.attr("aria-label", "Steps")
+                    v.thead { v =>
+                        v.class("[&_tr]:border-b")
+                        v.attr("data-slot", "table-header")
+                        v.tr { v =>
+                            v.class(HEAD_ROW)
+                            v.attr("data-slot", "table-row")
+                            for label in ["Instance", "Stage", "Action", "Changes", "Findings", "Duration"] {
+                                v.th { v =>
+                                    v.class(TH_FACTS)
+                                    v.attr("data-slot", "table-head")
+                                    v.text(label)
+                                }
+                            }
+                        }
+                    }
+                    v.tbody { v =>
+                        v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+                        v.attr("data-slot", "table-body")
+                        for one in steps {
+                            let e = bag(one)
+                            let action = e.text("action")
+                            v.tr { v =>
+                                v.class(HEAD_ROW)
+                                v.attr("data-slot", "table-row")
+                                v.td { v =>
+                                    v.class("p-2 align-middle [&:has([role=checkbox])]:pr-0 max-w-48 break-words whitespace-normal")
+                                    v.attr("data-slot", "table-cell")
+                                    v.attr("translate", "no")
+                                    v.text(if e.text("name").is_empty() { s.sieve_name(e.text("instance"), steps) } else { e.text("name") })
+                                    leaf(mut v, "span", "text-muted-foreground block text-xs", s.gear_name(s.sieves.row_of(e.text("plugin"))))
+                                }
+                                v.td { v =>
+                                    v.class("p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0")
+                                    v.attr("data-slot", "table-cell")
+                                    v.text(stage_name(e.text("stage")))
+                                }
+                                v.td { v =>
+                                    v.class("p-2 align-middle [&:has([role=checkbox])]:pr-0 max-w-56 break-words whitespace-normal")
+                                    v.attr("data-slot", "table-cell")
+                                    v.text(match action { "continue" => "Passed", "reject" => "Refused", "unchecked" => "Not checked", _ => action.clone() })
+                                    if !e.text("error").is_empty() {
+                                        leaf(mut v, "span", "text-destructive block text-xs", e.text("error"))
+                                    }
+                                }
+                                v.td { v =>
+                                    v.class("p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0")
+                                    v.attr("data-slot", "table-cell")
+                                    v.text(grouped(e.num("effects")))
+                                }
+                                v.td { v =>
+                                    v.class("p-2 align-middle [&:has([role=checkbox])]:pr-0 max-w-56 break-words whitespace-normal")
+                                    v.attr("data-slot", "table-cell")
+                                    v.text(sv_step_findings(e))
+                                }
+                                v.td { v =>
+                                    v.class("p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0")
+                                    v.attr("data-slot", "table-cell")
+                                    v.text(s.say("{{value}} ms", [("value", grouped(e.num("duration_ms")))]))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        box(mut v, "space-y-2") { v =>
+            leaf(mut v, "h4", "text-sm font-medium", "Request body")
+            if y.lines is .Some(lines) {
+                v.div { v =>
+                    v.class("max-h-96 overflow-auto rounded-md border font-mono text-xs")
+                    v.attr("aria-label", "Request body changes")
+                    v.attr("translate", "no")
+                    for one in lines {
+                        leaf(mut v, "div", match one.mark { "+" => "px-3 whitespace-pre bg-green-500/10 text-green-700 dark:text-green-300", "-" => "px-3 whitespace-pre bg-red-500/10 text-red-700 dark:text-red-300", _ => "px-3 whitespace-pre" }, "${one.mark} ${one.text}")
+                    }
+                }
+            } else {
+                leaf(mut v, "p", "text-muted-foreground text-sm", if y.long { "The source is too large to compare in the browser." } else { "The request body is unchanged." })
+            }
+        }
+        box(mut v, "space-y-2") { v =>
+            leaf(mut v, "h4", "text-sm font-medium", "Header changes")
+            if set.is_empty() && gone.is_empty() {
+                leaf(mut v, "p", "text-muted-foreground text-sm", "No header changes.")
+            } else {
+                v.ul { v =>
+                    v.class("space-y-1 font-mono text-xs break-all")
+                    v.attr("translate", "no")
+                    for (name, value) in set {
+                        leaf(mut v, "li", "", "${s.tr("Set")} $name: ${sv_plain(value)}")
+                    }
+                    for name in gone {
+                        leaf(mut v, "li", "", "${s.tr("Remove")} $name")
+                    }
+                }
+            }
+        }
+        if !r.text("reasoning_effort").is_empty() {
+            leaf(mut v, "p", "text-sm", s.say("Reasoning effort: {{effort}}", [("effort", r.text("reasoning_effort"))]))
+        }
+        box(mut v, "space-y-2") { v =>
+            leaf(mut v, "h4", "text-sm font-medium", "What users see in their logs")
+            if record.is_empty() {
+                leaf(mut v, "p", "text-muted-foreground text-sm", "Nothing about this request is shown in user logs.")
+            } else {
+                sieve_record(s, record, true, mut v)
+            }
+        }
+    }
+}

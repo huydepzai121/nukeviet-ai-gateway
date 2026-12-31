@@ -1,0 +1,127 @@
+<?php
+
+/**
+ * NukeViet AI Gateway
+ * @version 5.x
+ * @license GNU/AGPL version 3, chuyển từ New API (https://github.com/QuantumNous/new-api) qua blood-api-gateway và đã sửa cho NukeViet
+ */
+
+declare(strict_types=1);
+
+namespace NukeViet\Module\aigateway\Console;
+
+if (!defined('NV_MAINFILE')) {
+    exit('Stop!!!');
+}
+
+/**
+ * Một tài khoản của module users nhìn từ console, kèm phần riêng của cổng trong bảng _members
+ */
+final class Member
+{
+    public const ROLE_USER = 1;
+    public const ROLE_ADMIN = 10;
+    public const ROLE_ROOT = 100;
+
+    /**
+     * Đuôi email đặt tạm cho tài khoản đăng ký không cần email, NukeViet bắt buộc mỗi tài khoản một email
+     */
+    public const NO_EMAIL = '@noemail.invalid';
+
+    public int $id;
+    public string $username;
+    public string $displayName;
+    public string $email;
+    public int $role = self::ROLE_USER;
+    /** 1 đang hoạt động, 2 bị khóa */
+    public int $status;
+    public string $group;
+    public array $setting;
+    public string $remark;
+    public string $affCode;
+    public int $affCount;
+    public int $affQuota;
+    public int $affHistory;
+    public int $inviterId;
+    public int $quota = 0;
+    public int $usedQuota = 0;
+    public int $requestCount = 0;
+
+    /**
+     * @param array $row Dòng của bảng users, đã gộp với _members
+     */
+    public function __construct(public array $row)
+    {
+        $this->id = (int) $row['userid'];
+        $this->username = (string) $row['username'];
+        $this->email = str_ends_with((string) $row['email'], self::NO_EMAIL) ? '' : (string) $row['email'];
+        $this->displayName = (string) ($row['display_name'] ?? '');
+        if ($this->displayName === '') {
+            $this->displayName = nv_show_name_user((string) $row['first_name'], (string) $row['last_name'], $this->username);
+        }
+        $this->status = $row['active'] ? 1 : 2;
+        $this->group = (string) ($row['grp'] ?? '') ?: 'default';
+        $this->setting = json_decode((string) ($row['setting'] ?? ''), true) ?: [];
+        $this->remark = (string) ($row['remark'] ?? '');
+        $this->affCode = (string) ($row['aff_code'] ?? '');
+        $this->affCount = (int) ($row['aff_count'] ?? 0);
+        $this->affQuota = (int) ($row['aff_quota'] ?? 0);
+        $this->affHistory = (int) ($row['aff_history'] ?? 0);
+        $this->inviterId = (int) ($row['inviter_id'] ?? 0);
+    }
+
+    public function isAdmin(): bool
+    {
+        return $this->role >= self::ROLE_ADMIN;
+    }
+
+    public function isRoot(): bool
+    {
+        return $this->role === self::ROLE_ROOT;
+    }
+
+    /**
+     * Hồ sơ mà giao diện đọc, không bao giờ có mật khẩu
+     */
+    public function profile(): array
+    {
+        $none = new \stdClass();
+
+        return [
+            'id' => $this->id,
+            'username' => $this->username,
+            'display_name' => $this->displayName,
+            'email' => $this->email,
+            'role' => $this->role,
+            'status' => $this->status,
+            'group' => $this->group,
+            'quota' => $this->quota,
+            'used_quota' => $this->usedQuota,
+            'request_count' => $this->requestCount,
+            'aff_code' => $this->affCode,
+            'aff_count' => $this->affCount,
+            'aff_quota' => $this->affQuota,
+            'aff_history_quota' => $this->affHistory,
+            'inviter_id' => $this->inviterId,
+            'has_password' => $this->row['password'] !== '',
+            'setting' => $this->setting ? Reply::encode($this->setting) : '',
+            'sidebar_modules' => (string) ($this->setting['sidebar_modules'] ?? ''),
+            'github_id' => '',
+            'discord_id' => '',
+            'linux_do_id' => '',
+            'oidc_id' => '',
+            'telegram_id' => '',
+            'wechat_id' => '',
+            'stripe_customer' => '',
+            'permissions' => $this->isAdmin() ? [
+                'admin_permissions' => [
+                    'audit' => ['read' => true],
+                    'channel' => ['operate' => true, 'read' => true, 'secret_view' => true, 'sensitive_write' => true, 'write' => true],
+                    'task_plugin' => ['bind' => true]
+                ],
+                'sidebar_modules' => $none,
+                'sidebar_settings' => false
+            ] : ['sidebar_modules' => $none, 'sidebar_settings' => true]
+        ];
+    }
+}

@@ -1,0 +1,10 @@
+/// New API console: a single-page app compiled to wasm32, served by the gateway.
+Package {
+    name: "console"
+    src: "."
+    entry: "console.root"
+    deps: [Dep { name: "web", caps: [] }, Dep { name: "js", caps: [] }]
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["bw_*"] }
+}

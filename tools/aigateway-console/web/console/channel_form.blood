@@ -1,0 +1,660 @@
+/// Creating and editing a channel: the provider picker, then the form.
+namespace console
+
+pub fn draw_picker(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(OVERLAY_SHEET)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "sheet-overlay")
+        v.on_click(.CloseSheet)
+    }
+    v.div { v =>
+        v.class(SHEET_CHANNEL)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Create Channel")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "sheet-content")
+        v.attr("data-side", "right")
+        v.div { v =>
+            v.class(SHEET_CHANNEL_HEAD)
+            v.attr("data-slot", "sheet-header")
+            box(mut v, "flex flex-col gap-2") { v =>
+                box(mut v, SHEET_HEAD_ROW) { v =>
+                    box(mut v, "flex min-w-0 items-center gap-2 sm:gap-3") { v =>
+                        sheet_channel_title("Create Channel", mut v)
+                    }
+                }
+                box(mut v, SHEET_HEAD_ROW) { v =>
+                    box(mut v, "flex min-w-0 flex-wrap items-center gap-2 sm:flex-1") { v =>
+                        v.p { v =>
+                            v.class("text-muted-foreground text-sm")
+                            v.attr("data-slot", "sheet-description")
+                            v.text("Choose a provider or plugin to configure your channel.")
+                        }
+                    }
+                }
+            }
+        }
+        v.div { v =>
+            v.class(PICKER_TABS)
+            v.attr("data-slot", "tabs")
+            v.attr("data-orientation", "horizontal")
+            v.div { v =>
+                v.class(PICKER_TABS_LIST)
+                v.attr("role", "tablist")
+                v.attr("data-slot", "tabs-list")
+                v.attr("data-variant", "default")
+                v.attr("aria-label", "Provider source")
+                v.button { v =>
+                    v.class(PICKER_TAB)
+                    v.attr("type", "button")
+                    v.attr("role", "tab")
+                    v.attr("aria-selected", "true")
+                    v.attr("data-active", "")
+                    v.attr("data-slot", "tabs-trigger")
+                    v.text("All")
+                }
+                for name in ["Built-in", "Plugins", "Gateways", "Custom"] {
+                    v.button { v =>
+                        v.class(PICKER_TAB)
+                        v.attr("type", "button")
+                        v.attr("role", "tab")
+                        v.attr("aria-selected", "false")
+                        v.attr("data-slot", "tabs-trigger")
+                        v.on_click(.Unavailable)
+                        v.text(name)
+                    }
+                }
+            }
+            v.div { v =>
+                v.class("text-sm outline-none flex min-h-0 flex-1 flex-col gap-4")
+                v.attr("role", "tabpanel")
+                v.attr("data-slot", "tabs-content")
+                v.div { v =>
+                    v.class(PICKER)
+                    v.attr("data-slot", "command")
+                    v.div { v =>
+                        v.class("p-1 pb-0")
+                        v.attr("data-slot", "command-input-wrapper")
+                        v.div { v =>
+                            v.class(COMMAND_BOX)
+                            v.attr("data-slot", "input-group")
+                            v.attr("role", "group")
+                            v.input { v =>
+                                v.class(PICKER_INPUT)
+                                v.attr("id", "provider-search")
+                                v.attr("type", "text")
+                                v.attr("autocomplete", "off")
+                                v.attr("placeholder", "Search providers, plugins, or type numbers")
+                                v.attr("aria-label", "Search providers, plugins, or type numbers")
+                                v.attr("data-slot", "command-input")
+                                v.prop_str("value", s.provider_word)
+                                v.on_input(.Type(.ProviderSearch))
+                            }
+                            v.div { v =>
+                                v.class(COMMAND_ICON)
+                                v.attr("data-slot", "input-group-addon")
+                                v.attr("data-align", "inline-start")
+                                icon(mut v, "find", "24", "size-4 shrink-0 opacity-50")
+                            }
+                        }
+                    }
+                    v.div { v =>
+                        v.class(PICKER_LIST)
+                        v.attr("role", "listbox")
+                        v.attr("aria-label", "Providers")
+                        v.attr("data-slot", "command-list")
+                        v.div { v =>
+                            v.class(PICKER_GROUP)
+                            v.attr("data-slot", "command-group")
+                            v.div { v =>
+                                v.attr("cmdk-group-items", "")
+                                v.attr("role", "group")
+                                for p in providers() {
+                                    if provider_matches(p, s.provider_word) {
+                                        provider_row(p, mut v)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        v.div { v =>
+            v.class(SHEET_FOOT)
+            v.attr("data-slot", "sheet-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "sheet-close")
+                v.on_click(.CloseSheet)
+                v.text("Cancel")
+            }
+        }
+        sheet_x(mut v)
+    }
+}
+
+priv fn provider_matches(p: Provider, typed: str) -> bool {
+    let word = std.text.ascii_lower_str(typed.trim())
+    if word.is_empty() { return true }
+    let number = if word.starts_with("#") { word[1..word.len()].clone() } else { word.clone() }
+    if number == "${p.kind}" { return true }
+    std.text.ascii_lower_str(p.name).contains(word) || std.text.ascii_lower_str(p.about).contains(word)
+}
+
+priv fn sheet_channel_title(text: str, mut v: web.View<Msg>) {
+    v.h2 { v =>
+        v.class(SHEET_CHANNEL_TITLE)
+        v.attr("data-slot", "sheet-title")
+        v.span { v =>
+            v.class(SHEET_CHANNEL_ICON)
+            v.attr("aria-hidden", "true")
+            icon(mut v, "server", "24", "size-5")
+        }
+        leaf(mut v, "span", "", text)
+    }
+}
+
+priv fn provider_row(p: Provider, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(PICKER_ITEM)
+        v.key("provider-${p.kind}")
+        v.attr("role", "option")
+        v.attr("aria-label", "${p.name} Built-in #${p.kind}")
+        v.attr("data-slot", "command-item")
+        v.attr("data-selected", if p.kind == 1 { "true" } else { "false" })
+        v.on_click(.PickProvider(p.kind))
+        span(mut v, "flex min-w-0 items-start gap-2.5") { v =>
+            span(mut v, "shrink-0") { v =>
+                span(mut v, "inline-flex shrink-0") { v =>
+                    icon(mut v, p.icon, "20", "")
+                }
+            }
+            span(mut v, "min-w-0 flex-1") { v =>
+                span(mut v, "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1") { v =>
+                    leaf(mut v, "span", "max-w-full truncate font-medium", p.name)
+                    if p.kind == 58 {
+                        v.span { v =>
+                            v.class("inline-flex w-fit max-w-full min-w-0 shrink items-center font-medium tracking-normal whitespace-nowrap transition-colors rounded-4xl h-5 gap-1 px-1.5 bg-primary/10 text-xs text-[color-mix(in_oklab,var(--primary)_50%,var(--foreground))]")
+                            v.attr("data-slot", "status-badge")
+                            leaf(mut v, "span", "min-w-0 truncate leading-normal", "Flexible integration")
+                        }
+                    }
+                }
+                leaf(mut v, "span", PICKER_TEXT, p.about)
+            }
+        }
+        span(mut v, "flex min-w-0 items-center gap-2") { v =>
+            v.span { v =>
+                v.class(PICKER_BADGE)
+                v.attr("data-slot", "badge")
+                v.attr("data-variant", "secondary")
+                v.text("Built-in")
+            }
+            if !p.plugin.is_empty() {
+                v.span { v =>
+                    v.class(PICKER_PLUGIN)
+                    v.attr("title", p.plugin)
+                    icon(mut v, "puzzle", "24", "size-3")
+                    leaf(mut v, "span", "truncate", p.plugin)
+                }
+            }
+            leaf(mut v, "span", PICKER_NUMBER, "#${p.kind}")
+        }
+        icon(mut v, "tick", "24", "ml-auto opacity-0 group-has-data-[slot=command-shortcut]/command-item:hidden group-data-[checked=true]/command-item:opacity-100")
+    }
+}
+
+pub fn draw_channel_sheet(s: State, id: i64, mut v: web.View<Msg>) {
+    let f = s.channel_form
+    let title = if id == 0 { "Create Channel" } else { "Edit Channel" }
+    v.div { v =>
+        v.class(OVERLAY_SHEET)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "sheet-overlay")
+        v.on_click(.CloseSheet)
+    }
+    v.div { v =>
+        v.class(SHEET_CHANNEL_EDIT)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", title)
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "sheet-content")
+        v.attr("data-side", "right")
+        v.div { v =>
+            v.class(SHEET_CHANNEL_HEAD)
+            v.attr("data-slot", "sheet-header")
+            box(mut v, "flex flex-col gap-2") { v =>
+                box(mut v, SHEET_HEAD_ROW) { v =>
+                    box(mut v, "flex min-w-0 items-center gap-2 sm:gap-3") { v =>
+                        sheet_channel_title(title, mut v)
+                        v.button { v =>
+                            v.class(PROVIDER_BUTTON)
+                            v.attr("type", "button")
+                            v.attr("data-slot", "button")
+                            v.attr("aria-label", "Change provider")
+                            v.on_click(.OpenSheet(.PickProvider))
+                            span(mut v, "inline-flex shrink-0") { v =>
+                                icon(mut v, provider_icon(f.kind), "18", "")
+                            }
+                            leaf(mut v, "span", "min-w-0 truncate", provider_name(f.kind))
+                            leaf(mut v, "span", "hidden shrink-0 sm:inline", "Change provider")
+                            icon(mut v, "chevron-down", "24", "size-4")
+                        }
+                    }
+                }
+                box(mut v, SHEET_HEAD_ROW) { v =>
+                    box(mut v, "flex min-w-0 flex-wrap items-center gap-2 sm:flex-1") { v =>
+                        if id != 0 {
+                            v.span { v =>
+                                v.class(STATUS_BADGE)
+                                v.attr("data-slot", "badge")
+                                v.attr("data-variant", "secondary")
+                                v.text(if f.status == 1 { "Enabled" } else { "Disabled" })
+                            }
+                        }
+                        v.p { v =>
+                            v.class("text-muted-foreground text-sm")
+                            v.attr("data-slot", "sheet-description")
+                            v.text(if id == 0 { "Add a new channel by providing the necessary information." } else { "Update channel configuration and click save when you're done." })
+                        }
+                    }
+                    if !s.mobile {
+                        quick_options(f, mut v)
+                    }
+                }
+            }
+        }
+        v.form { v =>
+            v.class(CHANNEL_FORM)
+            v.attr("id", "channel-form")
+            v.on_submit(.ChannelEnter)
+            v.div { v =>
+                v.class(FORM_TABS)
+                v.attr("data-slot", "tabs")
+                v.attr("data-orientation", "horizontal")
+                box(mut v, "-mt-1 shrink-0 overflow-x-auto py-1") { v =>
+                    v.div { v =>
+                        v.class(FORM_TABS_LIST)
+                        v.attr("role", "tablist")
+                        v.attr("data-slot", "tabs-list")
+                        v.attr("data-variant", "line")
+                        v.attr("aria-label", "Channel configuration")
+                        form_tab(f, 0, "Connection & Models", !f.name.is_empty() && !f.models.is_empty() && (id != 0 || !f.key.is_empty()), mut v)
+                        form_tab(f, 1, "Routing & Mapping", false, mut v)
+                        form_tab(f, 2, "Request & Response", false, mut v)
+                        form_tab(f, 3, "Other Settings", false, mut v)
+                    }
+                }
+                v.div { v =>
+                    v.class(FORM_PANEL)
+                    v.attr("role", "tabpanel")
+                    v.attr("data-slot", "tabs-content")
+                    v.key("tab-${f.tab}")
+                    match f.tab {
+                        0 => connection_tab(s, id, mut v),
+                        1 => routing_tab(s, mut v),
+                        3 => other_tab(s, mut v),
+                        _ => later_tab(s, mut v),
+                    }
+                }
+            }
+            v.button { v =>
+                v.class("hidden")
+                v.attr("type", "submit")
+                v.attr("tabindex", "-1")
+                v.attr("aria-hidden", "true")
+            }
+        }
+        v.div { v =>
+            v.class(SHEET_FOOT)
+            v.attr("data-slot", "sheet-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "sheet-close")
+                v.on_click(.CloseSheet)
+                v.text("Cancel")
+            }
+            v.button { v =>
+                v.class(BTN_PRIMARY)
+                v.attr("type", "button")
+                v.attr("id", "save-channel")
+                v.attr("data-slot", "button")
+                v.disabled(s.busy)
+                v.on_click(.SaveChannel)
+                v.text(if id == 0 { "Create Channel" } else { "Update Channel" })
+            }
+        }
+        sheet_x(mut v)
+    }
+}
+
+priv fn quick_options(f: ChannelForm, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("flex flex-wrap items-center gap-2 sm:justify-end")
+        v.attr("role", "group")
+        v.attr("aria-label", "Quick options")
+        quick_option("Pass Through Body", false, .Unavailable, mut v)
+        quick_option("Pass Through Request Headers", false, .Unavailable, mut v)
+        quick_option("Don't charge failures without output", false, .Unavailable, mut v)
+        quick_option("Auto-disable channel", f.auto_ban, .ChannelAutoBan, mut v)
+        if lists_models(f.kind) {
+            quick_option("Detect model updates", f.watched, .Watch(.On), mut v)
+        }
+        if takes_sockets(f.kind) {
+            quick_option("Responses WebSocket", false, .Unavailable, mut v)
+        }
+    }
+}
+
+/// Kinds of provider the original can reach over a WebSocket.
+priv fn takes_sockets(kind: i64) -> bool { kind == 1 || kind == 3 || (kind >= 57 && kind <= 60) }
+
+priv fn quick_option(label: str, on: bool, msg: Msg, mut v: web.View<Msg>) {
+    box(mut v, HEAD_SWITCH) { v =>
+        v.button { v =>
+            v.class(SWITCH)
+            v.attr("type", "button")
+            v.attr("role", "switch")
+            v.attr("aria-checked", if on { "true" } else { "false" })
+            v.attr("aria-label", label)
+            v.attr("data-slot", "switch")
+            v.attr("data-size", "sm")
+            if on { v.attr("data-checked", "") }
+            if !on { v.attr("data-unchecked", "") }
+            v.on_click(msg)
+            v.span { v =>
+                v.class(SWITCH_THUMB)
+                v.attr("data-slot", "switch-thumb")
+                if on { v.attr("data-checked", "") }
+                if !on { v.attr("data-unchecked", "") }
+            }
+        }
+        leaf(mut v, "span", HEAD_SWITCH_LABEL, label)
+    }
+}
+
+priv fn form_tab(f: ChannelForm, at: u32, label: str, ready: bool, mut v: web.View<Msg>) {
+    let on = f.tab == at
+    let maps = if at == 1 { mapping_of(f.mapping).len() } else { 0 }
+    let set = (at == 1 && maps == 0 && (f.routed() || !f.mapping.trim().is_empty())) || (at == 2 && !f.sieves.is_empty()) || (at == 3 && (f.watches() || f.noted()))
+    v.button { v =>
+        v.class(FORM_TAB)
+        v.attr("type", "button")
+        v.attr("role", "tab")
+        v.attr("aria-selected", if on { "true" } else { "false" })
+        if on { v.attr("data-active", "") }
+        v.attr("data-slot", "tabs-trigger")
+        v.on_click(.ChannelTab(at))
+        v.text(label)
+        if maps > 0 {
+            v.span { v =>
+                v.class(TAB_COUNT)
+                v.attr("data-slot", "badge")
+                v.attr("data-variant", "secondary")
+                v.attr("aria-label", "$maps model mapping(s)")
+                v.text("$maps")
+            }
+        }
+        if ready || set {
+            v.span { v =>
+                v.class("inline-flex shrink-0 items-center text-success")
+                v.attr("role", "img")
+                v.attr("aria-label", if ready { "Ready" } else { "Configured" })
+                v.attr("title", if ready { "Ready" } else { "Configured" })
+                icon(mut v, "check", "24", "size-3.5")
+            }
+        }
+    }
+}
+
+priv fn later_tab(s: State, mut v: web.View<Msg>) {
+    if s.mobile && s.channel_form.tab == 2 {
+        quick_options(s.channel_form, mut v)
+    }
+    box(mut v, "border-border/60 space-y-3 rounded-lg border p-4") { v =>
+        channel_sieves(s, mut v)
+    }
+    box(mut v, "flex min-h-60 flex-col items-center justify-center gap-2 text-center") { v =>
+        icon(mut v, "construction", "24", "text-muted-foreground size-6")
+        leaf(mut v, "p", "text-sm font-medium", "Not part of this version yet")
+        leaf(mut v, "p", "text-muted-foreground max-w-md text-sm", "Request overrides, header rules and the remaining channel options come in a later version.")
+    }
+}
+
+priv fn required_label(label: str, name: str, mut v: web.View<Msg>) {
+    v.label { v =>
+        v.class(LABEL)
+        v.attr("data-slot", "form-label")
+        v.attr("for", name)
+        span(mut v, "") { v =>
+            v.text(label)
+            v.text(" ")
+            leaf(mut v, "span", "text-destructive", "*")
+        }
+    }
+}
+
+priv fn connection_tab(s: State, id: i64, mut v: web.View<Msg>) {
+    let f = s.channel_form
+    box(mut v, "grid min-w-0 items-start gap-6 lg:grid-cols-2") { v =>
+        box(mut v, "flex min-w-0 flex-col gap-5") { v =>
+            box(mut v, "scroll-mt-4") { v =>
+                v.section { v =>
+                    v.class(SECTION)
+                    section_head(SECTION_ICON_INFO, "server", "Basic Information", "Name, provider type, and availability.", mut v)
+                    v.div { v =>
+                        v.class("grid gap-2")
+                        v.attr("data-slot", "form-item")
+                        required_label("Name", "channel-name", mut v)
+                        v.input { v =>
+                            v.class(INPUT)
+                            v.attr("id", "channel-name")
+                            v.attr("type", "text")
+                            v.attr("autocomplete", "off")
+                            v.attr("placeholder", "e.g., OpenAI GPT-4 Production")
+                            v.attr("data-slot", "form-control")
+                            v.attr("aria-invalid", if f.name_error.is_empty() { "false" } else { "true" })
+                            v.prop_str("value", f.name)
+                            v.on_input(.Type(.ChannelName))
+                        }
+                        field_error(f.name_error, mut v)
+                    }
+                    if f.kind == 1 {
+                        input_field(s, .ChannelOrg, "channel-org", "OpenAI Organization", "org-...", "", "OpenAI Organization ID (optional)", mut v)
+                    }
+                }
+            }
+            box(mut v, "scroll-mt-4") { v =>
+                v.section { v =>
+                    v.class(SECTION)
+                    section_head(SECTION_ICON_OK, "key-round", "Credentials", "Authentication", mut v)
+                    box(mut v, "border-border/60 bg-muted/10 rounded-lg border p-4") { v =>
+                        box(mut v, "space-y-4") { v =>
+                            input_field(s, .ChannelBase, "channel-base", "Base URL", "https://api.openai.com", "", "Custom API base URL. For official channels, New API has built-in addresses. Only fill this for third-party proxy sites or special endpoints. Do not add /v1 or trailing slash.", mut v)
+                            box(mut v, "border-border/60 flex flex-col gap-3 border-t pt-4") { v =>
+                                box(mut v, "flex items-center gap-2") { v =>
+                                    icon(mut v, "key-round", "24", "text-muted-foreground h-3.5 w-3.5")
+                                    leaf(mut v, "h4", AUTH_TITLE, "Authentication")
+                                }
+                                v.div { v =>
+                                    v.class("grid gap-2")
+                                    v.attr("data-slot", "form-item")
+                                    required_label("API Key", "channel-key", mut v)
+                                    v.textarea { v =>
+                                        v.class(KEY_AREA)
+                                        v.attr("id", "channel-key")
+                                        v.attr("rows", "4")
+                                        v.attr("autocomplete", "off")
+                                        v.attr("placeholder", if id == 0 { "Enter your API key" } else { "Leave empty to keep existing key" })
+                                        v.attr("data-slot", "form-control")
+                                        v.attr("aria-invalid", if f.key_error.is_empty() { "false" } else { "true" })
+                                        v.prop_str("value", f.key)
+                                        v.on_input(.Type(.ChannelKey))
+                                    }
+                                    field_error(f.key_error, mut v)
+                                    help_text(if id == 0 { "Enter the upstream API key" } else { "Enter new key to update, or leave empty to keep current key" }, mut v)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        box(mut v, "flex min-w-0 flex-col gap-5") { v =>
+            box(mut v, "scroll-mt-4") { v =>
+                v.section { v =>
+                    v.class(SECTION)
+                    section_head(SECTION_ICON_MODELS, "boxes", "Models & Groups", "Published models, groups, and model remapping rules.", mut v)
+                    box(mut v, "space-y-5") { v =>
+                        box(mut v, "border-border/60 bg-muted/10 rounded-lg border p-4") { v =>
+                            v.div { v =>
+                                v.class("grid gap-2 space-y-3")
+                                v.attr("data-slot", "form-item")
+                                v.attr("role", "group")
+                                v.attr("aria-label", "Models")
+                                box(mut v, "flex items-start justify-between gap-3") { v =>
+                                    box(mut v, "min-w-0 space-y-1") { v =>
+                                        required_label("Models", "channel-models", mut v)
+                                        help_text("List of models supported by this channel. Use comma to separate multiple models.", mut v)
+                                    }
+                                    v.button { v =>
+                                        v.class(BTN_SMALL)
+                                        v.attr("type", "button")
+                                        v.attr("data-slot", "button")
+                                        v.on_click(.Unavailable)
+                                        icon(mut v, "settings", "24", "mr-2 h-4 w-4")
+                                        v.text("Configure Models")
+                                    }
+                                }
+                                v.div { v =>
+                                    v.class(CHIPS)
+                                    v.attr("data-slot", "combobox-chips")
+                                    for i in 0..f.models.len() {
+                                        v.div { v =>
+                                            v.class(CHIP)
+                                            v.key("model-${f.models[i]}")
+                                            v.attr("data-slot", "combobox-chip")
+                                            leaf(mut v, "span", CHIP_TEXT, f.models[i])
+                                            v.button { v =>
+                                                v.class(CHIP_X)
+                                                v.attr("type", "button")
+                                                v.attr("data-slot", "combobox-chip-remove")
+                                                v.attr("aria-label", "Remove ${f.models[i]}")
+                                                v.on_click(.DropModel(i))
+                                                icon(mut v, "close", "24", "pointer-events-none")
+                                            }
+                                        }
+                                    }
+                                    v.input { v =>
+                                        v.class("min-w-16 flex-1 outline-none")
+                                        v.attr("id", "channel-models")
+                                        v.key("model-input")
+                                        v.attr("type", "text")
+                                        v.attr("autocomplete", "off")
+                                        v.attr("data-slot", "combobox-chip-input")
+                                        v.attr("placeholder", if f.models.is_empty() { "Type a model name, then comma or Enter" } else { "" })
+                                        v.attr("aria-label", "Select models or add custom ones")
+                                        v.prop_str("value", f.typing)
+                                        v.on_input(.Type(.ChannelModels))
+                                    }
+                                }
+                                map_hints(s, mut v)
+                                field_error(f.models_error, mut v)
+                            }
+                            form_models(s, mut v)
+                            v.div { v =>
+                                v.class("bg-border shrink-0 h-px w-full my-4")
+                                v.attr("role", "separator")
+                            }
+                            box(mut v, "space-y-3") { v =>
+                                box(mut v, "") { v =>
+                                    leaf(mut v, "p", "text-sm font-medium", "Quick actions")
+                                    leaf(mut v, "p", "text-muted-foreground text-xs", "Use presets or upstream discovery to populate the model list faster.")
+                                }
+                                box(mut v, "flex flex-wrap gap-2") { v =>
+                                    v.button { v =>
+                                        v.class(BTN_SMALL)
+                                        v.attr("type", "button")
+                                        v.attr("data-slot", "button")
+                                        v.on_click(.Unavailable)
+                                        icon(mut v, "file-text", "24", "mr-2 h-4 w-4")
+                                        v.text("Fill Related Models")
+                                    }
+                                    if lists_models(f.kind) {
+                                        v.button { v =>
+                                            v.class(BTN_SMALL)
+                                            v.attr("type", "button")
+                                            v.attr("data-slot", "button")
+                                            v.disabled(s.desk.pick.busy)
+                                            v.on_click(.Desk(.FetchForm))
+                                            icon(mut v, "sparkles", "24", "mr-2 h-4 w-4")
+                                            v.text("Fetch from Upstream")
+                                        }
+                                    }
+                                    v.button { v =>
+                                        v.class(BTN_SMALL)
+                                        v.attr("type", "button")
+                                        v.attr("data-slot", "button")
+                                        v.on_click(.CopyModels)
+                                        icon(mut v, "copy", "24", "mr-2 h-4 w-4")
+                                        v.text("Copy All")
+                                    }
+                                    v.button { v =>
+                                        v.class(BTN_SMALL_GHOST)
+                                        v.attr("type", "button")
+                                        v.attr("data-slot", "button")
+                                        v.on_click(.ClearModels)
+                                        icon(mut v, "eraser", "24", "mr-2 h-4 w-4")
+                                        v.text("Clear All")
+                                    }
+                                }
+                            }
+                        }
+                        box(mut v, "border-border/60 rounded-lg border p-4") { v =>
+                            v.div { v =>
+                                v.class("grid gap-2 space-y-3")
+                                v.attr("data-slot", "form-item")
+                                box(mut v, "space-y-1") { v =>
+                                    v.div { v =>
+                                        v.class(LABEL)
+                                        v.attr("data-slot", "form-label")
+                                        v.text("Groups")
+                                    }
+                                    help_text("User groups that can access this channel.", mut v)
+                                }
+                                v.div { v =>
+                                    v.class(CHIPS)
+                                    v.attr("data-slot", "combobox-chips")
+                                    for g in words(f.group) {
+                                        v.div { v =>
+                                            v.class(CHIP)
+                                            v.attr("data-slot", "combobox-chip")
+                                            leaf(mut v, "span", "max-w-[16rem] truncate", g)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn routing_tab(s: State, mut v: web.View<Msg>) {
+    box(mut v, "flex min-w-0 flex-col gap-5") { v =>
+        map_section(s, mut v)
+        routing_block(s, mut v)
+    }
+}

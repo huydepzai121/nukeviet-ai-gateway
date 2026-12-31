@@ -1,0 +1,469 @@
+/// Example calls for each format, in the order cURL, Python, TypeScript, JavaScript.
+namespace console
+
+/// Format and code with {BASE}, {PATH} and {MODEL} to fill in.
+priv const SAMPLES: [(str, str); 28] = [
+    ("openai", r##"curl {BASE}{PATH} \
+  -H "Authorization: Bearer $NEW_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+       "model": "{MODEL}",
+       "messages": [
+         {
+           "role": "user",
+           "content": "Explain quantum entanglement in one paragraph."
+         }
+       ],
+       "temperature": 0.7
+     }'"##),
+    ("openai", r##"from openai import OpenAI
+
+client = OpenAI(
+    base_url="{BASE}/v1",
+    api_key="<YOUR_API_KEY>",
+)
+
+completion = client.chat.completions.create(
+    model="{MODEL}",
+    messages=[
+        {"role": "user", "content": "Explain quantum entanglement in one paragraph."}
+    ],
+)
+
+print(completion.choices[0].message.content)"##),
+    ("openai", r##"import OpenAI from 'openai'
+
+const client = new OpenAI({
+  baseURL: '{BASE}/v1',
+  apiKey: process.env.NEW_API_KEY,
+})
+
+const completion = await client.chat.completions.create({
+  model: '{MODEL}',
+  messages: [{ role: 'user', content: 'Explain quantum entanglement in one paragraph.' }],
+})
+
+console.log(completion.choices[0].message.content)"##),
+    ("openai", r##"const response = await fetch('{BASE}{PATH}', {
+  method: 'POST',
+  headers: {
+    Authorization: `Bearer ${process.env.NEW_API_KEY}`,
+    'Content-Type': 'application/json',
+  },
+  body: JSON.stringify({
+  "model": "{MODEL}",
+  "messages": [
+    {
+      "role": "user",
+      "content": "Explain quantum entanglement in one paragraph."
+    }
+  ],
+  "temperature": 0.7
+}),
+})
+
+const data = await response.json()
+console.log(data)"##),
+    ("reasoning", r##"curl {BASE}{PATH} \
+  -H "Authorization: Bearer $NEW_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+       "model": "{MODEL}",
+       "messages": [
+         {
+           "role": "user",
+           "content": "Explain quantum entanglement in one paragraph."
+         }
+       ]
+     }'"##),
+    ("reasoning", r##"from openai import OpenAI
+
+client = OpenAI(
+    base_url="{BASE}/v1",
+    api_key="<YOUR_API_KEY>",
+)
+
+completion = client.chat.completions.create(
+    model="{MODEL}",
+    messages=[
+        {"role": "user", "content": "Explain quantum entanglement in one paragraph."}
+    ],
+)
+
+print(completion.choices[0].message.content)"##),
+    ("reasoning", r##"import OpenAI from 'openai'
+
+const client = new OpenAI({
+  baseURL: '{BASE}/v1',
+  apiKey: process.env.NEW_API_KEY,
+})
+
+const completion = await client.chat.completions.create({
+  model: '{MODEL}',
+  messages: [{ role: 'user', content: 'Explain quantum entanglement in one paragraph.' }],
+})
+
+console.log(completion.choices[0].message.content)"##),
+    ("reasoning", r##"const response = await fetch('{BASE}{PATH}', {
+  method: 'POST',
+  headers: {
+    Authorization: `Bearer ${process.env.NEW_API_KEY}`,
+    'Content-Type': 'application/json',
+  },
+  body: JSON.stringify({
+  "model": "{MODEL}",
+  "messages": [
+    {
+      "role": "user",
+      "content": "Explain quantum entanglement in one paragraph."
+    }
+  ]
+}),
+})
+
+const data = await response.json()
+console.log(data)"##),
+    ("openai-response", r##"curl {BASE}{PATH} \
+  -H "Authorization: Bearer $NEW_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+       "model": "{MODEL}",
+       "input": "Explain quantum entanglement in one paragraph."
+     }'"##),
+    ("openai-response", r##"from openai import OpenAI
+
+client = OpenAI(
+    base_url="{BASE}/v1",
+    api_key="<YOUR_API_KEY>",
+)
+
+response = client.responses.create(
+    model="{MODEL}",
+    input="Explain quantum entanglement in one paragraph.",
+)
+
+print(response.output_text)"##),
+    ("openai-response", r##"import OpenAI from 'openai'
+
+const client = new OpenAI({
+  baseURL: '{BASE}/v1',
+  apiKey: process.env.NEW_API_KEY,
+})
+
+const response = await client.responses.create({
+  model: '{MODEL}',
+  input: 'Explain quantum entanglement in one paragraph.',
+})
+
+console.log(response.output_text)"##),
+    ("openai-response", r##"const response = await fetch('{BASE}{PATH}', {
+  method: 'POST',
+  headers: {
+    Authorization: `Bearer ${process.env.NEW_API_KEY}`,
+    'Content-Type': 'application/json',
+  },
+  body: JSON.stringify({
+  "model": "{MODEL}",
+  "input": "Explain quantum entanglement in one paragraph."
+}),
+})
+
+const data = await response.json()
+console.log(data)"##),
+    ("anthropic", r##"curl {BASE}{PATH} \
+  -H "x-api-key: $NEW_API_KEY" \
+  -H "anthropic-version: 2023-06-01" \
+  -H "Content-Type: application/json" \
+  -d '{
+       "model": "{MODEL}",
+       "max_tokens": 1024,
+       "messages": [
+         {
+           "role": "user",
+           "content": "Explain quantum entanglement in one paragraph."
+         }
+       ]
+     }'"##),
+    ("anthropic", r##"import anthropic
+
+client = anthropic.Anthropic(
+    base_url="{BASE}",
+    api_key="<YOUR_API_KEY>",
+)
+
+message = client.messages.create(
+    model="{MODEL}",
+    max_tokens=1024,
+    messages=[{"role": "user", "content": "Explain quantum entanglement in one paragraph."}],
+)
+
+print(message.content[0].text)"##),
+    ("anthropic", r##"import Anthropic from '@anthropic-ai/sdk'
+
+const client = new Anthropic({
+  baseURL: '{BASE}',
+  apiKey: process.env.NEW_API_KEY,
+})
+
+const message = await client.messages.create({
+  model: '{MODEL}',
+  max_tokens: 1024,
+  messages: [{ role: 'user', content: 'Explain quantum entanglement in one paragraph.' }],
+})
+
+console.log(message.content[0].text)"##),
+    ("anthropic", r##"const response = await fetch('{BASE}{PATH}', {
+  method: 'POST',
+  headers: {
+    'x-api-key': process.env.NEW_API_KEY,
+    'anthropic-version': '2023-06-01',
+    'Content-Type': 'application/json',
+  },
+  body: JSON.stringify({
+    model: '{MODEL}',
+    max_tokens: 1024,
+    messages: [{ role: 'user', content: 'Explain quantum entanglement in one paragraph.' }],
+  }),
+})
+
+const data = await response.json()
+console.log(data.content[0].text)"##),
+    ("gemini", r##"curl '{BASE}{PATH}?key=$NEW_API_KEY' \
+  -H 'Content-Type: application/json' \
+  -d '{
+       "contents": [
+         {
+           "parts": [
+             {
+               "text": "Explain quantum entanglement in one paragraph."
+             }
+           ]
+         }
+       ]
+     }'"##),
+    ("gemini", r##"import google.generativeai as genai
+
+genai.configure(api_key="<YOUR_API_KEY>")
+
+model = genai.GenerativeModel("{MODEL}")
+response = model.generate_content("Explain quantum entanglement in one paragraph.")
+
+print(response.text)"##),
+    ("gemini", r##"import { GoogleGenerativeAI } from '@google/generative-ai'
+
+const genAI = new GoogleGenerativeAI(process.env.NEW_API_KEY!)
+const model = genAI.getGenerativeModel({ model: '{MODEL}' })
+
+const result = await model.generateContent('Explain quantum entanglement in one paragraph.')
+console.log(result.response.text())"##),
+    ("gemini", r##"const response = await fetch('{BASE}{PATH}?key=$NEW_API_KEY', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    contents: [{ parts: [{ text: 'Explain quantum entanglement in one paragraph.' }] }],
+  }),
+})
+
+const data = await response.json()
+console.log(data.candidates[0].content.parts[0].text)"##),
+    ("embeddings", r##"curl {BASE}{PATH} \
+  -H "Authorization: Bearer $NEW_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+       "model": "{MODEL}",
+       "input": "The food was delicious and the waiter…"
+     }'"##),
+    ("embeddings", r##"from openai import OpenAI
+
+client = OpenAI(base_url="{BASE}/v1", api_key="<YOUR_API_KEY>")
+
+response = client.embeddings.create(
+    model="{MODEL}",
+    input="The food was delicious and the waiter…",
+)
+
+print(response.data[0].embedding[:8])"##),
+    ("embeddings", r##"import OpenAI from 'openai'
+
+const client = new OpenAI({
+  baseURL: '{BASE}/v1',
+  apiKey: process.env.NEW_API_KEY,
+})
+
+const response = await client.embeddings.create({
+  model: '{MODEL}',
+  input: 'The food was delicious and the waiter…',
+})
+
+console.log(response.data[0].embedding.slice(0, 8))"##),
+    ("embeddings", r##"const response = await fetch('{BASE}{PATH}', {
+  method: 'POST',
+  headers: {
+    Authorization: `Bearer ${process.env.NEW_API_KEY}`,
+    'Content-Type': 'application/json',
+  },
+  body: JSON.stringify({
+    model: '{MODEL}',
+    input: 'The food was delicious and the waiter…',
+  }),
+})
+
+const data = await response.json()
+console.log(data.data[0].embedding.slice(0, 8))"##),
+    ("image-generation", r##"curl {BASE}{PATH} \
+  -H "Authorization: Bearer $NEW_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+       "model": "{MODEL}",
+       "prompt": "A serene koi pond at sunset, ukiyo-e style.",
+       "size": "1024x1024",
+       "n": 1
+     }'"##),
+    ("image-generation", r##"from openai import OpenAI
+
+client = OpenAI(base_url="{BASE}/v1", api_key="<YOUR_API_KEY>")
+
+response = client.images.generate(
+    model="{MODEL}",
+    prompt="A serene koi pond at sunset, ukiyo-e style.",
+    size="1024x1024",
+    n=1,
+)
+
+print(response.data[0].url)"##),
+    ("image-generation", r##"import OpenAI from 'openai'
+
+const client = new OpenAI({
+  baseURL: '{BASE}/v1',
+  apiKey: process.env.NEW_API_KEY,
+})
+
+const response = await client.images.generate({
+  model: '{MODEL}',
+  prompt: 'A serene koi pond at sunset, ukiyo-e style.',
+  size: '1024x1024',
+  n: 1,
+})
+
+console.log(response.data[0].url)"##),
+    ("image-generation", r##"const response = await fetch('{BASE}{PATH}', {
+  method: 'POST',
+  headers: {
+    Authorization: `Bearer ${process.env.NEW_API_KEY}`,
+    'Content-Type': 'application/json',
+  },
+  body: JSON.stringify({
+    model: '{MODEL}',
+    prompt: 'A serene koi pond at sunset, ukiyo-e style.',
+    size: '1024x1024',
+    n: 1,
+  }),
+})
+
+const data = await response.json()
+console.log(data.data[0].url)"##),
+]
+
+pub const SAMPLE_LANGS: [str; 4] = ["cURL", "Python", "TypeScript", "JavaScript"]
+
+/// The example for a model: `end` is one of its formats, `path` where that format is called.
+pub fn sample(end: str, lang: u32, base: str, path: str, model: str) -> str {
+    let kind = match end {
+        "openai-response" | "anthropic" | "gemini" | "image-generation" => end.clone(),
+        "embeddings" | "jina-rerank" => "embeddings",
+        _ => if thinks(model) { "reasoning" } else { "openai" },
+    }
+    let n = 0u32
+    for s in SAMPLES {
+        if s.0 != kind { continue }
+        if n == lang { return s.1.replace("{BASE}", base).replace("{PATH}", path.replace("{model}", model)).replace("{MODEL}", model) }
+        n += 1
+    }
+    ""
+}
+
+/// Models that take no temperature.
+priv fn thinks(model: str) -> bool {
+    let m = model.lower()
+    m.starts_with("o1") || m.starts_with("o2") || m.starts_with("o3") || m.starts_with("o4")
+        || m.contains("reasoning") || m.contains("thinking") || m.contains("deepseek-r")
+}
+
+pub struct Param {
+    pub name: str
+    pub kind: str
+    /// Default value, or "".
+    pub usual: str
+    /// Range, or the allowed values parted by `|`.
+    pub range: str
+    pub text: str
+}
+
+priv fn param(name: str, kind: str, usual: str, range: str, text: str) -> Param {
+    Param { name: name.clone(), kind: kind.clone(), usual: usual.clone(), range: range.clone(), text: text.clone() }
+}
+
+/// Whether `name` holds one of the words, which are parted by `|`.
+priv fn any_in(name: str, words: str) -> bool {
+    for w in words.split("|") { if name.contains(w) { return true } }
+    false
+}
+
+/// What a request for the model may carry, by the kind of model its name suggests.
+pub fn params_of(model: str) -> Vec<Param> {
+    let m = model.lower()
+    let user = param("user", "string", "", "", "End-user identifier for abuse monitoring")
+    let stop = param("stop", "array", "", "", "Up to 4 strings that stop generation")
+    let seed = param("seed", "integer", "", "", "Deterministic sampling seed (best-effort)")
+    let stream = param("stream", "boolean", "false", "", "Stream tokens via Server-Sent Events")
+    let shape = param("response_format", "object", "", "", "Force JSON object or schema-conforming output")
+    let tools = param("tools", "array", "", "", "Tool / function declarations the model may call")
+    let choice = param("tool_choice", "string", "", "auto|none|required", "Tool-choice policy or specific tool name")
+    if any_in(m, "embed|rerank") {
+        return [
+            param("input", "string", "", "!", "Text or array of texts to embed"),
+            param("dimensions", "integer", "", ">= 1", "Truncate embeddings to this many dimensions"),
+            param("encoding_format", "enum", "float", "", "Wire encoding for the embedding vectors"),
+            user,
+        ]
+    }
+    if any_in(m, "image|sora|veo|kling|pika|jimeng|dalle|imagen") {
+        if any_in(m, "sora|veo|kling|pika|video|wan-") {
+            return [
+                param("prompt", "string", "", "!", "Text description of the desired video"),
+                param("duration", "integer", "", "1 ~ 60", "Video length in seconds"),
+                param("aspect_ratio", "enum", "16:9", "", "Output aspect ratio"),
+                param("fps", "integer", "24", "8 ~ 60", "Frames per second"),
+            ]
+        }
+        return [
+            param("prompt", "string", "", "!", "Text description of the desired image"),
+            param("size", "enum", "1024x1024", "", "Output image size"),
+            param("quality", "enum", "standard", "", "Generation quality preset"),
+            param("style", "enum", "vivid", "", "Aesthetic style"),
+            param("n", "integer", "1", "1 ~ 10", "Number of images to generate"),
+            param("response_format", "enum", "url", "", "How to deliver the resulting image"),
+        ]
+    }
+    if any_in(m, "o1|o3|o4|reasoning|thinking|deepseek-r") && !any_in(m, "whisper|tts|voice|audio") {
+        return [
+            param("reasoning_effort", "enum", "medium", "", "Controls how much the model thinks before answering"),
+            param("max_completion_tokens", "integer", "", ">= 1", "Maximum tokens including hidden reasoning tokens"),
+            stop, seed, stream, shape, tools, choice, user,
+        ]
+    }
+    [
+        param("temperature", "number", "1", "0 ~ 2", "Sampling temperature; lower is more deterministic"),
+        param("top_p", "number", "1", "0 ~ 1", "Nucleus sampling probability mass"),
+        param("max_tokens", "integer", "", ">= 1", "Maximum number of tokens in the response"),
+        param("frequency_penalty", "number", "0", "-2 ~ 2", "Penalises repetition of frequent tokens"),
+        param("presence_penalty", "number", "0", "-2 ~ 2", "Encourages introducing new topics"),
+        stop, seed,
+        param("n", "integer", "1", ">= 1", "Number of completions to generate"),
+        stream, shape, tools, choice,
+        param("logprobs", "boolean", "false", "", "Return per-token log probabilities"),
+        param("top_logprobs", "integer", "", "0 ~ 20", "Number of top log probabilities returned per token"),
+        param("logit_bias", "object", "", "", "Per-token logit bias map"),
+        user,
+    ]
+}

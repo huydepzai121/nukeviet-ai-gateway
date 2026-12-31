@@ -1,0 +1,418 @@
+/// The search over all pages, and the sheet with the theme settings.
+namespace console
+
+pub fn draw_hunt(s: State, mut v: web.View<Msg>) {
+    let all = s.hunted()
+    let idle = s.hunt_word.trim().is_empty()
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(SEARCH_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Command Palette")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.div { v =>
+            v.class(COMMAND)
+            v.attr("data-slot", "command")
+            v.div { v =>
+                v.class("p-1 pb-0")
+                v.attr("data-slot", "command-input-wrapper")
+                v.div { v =>
+                    v.class(COMMAND_BOX)
+                    v.attr("data-slot", "input-group")
+                    v.attr("role", "group")
+                    v.input { v =>
+                        v.class(COMMAND_INPUT)
+                        v.attr("id", "hunt-word")
+                        v.attr("type", "text")
+                        v.attr("autocomplete", "off")
+                        v.attr("spellcheck", "false")
+                        v.attr("placeholder", "Type a command or search...")
+                        v.attr("aria-label", "Search")
+                        v.attr("role", "combobox")
+                        v.attr("aria-expanded", "true")
+                        v.attr("aria-controls", "hunt-list")
+                        v.attr("aria-activedescendant", if all.is_empty() { "" } else { "hunt-${s.hunt_at}" })
+                        v.attr("data-slot", "command-input")
+                        v.prop_str("value", s.hunt_word)
+                        v.on_input(.Type(.HuntWord))
+                    }
+                    v.div { v =>
+                        v.class(COMMAND_ICON)
+                        v.attr("role", "group")
+                        v.attr("data-slot", "input-group-addon")
+                        v.attr("data-align", "inline-start")
+                        icon(mut v, "find", "24", "size-4 shrink-0 opacity-50")
+                    }
+                }
+            }
+            v.div { v =>
+                v.class(COMMAND_LIST)
+                v.attr("id", "hunt-list")
+                v.attr("role", "listbox")
+                v.attr("aria-label", "Suggestions")
+                v.attr("data-slot", "command-list")
+                v.div { v =>
+                    v.class("relative h-72 pe-1")
+                    v.attr("role", "presentation")
+                    v.attr("data-slot", "scroll-area")
+                    v.div { v =>
+                        v.class(SCROLL_VIEW)
+                        v.attr("role", "presentation")
+                        v.attr("data-slot", "scroll-area-viewport")
+                        v.attr("style", "overflow: auto;")
+                        if all.is_empty() {
+                            v.div { v =>
+                                v.class("py-6 text-center text-sm")
+                                v.attr("role", "presentation")
+                                v.attr("data-slot", "command-empty")
+                                v.text("No results found.")
+                            }
+                        }
+                        for i in 0..all.len() {
+                            if i == 0 || all[i].group != all[i - 1].group {
+                                if idle && all[i].group == "Theme" {
+                                    v.div { v =>
+                                        v.class("bg-border -mx-1 h-px")
+                                        v.attr("data-slot", "command-separator")
+                                        v.attr("role", "separator")
+                                    }
+                                }
+                                hunt_group(s, all, i, mut v)
+                            }
+                        }
+                    }
+                    v.div { v =>
+                        v.class(SCROLL_BAR)
+                        v.attr("id", "hunt-bar")
+                        v.attr("data-bw-hook", "bar")
+                        v.attr("data-orientation", "vertical")
+                        v.attr("data-vertical", "")
+                        v.attr("aria-hidden", "true")
+                        v.attr("style", "position: absolute; top: 0px; bottom: 0px; inset-inline-end: 0px")
+                        v.attr("data-round", "${all.len()}")
+                        v.div { v =>
+                            v.class("bg-border relative flex-1 rounded-full")
+                            v.attr("data-slot", "scroll-area-thumb")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn hunt_group(s: State, all: [Found], from: u64, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(COMMAND_GROUP)
+        v.attr("role", "presentation")
+        v.attr("data-slot", "command-group")
+        v.div { v =>
+            v.attr("cmdk-group-heading", "")
+            v.attr("aria-hidden", "true")
+            v.text(all[from].group)
+        }
+        v.div { v =>
+            v.attr("cmdk-group-items", "")
+            v.attr("role", "group")
+            v.attr("aria-label", all[from].group)
+            for i in from..all.len() {
+                if all[i].group == all[from].group {
+                    v.div { v =>
+                        v.class(COMMAND_ITEM)
+                        v.attr("id", "hunt-$i")
+                        v.attr("role", "option")
+                        v.attr("aria-selected", if s.hunt_at == i { "true" } else { "false" })
+                        v.attr("data-selected", if s.hunt_at == i { "true" } else { "false" })
+                        v.attr("data-slot", "command-item")
+                        v.on_click(.HuntGo(i))
+                        v.on_pointer_move(.HuntAt(i))
+                        if all[i].path == "theme:0" {
+                            icon(mut v, "sun", "24", "")
+                            leaf(mut v, "span", "", all[i].label)
+                        } else if all[i].path == "theme:1" {
+                            icon(mut v, "moon", "24", "scale-90")
+                            leaf(mut v, "span", "", all[i].label)
+                        } else if all[i].path == "theme:2" {
+                            icon(mut v, "laptop", "24", "")
+                            leaf(mut v, "span", "", all[i].label)
+                        } else {
+                            box(mut v, "flex size-4 items-center justify-center") { v =>
+                                icon(mut v, "arrow-right", "24", "text-muted-foreground/80 size-2")
+                            }
+                            leaf(mut v, "span", "contents", all[i].label)
+                            if !all[i].sub.is_empty() {
+                                icon(mut v, "chevron-right", "24", "")
+                                leaf(mut v, "span", "contents", all[i].sub)
+                            }
+                        }
+                        icon(mut v, "tick", "24", "ml-auto opacity-0 group-has-data-[slot=command-shortcut]/command-item:hidden group-data-[checked=true]/command-item:opacity-100")
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_look(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(OVERLAY_SHEET)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "sheet-overlay")
+        v.on_click(.CloseSheet)
+    }
+    v.div { v =>
+        v.class(THEME_SHEET)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Theme Settings")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "sheet-content")
+        v.attr("data-side", "right")
+        v.div { v =>
+            v.class(SHEET_HEAD)
+            v.attr("data-slot", "sheet-header")
+            v.h2 { v =>
+                v.class("text-foreground text-base font-medium")
+                v.attr("data-slot", "sheet-title")
+                v.text("Theme Settings")
+            }
+            v.p { v =>
+                v.class("text-muted-foreground text-sm")
+                v.attr("data-slot", "sheet-description")
+                v.text("Adjust the appearance and layout to suit your preferences.")
+            }
+        }
+        box(mut v, "relative flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5") { v =>
+            box(mut v, "") { v =>
+                look_title("Theme", s.theme != "system", .UseTheme(2), mut v)
+                v.div { v =>
+                    v.class("grid w-full max-w-md grid-cols-3 gap-4")
+                    v.attr("role", "radiogroup")
+                    v.attr("aria-label", "Select theme preference")
+                    look_picture(s.theme == "system", "System", "theme-system", .UseTheme(2), mut v)
+                    look_picture(s.theme == "light", "Light", "theme-light", .UseTheme(0), mut v)
+                    look_picture(s.theme == "dark", "Dark", "theme-dark", .UseTheme(1), mut v)
+                }
+                leaf(mut v, "div", "sr-only", "Choose between system preference, light mode, or dark mode")
+            }
+            box(mut v, "") { v =>
+                look_title("Color preset", s.dress[0] != 0, .Undress(D_PRESET), mut v)
+                v.div { v =>
+                    v.class("grid w-full grid-cols-4 gap-3")
+                    v.attr("role", "radiogroup")
+                    v.attr("aria-label", "Select color preset")
+                    for i in 0..PRESETS.len() {
+                        look_tile(s, D_PRESET, i.to_u32(), PRESETS[i].1, PRESETS[i].1, mut v) { v =>
+                            v.div { v =>
+                                v.class("absolute inset-0 rounded-md")
+                                v.attr("aria-hidden", "true")
+                                v.attr("style", "background: ${PRESETS[i].0};")
+                            }
+                        }
+                    }
+                }
+            }
+            box(mut v, "") { v =>
+                look_title("Font", s.dress[1] != 0, .Undress(D_FONT), mut v)
+                v.div { v =>
+                    v.class("grid w-full grid-cols-3 gap-4")
+                    v.attr("role", "radiogroup")
+                    v.attr("aria-label", "Select body font")
+                    for i in 0..3 {
+                        look_tile(s, D_FONT, i.to_u32(), ["Auto", "Sans", "Serif"][i], ["System default", "Sans", "Serif"][i], mut v) { v =>
+                            v.span { v =>
+                                v.class("text-foreground absolute inset-0 flex items-center justify-center text-lg leading-none font-medium")
+                                v.attr("aria-hidden", "true")
+                                v.attr("style", "font-family: ${if i == 1 { "var(--font-public-sans)" } else if i == 2 || s.dress_value(D_PRESET) == "anthropic" { "var(--font-serif)" } else { "sans-serif" }};")
+                                v.text("Aa")
+                            }
+                        }
+                    }
+                }
+            }
+            box(mut v, "") { v =>
+                look_title("Border radius", s.dress[2] != 0, .Undress(D_RADIUS), mut v)
+                v.div { v =>
+                    v.class("grid w-full grid-cols-6 gap-2")
+                    v.attr("role", "radiogroup")
+                    v.attr("aria-label", "Select border radius")
+                    for i in 0..6 {
+                        look_tile(s, D_RADIUS, i.to_u32(), ["Auto", "0", "0.3", "0.5", "0.75", "1.0"][i], ["System default", "0", "0.3", "0.5", "0.75", "1.0"][i], mut v) { v =>
+                            v.span { v =>
+                                v.class("border-foreground/70 absolute top-2.5 left-2.5 size-3.5 border-t-[1.5px] border-l-[1.5px]")
+                                v.attr("aria-hidden", "true")
+                                v.attr("style", "border-top-left-radius: ${["1rem", "0", "0.3rem", "0.5rem", "0.75rem", "1rem"][i]};")
+                            }
+                        }
+                    }
+                }
+            }
+            box(mut v, "") { v =>
+                look_title("Density", s.dress[3] != 1, .Undress(D_SCALE), mut v)
+                v.div { v =>
+                    v.class("grid w-full grid-cols-4 gap-3")
+                    v.attr("role", "radiogroup")
+                    v.attr("aria-label", "Select interface density")
+                    for i in 0..4 {
+                        look_tile(s, D_SCALE, i.to_u32(), ["Compact", "Default", "Comfortable", "Super Large"][i], ["Compact", "Default", "Comfortable", "Super Large"][i], mut v) { v =>
+                            v.div { v =>
+                                v.class("absolute inset-2.5 flex flex-col justify-center")
+                                v.attr("aria-hidden", "true")
+                                v.attr("style", "gap: ${[3u32, 6, 10, 14][i]}px;")
+                                for n in 0..4 - i {
+                                    v.span { v =>
+                                        v.class("bg-foreground/60 block h-[2px] rounded-full")
+                                        v.attr("style", "width: ${85 - n * 10}%;")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            box(mut v, "max-md:hidden") { v =>
+                look_title("Sidebar", s.dress[4] != 0, .Undress(D_SIDE), mut v)
+                v.div { v =>
+                    v.class("grid w-full max-w-md grid-cols-3 gap-4")
+                    v.attr("role", "radiogroup")
+                    v.attr("aria-label", "Select sidebar style")
+                    look_picture(s.dress[4] == 0, "Inset", "side-inset", .Dress(D_SIDE, 0), mut v)
+                    look_picture(s.dress[4] == 1, "Floating", "side-floating", .Dress(D_SIDE, 1), mut v)
+                    look_picture(s.dress[4] == 2, "Sidebar", "side-plain", .Dress(D_SIDE, 2), mut v)
+                }
+                leaf(mut v, "div", "sr-only", "Choose between inset, floating, or standard sidebar layout")
+            }
+            box(mut v, "max-md:hidden") { v =>
+                look_title("Layout", s.collapsed, .Fold(2), mut v)
+                v.div { v =>
+                    v.class("grid w-full max-w-md grid-cols-3 gap-4")
+                    v.attr("role", "radiogroup")
+                    v.attr("aria-label", "Select layout style")
+                    look_picture(!s.collapsed, "Default", "layout-usual", .Fold(2), mut v)
+                    look_picture(s.collapsed && s.dress[5] == 0, "Compact", "layout-narrow", .Fold(0), mut v)
+                    look_picture(s.collapsed && s.dress[5] == 1, "Full layout", "layout-full", .Fold(1), mut v)
+                }
+                leaf(mut v, "div", "sr-only", "Choose between default expanded, compact icon-only, or full layout mode")
+            }
+            box(mut v, "max-md:hidden") { v =>
+                look_title("Content width", s.dress[6] != 0, .Undress(D_WIDTH), mut v)
+                v.div { v =>
+                    v.class("grid w-full grid-cols-2 gap-4")
+                    v.attr("role", "radiogroup")
+                    v.attr("aria-label", "Select content width")
+                    for i in 0..2 {
+                        look_tile(s, D_WIDTH, i.to_u32(), ["Full width", "Centered"][i], ["Full width", "Centered"][i], mut v) { v =>
+                            v.div { v =>
+                                v.class("absolute inset-2 flex flex-col gap-1.5")
+                                v.attr("aria-hidden", "true")
+                                leaf(mut v, "span", "bg-foreground/40 block h-1.5 w-full rounded-sm", "")
+                                box(mut v, if i == 0 { "flex flex-1 flex-col gap-1 w-full" } else { "flex flex-1 flex-col gap-1 mx-auto w-1/2" }) { v =>
+                                    leaf(mut v, "span", "bg-foreground/60 block h-[2px] w-full rounded-full", "")
+                                    leaf(mut v, "span", "bg-foreground/60 block h-[2px] w-3/4 rounded-full", "")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            box(mut v, "") { v =>
+                look_title("Direction", s.dress[7] != 0, .Undress(D_DIR), mut v)
+                v.div { v =>
+                    v.class("grid w-full max-w-md grid-cols-3 gap-4")
+                    v.attr("role", "radiogroup")
+                    v.attr("aria-label", "Select site direction")
+                    look_picture(s.dress[7] == 0, "Left to Right", "dir-ltr", .Dress(D_DIR, 0), mut v)
+                    look_picture(s.dress[7] == 1, "Right to Left", "dir-rtl", .Dress(D_DIR, 1), mut v)
+                }
+                leaf(mut v, "div", "sr-only", "Choose between left-to-right or right-to-left site direction")
+            }
+        }
+        v.div { v =>
+            v.class(THEME_FOOT)
+            v.attr("data-slot", "sheet-footer")
+            v.button { v =>
+                v.class(BTN_DANGER)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.attr("aria-label", "Reset all settings to default values")
+                v.on_click(.UndressAll)
+                v.text("Reset")
+            }
+        }
+        sheet_x(mut v)
+    }
+}
+
+/// The name of a part, and a button that puts the usual choice back.
+priv fn look_title(title: str, changed: bool, msg: Msg, mut v: web.View<Msg>) {
+    box(mut v, "text-muted-foreground mb-2 flex items-center gap-2 text-sm font-semibold") { v =>
+        v.text(title)
+        if changed {
+            v.button { v =>
+                v.class(LOOK_RESET)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.attr("aria-label", "Reset")
+                v.on_click(msg)
+                icon(mut v, "rotate-ccw", "24", "size-3")
+            }
+        }
+    }
+}
+
+priv fn look_picture(on: bool, label: str, art: str, msg: Msg, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class("group block text-start outline-none transition duration-200 ease-in")
+        v.attr("type", "button")
+        v.attr("role", "radio")
+        v.attr("aria-checked", if on { "true" } else { "false" })
+        if on { v.attr("data-checked", "") }
+        if !on { v.attr("data-unchecked", "") }
+        v.attr("aria-label", "Select ${label.lower()}")
+        v.on_click(msg)
+        v.div { v =>
+            v.class(THEME_PICTURE)
+            v.attr("role", "img")
+            v.attr("aria-label", "$label option preview")
+            if on {
+                icon(mut v, "circle-check", "24", "fill-primary size-6 stroke-white absolute top-0 right-0 translate-x-1/2 -translate-y-1/2")
+            }
+            picture(mut v, art)
+        }
+        v.div { v =>
+            v.class("mt-1 text-xs")
+            v.attr("aria-live", "polite")
+            v.text(label)
+        }
+    }
+}
+
+/// One choice drawn as a tile, with `art` inside its frame.
+priv fn look_tile(s: State, part: u32, choice: u32, label: str, spoken: str, mut v: web.View<Msg>, art: (mut web.View<Msg>) -> ()) {
+    let on = s.dress[part.to_u64()] == choice
+    let _ = v.open("button")
+    v.class("group flex flex-col items-stretch outline-none")
+    v.attr("type", "button")
+    v.attr("role", "radio")
+    v.attr("aria-checked", if on { "true" } else { "false" })
+    v.attr(if on { "data-checked" } else { "data-unchecked" }, "")
+    v.attr("aria-label", spoken)
+    v.on_click(.Dress(part, choice))
+    box(mut v, THEME_TILE) { v =>
+        art(mut v)
+        if on { icon(mut v, "circle-check", "24", "fill-primary absolute top-0 right-0 z-10 size-5 translate-x-1/2 -translate-y-1/2 stroke-white") }
+    }
+    leaf(mut v, "div", if part == D_FONT || part == D_RADIUS { "mt-1.5 text-center text-xs" } else { "mt-1.5 truncate text-center text-xs" }, label)
+    v.close()
+}

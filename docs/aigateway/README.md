@@ -64,7 +64,7 @@ docs/aigateway/                              tài liệu này và ảnh chụp m
 
 Yêu cầu: NukeViet 5 (nhánh `nukeviet5.0`), PHP 8.1 trở lên với cURL và OpenSSL, MySQL hoặc MariaDB.
 
-1. Cài site mới: cài NukeViet từ thư mục `src/` như bình thường, module đã nằm sẵn trong đó. Site có sẵn: chép `src/modules/aigateway`, các file `aigateway` trong `src/themes/default` và `src/themes/admin_default`, cùng `src/aigw.php` vào thư mục gốc site, giữ nguyên đường dẫn.
+1. Cài site mới: cài NukeViet từ thư mục `src/` như bình thường, module đã nằm sẵn trong đó. Site có sẵn: chép `src/modules/aigateway`, `src/assets/aigateway`, các file `aigateway` trong `src/themes/default` và `src/themes/admin_default`, cùng `src/aigw.php` vào thư mục gốc site, giữ nguyên đường dẫn.
 2. Vào **Quản trị → Mở rộng → Quản lý module**, tìm "aigateway" trong danh sách module chưa cài và bấm Cài đặt.
 3. Kích hoạt theme `aigateway` (**Quản trị → Giao diện → Quản lý giao diện**). Theme đã khai báo sẵn bố cục: layout `bare` cho các trang của AI Gateway (module tự vẽ thanh bên và thanh trên), layout `auth` cho đăng nhập, đăng ký, quên mật khẩu của module Thành viên. Nếu site đã cài theme trước đó, vào **Thiết lập layout** chọn lại hai layout này. Đặt AI Gateway làm module trang chủ trong **Cấu hình site → Module trang chủ** để trang chủ là trang giới thiệu dịch vụ. Giao diện quản trị giữ nguyên.
    Chỉ trang chủ của module là công khai; bảng giá, tài liệu và khu tài khoản đều yêu cầu đăng nhập.
@@ -73,11 +73,11 @@ Yêu cầu: NukeViet 5 (nhánh `nukeviet5.0`), PHP 8.1 trở lên với cURL và
 Apache: vào **Quản trị → AI Gateway → Cấu hình**, bấm **Ghi rule vào .htaccess**. Module chèn khối sau vào `.htaccess`, nằm ngoài khối `NUKEVIET_*` nên NukeViet không ghi đè khi lưu cấu hình rewrite:
 
 ```apache
-#AIGATEWAY_START (module AI Gateway: base URL https://domain/v1)
+#AIGATEWAY_START (module AI Gateway: base URL https://domain/v1, giao diện https://domain/console)
 <IfModule mod_rewrite.c>
   RewriteEngine On
   RewriteBase /
-  RewriteRule ^(v1(?:beta)?(?:/.*)?)$ aigw.php?_p=$1 [L,QSA]
+  RewriteRule ^((?:v1(?:beta)?|console)(?:/.*)?)$ aigw.php?_p=$1 [L,QSA]
 </IfModule>
 #AIGATEWAY_END
 ```
@@ -91,6 +91,9 @@ location ^~ /v1/ {
 location ^~ /v1beta/ {
     rewrite ^/v1beta/(.*)$ /aigw.php?_p=v1beta/$1 last;
 }
+location ~ ^/console(/|$) {
+    rewrite ^/(console.*)$ /aigw.php?_p=$1 last;
+}
 location = /aigw.php {
     include fastcgi_params;
     fastcgi_param SCRIPT_FILENAME $document_root/aigw.php;
@@ -100,13 +103,28 @@ location = /aigw.php {
 }
 ```
 
-Site đã cài từ trước cần cập nhật rule để có `/v1beta`: Apache thì bấm lại **Ghi rule vào .htaccess**, Nginx thì thêm khối `location ^~ /v1beta/`. Chưa cập nhật thì client Gemini dùng tạm địa chỉ gốc `https://domain/v1`.
+Site đã cài từ trước cần cập nhật rule để có `/v1beta` và `/console`: Apache thì bấm lại **Ghi rule vào .htaccess**, Nginx thì thêm hai khối tương ứng ở trên. Chưa cập nhật thì client Gemini dùng tạm địa chỉ gốc `https://domain/v1`.
 
 Trang Cấu hình tự gọi thử base URL và báo **Đang hoạt động** khi rule đã chạy. Chưa có rule thì đường dẫn dự phòng `https://domain/aigw.php/v1` vẫn dùng được.
 
 Muốn dùng tên miền riêng, ví dụ `https://aigateway.local/v1`: trỏ tên miền về cùng thư mục site, thêm tên miền vào danh sách tên miền của site (Quản trị → Cấu hình → Cấu hình chung), rồi nhập `https://aigateway.local` vào ô **Tên miền gateway** của module.
 
 Với stream, nên tắt buffering ở proxy (`proxy_buffering off`, `fastcgi_buffering off`) và nâng timeout lên vài phút.
+
+## Giao diện console
+
+Mở `https://domain/console` (hoặc `https://domain/aigw.php/console` khi chưa có rule). Đây là giao diện của [blood-api-gateway](https://github.com/huydepzai121/blood-api-gateway), bản viết lại của [New API](https://github.com/QuantumNous/new-api), chạy trên API viết bằng PHP trong `src/modules/aigateway/Console`.
+
+Đang chuyển dần từng phần, giao diện cũ của module vẫn dùng được cho tới khi xong. Mục nào chưa chuyển thì chưa hiện trong menu.
+
+- Đăng nhập, đăng ký, quên mật khẩu, xác thực 2 bước dùng chung tài khoản và quy định của module Thành viên: độ khó mật khẩu, khóa khi nhập sai nhiều lần, captcha, cho phép đăng ký hay không, nhóm mới. Đã đăng nhập ngoài site thì vào console không cần đăng nhập lại.
+- Quyền: quản trị tối cao và điều hành chung là Siêu quản trị viên, quản trị của module này là Quản trị viên, còn lại là thành viên. Đăng nhập quản trị ngay ở console vẫn qua danh sách IP, tường lửa và xác thực 2 bước của trang quản trị.
+- Site dùng đăng nhập qua diễn đàn hoặc SSO, hay có trường đăng ký bắt buộc riêng, thì console chuyển sang trang của module Thành viên.
+- Số tiền quy đổi theo tỷ giá USD trong **Cấu hình**, 1 USD là 500.000 đơn vị.
+
+Mã nguồn giao diện nằm ở `tools/aigateway-console`, dựng lại bằng `tools/aigateway-console/build.sh` (cần [Blood](https://github.com/anomalyco/blood) 0.0.23), kết quả ghi vào `src/assets/aigateway/console`.
+
+Giấy phép: phần này theo AGPL-3.0 và điều khoản bổ sung của New API, xem `tools/aigateway-console/LICENSE`. Giữ nguyên dòng ghi công và liên kết tới dự án gốc ở chân trang.
 
 ## Cập nhật phiên bản
 
@@ -122,6 +140,7 @@ Một số phiên bản có thay đổi bảng dữ liệu. Chạy file SQL tư�
 | 5.0.04 | `docs/aigateway/upgrade-5.0.04.sql` | Danh mục nhà cung cấp |
 | 5.0.05 | `docs/aigateway/upgrade-5.0.05.sql` | Loại model và giá mỗi đơn vị trong bảng giá, cột số đơn vị trong nhật ký |
 | 5.0.06 | `docs/aigateway/upgrade-5.0.06.sql` | Cột token Google Cloud của upstream, cấu hình thử lại và model dự phòng |
+| 5.0.07 | `docs/aigateway/upgrade-5.0.07.sql` | Bảng cài đặt, thành viên, phiên và mã dùng một lần của console |
 
 Trong file, đổi `nv5_aigateway` nếu site dùng tiền tố bảng hoặc tên module khác.
 

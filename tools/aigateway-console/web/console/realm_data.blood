@@ -1,0 +1,475 @@
+/// Sign-in providers that the root account adds, and the accounts linked to a person.
+namespace console
+
+// ── Providers ────────────────────────────────────────────────────────────────
+
+/// A provider as the sign-in page knows it.
+@derive(std.Json)
+pub struct RealmLink {
+    pub id: i64 = 0,
+    pub name: str = "",
+    pub slug: str = "",
+    pub icon: str = "",
+    pub client_id: str = "",
+    pub authorization_endpoint: str = "",
+    pub scopes: str = "",
+}
+
+/// A provider as the root account sees it. The secret is only ever sent.
+@derive(std.Json)
+pub struct Realm {
+    pub id: i64 = 0,
+    pub name: str = "",
+    pub slug: str = "",
+    pub icon: str = "",
+    pub enabled: bool = true,
+    pub client_id: str = "",
+    pub client_secret: str = "",
+    pub authorization_endpoint: str = "",
+    pub token_endpoint: str = "",
+    pub user_info_endpoint: str = "",
+    pub scopes: str = "",
+    pub user_id_field: str = "",
+    pub username_field: str = "",
+    pub display_name_field: str = "",
+    pub email_field: str = "",
+    pub well_known: str = "",
+    pub auth_style: i64 = 0,
+    pub access_policy: str = "",
+    pub access_denied_message: str = "",
+}
+@derive(std.Json)
+priv struct RealmsReply { data: Vec<Realm> = [] }
+@derive(std.Json)
+priv struct PlacesReply { data: PlacesData = PlacesData {} }
+@derive(std.Json)
+priv struct PlacesData { discovery: PlacesFound = PlacesFound {} }
+@derive(std.Json)
+priv struct PlacesFound { authorization_endpoint: str = "", token_endpoint: str = "", userinfo_endpoint: str = "", scopes_supported: Vec<str> = [] }
+
+@derive(Copy, Eq, Show)
+pub enum RealmField { Name, Slug, Icon, Client, Secret, Ask, Token, Person, Scopes, Known, IdPart, NamePart, ShownPart, MailPart, Policy, Denied, Base }
+
+@derive(Copy, Eq, Show)
+pub enum RealmMenu {
+    Row(i64)
+    Preset
+    Style
+}
+
+@derive(Copy, Eq, Show)
+pub enum RealmAsk { List, Save(bool), Drop, Find, Own, Ties, Person, Unlink, Untie }
+
+@derive(Copy, Eq, Show)
+pub enum RealmAct {
+    Add
+    Edit(i64)
+    Flip
+    Preset(u64)
+    Style(i64)
+    /// Asks the provider for its addresses.
+    Find
+    /// Fills in an example: a policy, or a message.
+    Rule(u64)
+    Told(u64)
+    CopyPolicy
+    TidyPolicy
+    /// The address to register with a provider, of the form or in general.
+    CopyBack(bool)
+    Save
+    /// The accounts linked to a person: all services or only the linked ones, and taking one away.
+    TiesAll
+    Loose(u64)
+}
+
+pub struct RealmDesk {
+    pub loading: bool = false
+    pub list: Vec<Realm> = []
+    pub form: Realm = Realm {}
+    /// The place of a template in `REALM_PRESETS`, or -1, and the address of the server.
+    pub preset: i64 = -1
+    pub base: str = ""
+    pub finding: bool = false
+    /// Sent once, so the boxes are checked while typing.
+    pub tried: bool = false
+}
+
+pub struct RealmPreset {
+    pub key: str, pub name: str, pub icon: str, pub ask: str, pub token: str, pub person: str, pub scopes: str,
+    pub id_part: str, pub name_part: str, pub shown_part: str, pub mail_part: str,
+}
+
+priv const OPENID: str = "openid profile email"
+
+pub const REALM_PRESETS: [RealmPreset; 7] = [
+    RealmPreset { key: "github-enterprise", name: "GitHub Enterprise", icon: "github", ask: "/login/oauth/authorize", token: "/login/oauth/access_token", person: "/api/v3/user", scopes: "user:email", id_part: "id", name_part: "login", shown_part: "name", mail_part: "email" },
+    RealmPreset { key: "gitlab", name: "GitLab", icon: "gitlab", ask: "/oauth/authorize", token: "/oauth/token", person: "/api/v4/user", scopes: OPENID, id_part: "id", name_part: "username", shown_part: "name", mail_part: "email" },
+    RealmPreset { key: "gitea", name: "Gitea", icon: "gitea", ask: "/login/oauth/authorize", token: "/login/oauth/access_token", person: "/api/v1/user", scopes: OPENID, id_part: "id", name_part: "login", shown_part: "full_name", mail_part: "email" },
+    RealmPreset { key: "nextcloud", name: "Nextcloud", icon: "nextcloud", ask: "/apps/oauth2/authorize", token: "/apps/oauth2/api/v1/token", person: "/ocs/v2.php/cloud/user?format=json", scopes: OPENID, id_part: "ocs.data.id", name_part: "ocs.data.id", shown_part: "ocs.data.displayname", mail_part: "ocs.data.email" },
+    RealmPreset { key: "keycloak", name: "Keycloak", icon: "keycloak", ask: "/realms/{realm}/protocol/openid-connect/auth", token: "/realms/{realm}/protocol/openid-connect/token", person: "/realms/{realm}/protocol/openid-connect/userinfo", scopes: OPENID, id_part: "sub", name_part: "preferred_username", shown_part: "name", mail_part: "email" },
+    RealmPreset { key: "authentik", name: "Authentik", icon: "authentik", ask: "/application/o/authorize/", token: "/application/o/token/", person: "/application/o/userinfo/", scopes: OPENID, id_part: "sub", name_part: "preferred_username", shown_part: "name", mail_part: "email" },
+    RealmPreset { key: "ory", name: "ORY Hydra", icon: "openid", ask: "/oauth2/auth", token: "/oauth2/token", person: "/userinfo", scopes: OPENID, id_part: "sub", name_part: "preferred_username", shown_part: "name", mail_part: "email" },
+]
+
+pub const REALM_STYLES: [str; 3] = ["Auto Detect", "Params (in body)", "Header (Basic Auth)"]
+
+priv const REALM_RULES: [str; 2] = [
+    "{\n  \"logic\": \"and\",\n  \"conditions\": [\n    { \"field\": \"trust_level\", \"op\": \"gte\", \"value\": 2 },\n    { \"field\": \"active\", \"op\": \"eq\", \"value\": true }\n  ]\n}",
+    "{\n  \"logic\": \"or\",\n  \"conditions\": [\n    { \"field\": \"org\", \"op\": \"eq\", \"value\": \"core\" },\n    { \"field\": \"roles\", \"op\": \"contains\", \"value\": \"admin\" }\n  ]\n}",
+]
+
+priv const REALM_REFUSALS: [str; 2] = [
+    "Requires level {{required}}; your current level is {{current}} (field: {{field}}).",
+    "Access is limited to approved organizations or roles. Organization: {{current.org}}; roles: {{current.roles}}.",
+]
+
+/// What stands in `State.copied` while the policy counts as copied.
+pub const POLICY_COPIED: i64 = 90_001
+
+pub fn State.realm_text(s: State, f: RealmField) -> str {
+    let r = s.realms.form
+    match f {
+        .Name => r.name.clone(),
+        .Slug => r.slug.clone(),
+        .Icon => r.icon.clone(),
+        .Client => r.client_id.clone(),
+        .Secret => r.client_secret.clone(),
+        .Ask => r.authorization_endpoint.clone(),
+        .Token => r.token_endpoint.clone(),
+        .Person => r.user_info_endpoint.clone(),
+        .Scopes => r.scopes.clone(),
+        .Known => r.well_known.clone(),
+        .IdPart => r.user_id_field.clone(),
+        .NamePart => r.username_field.clone(),
+        .ShownPart => r.display_name_field.clone(),
+        .MailPart => r.email_field.clone(),
+        .Policy => r.access_policy.clone(),
+        .Denied => r.access_denied_message.clone(),
+        .Base => s.realms.base.clone(),
+    }
+}
+
+pub fn realm_typed(mut s: State, f: RealmField, given: str) {
+    let text = given.clone()
+    match f {
+        .Name => s.realms.form.name = text,
+        .Slug => s.realms.form.slug = text,
+        .Icon => s.realms.form.icon = text,
+        .Client => s.realms.form.client_id = text,
+        .Secret => s.realms.form.client_secret = text,
+        .Ask => s.realms.form.authorization_endpoint = text,
+        .Token => s.realms.form.token_endpoint = text,
+        .Person => s.realms.form.user_info_endpoint = text,
+        .Scopes => s.realms.form.scopes = text,
+        .Known => s.realms.form.well_known = text,
+        .IdPart => s.realms.form.user_id_field = text,
+        .NamePart => s.realms.form.username_field = text,
+        .ShownPart => s.realms.form.display_name_field = text,
+        .MailPart => s.realms.form.email_field = text,
+        .Policy => s.realms.form.access_policy = text,
+        .Denied => s.realms.form.access_denied_message = text,
+        .Base => {
+            s.realms.base = text
+            s.realms.place()
+        }
+    }
+}
+
+/// Fills in the addresses of the chosen template at the server that was typed.
+priv fn RealmDesk.place(mut d: RealmDesk) {
+    if d.preset < 0 { return }
+    let base = d.base.clone()
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    let p = REALM_PRESETS[d.preset.to_u64()]
+    d.form.authorization_endpoint = "$base${p.ask}"
+    d.form.token_endpoint = "$base${p.token}"
+    d.form.user_info_endpoint = "$base${p.person}"
+}
+
+/// What is wrong with a box, or "".
+pub fn Realm.problem(r: Realm, f: RealmField) -> str {
+    match f {
+        .Name => if r.name.is_empty() { "Name is required" } else { "" },
+        .Slug => {
+            if r.slug.is_empty() { return "Slug is required" }
+            for b in std.bytes.of_str(r.slug) {
+                if !((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45) { return "Slug must only contain lowercase letters, numbers, and hyphens" }
+            }
+            ""
+        }
+        .Client => if r.client_id.is_empty() { "Client ID is required" } else { "" },
+        .Ask => if r.authorization_endpoint.is_empty() { "Authorization endpoint is required" } else { "" },
+        .Token => if r.token_endpoint.is_empty() { "Token endpoint is required" } else { "" },
+        .Person => if r.user_info_endpoint.is_empty() { "User info endpoint is required" } else { "" },
+        .IdPart => if r.user_id_field.is_empty() { "User ID field is required" } else { "" },
+        _ => "",
+    }
+}
+
+pub fn RealmField.id(f: RealmField) -> str {
+    match f {
+        .Name => "realm-name",
+        .Slug => "realm-slug",
+        .Icon => "realm-icon",
+        .Client => "realm-client",
+        .Secret => "realm-secret",
+        .Ask => "realm-ask",
+        .Token => "realm-token",
+        .Person => "realm-person",
+        .Scopes => "realm-scopes",
+        .Known => "realm-known",
+        .IdPart => "realm-id-part",
+        .NamePart => "realm-name-part",
+        .ShownPart => "realm-shown-part",
+        .MailPart => "realm-mail-part",
+        .Policy => "realm-policy",
+        .Denied => "realm-denied",
+        .Base => "realm-base",
+    }
+}
+
+/// The address to register for a provider called `slug`.
+pub fn State.realm_back(s: State, slug: str) -> str {
+    let site = if s.site.server_address.trim().is_empty() { s.tr("Site URL") } else { s.site.server_address.trim().clone() }
+    while site.ends_with("/") { site = site[0..site.len() - 1].clone() }
+    "$site/oauth/${if slug.trim().is_empty() { "{slug}" } else { slug.trim() }}"
+}
+
+pub fn State.realm_name(s: State, id: i64) -> str {
+    for r in s.realms.list { if r.id == id { return r.name.clone() } }
+    ""
+}
+
+pub fn realm_selector(m: RealmMenu) -> str {
+    match m {
+        .Row(id) => "#menu-realm-$id",
+        .Preset => "#menu-realm-preset",
+        .Style => "#menu-realm-style",
+    }
+}
+
+pub fn load_realms(mut s: State, mut cmds: web.Cmds<Msg>) {
+    s.realms.loading = true
+    send(mut s, .Realm(.List), "GET", "/api/custom-oauth-provider/", "", mut cmds)
+}
+
+pub fn realm_act(mut s: State, act: RealmAct, mut cmds: web.Cmds<Msg>) {
+    s.menu = .None
+    match act {
+        .Add => {
+            s.realms.form = Realm {}
+            s.realms.preset = -1
+            s.realms.base = ""
+            s.realms.tried = false
+            s.realms.finding = false
+            s.busy = false
+            s.dialog = .Realm
+            cmds.focus_sel("#menu-realm-preset input")
+        }
+        .Edit(id) => {
+            for r in s.realms.list { if r.id == id { s.realms.form = r.clone() } }
+            s.realms.preset = -1
+            s.realms.base = ""
+            s.realms.tried = false
+            s.realms.finding = false
+            s.busy = false
+            s.dialog = .Realm
+        }
+        .Flip => s.realms.form.enabled = !s.realms.form.enabled,
+        .Preset(n) => {
+            if n >= REALM_PRESETS.len() { return }
+            let p = REALM_PRESETS[n]
+            s.realms.preset = n.to_i64()
+            s.realms.form.name = p.name.clone()
+            s.realms.form.slug = p.key.clone()
+            s.realms.form.icon = p.icon.clone()
+            s.realms.form.scopes = p.scopes.clone()
+            s.realms.form.user_id_field = p.id_part.clone()
+            s.realms.form.username_field = p.name_part.clone()
+            s.realms.form.display_name_field = p.shown_part.clone()
+            s.realms.form.email_field = p.mail_part.clone()
+            if !s.realms.base.is_empty() { s.realms.place() }
+        }
+        .Style(n) => s.realms.form.auth_style = n,
+        .Find => {
+            if s.realms.finding { return }
+            let at = s.realms.form.well_known.clone()
+            if at.is_empty() { toast(mut s, false, "Please enter a Well-Known URL first", mut cmds); return }
+            if !at.starts_with("http://") && !at.starts_with("https://") { toast(mut s, false, "Well-Known URL must start with http:// or https://", mut cmds); return }
+            s.realms.finding = true
+            send(mut s, .Realm(.Find), "POST", "/api/custom-oauth-provider/discovery", "{\"well_known_url\":${json_text(at)}}", mut cmds)
+        }
+        .Rule(n) => s.realms.form.access_policy = REALM_RULES[n].clone(),
+        .Told(n) => s.realms.form.access_denied_message = REALM_REFUSALS[n].clone(),
+        .CopyPolicy => {
+            cmds.clipboard_write(s.realms.form.access_policy)
+            s.copied = POLICY_COPIED
+            cmds.timeout(TIMER_COPIED, 2000)
+        }
+        .TidyPolicy => if is_json(s.realms.form.access_policy) { s.realms.form.access_policy = pretty_json(s.realms.form.access_policy) } else { toast(mut s, false, "Invalid JSON", mut cmds) },
+        .CopyBack(form) => {
+            cmds.clipboard_write(s.realm_back(if form { s.realms.form.slug } else { "" }))
+            toast(mut s, true, "Copied to clipboard", mut cmds)
+        }
+        .Save => {
+            cmds.prevent_default()
+            if s.busy { return }
+            s.realms.tried = true
+            for f in [RealmField.Name, RealmField.Slug, RealmField.Client, RealmField.Ask, RealmField.Token, RealmField.Person, RealmField.IdPart] {
+                if !s.realms.form.problem(f).is_empty() { cmds.focus_sel("#${f.id()}"); return }
+            }
+            s.busy = true
+            let id = s.realms.form.id
+            let body = std.json.encode(s.realms.form)
+            if id == 0 { send(mut s, .Realm(.Save(true)), "POST", "/api/custom-oauth-provider/", body, mut cmds) } else { send(mut s, .Realm(.Save(false)), "PUT", "/api/custom-oauth-provider/$id", body, mut cmds) }
+        }
+        .TiesAll => s.ties.all = !s.ties.all,
+        .Loose(at) => if at < s.tie_list().len() {
+            s.busy = false
+            s.ties.asking = at.to_i64()
+            cmds.focus_sel("#confirm-delete")
+        },
+    }
+}
+
+pub fn realm_answer(mut s: State, ask: RealmAsk, r: Reply, body: str, mut cmds: web.Cmds<Msg>) {
+    match ask {
+        .List => {
+            s.realms.loading = false
+            if r.success { s.realms.list = (std.json.decode<RealmsReply>(body) ?? RealmsReply {}).data } else { toast(mut s, false, r.message, mut cmds) }
+        }
+        .Save(fresh) => if worked(mut s, r, if fresh { "Provider created successfully" } else { "Provider updated successfully" }, mut cmds) {
+            s.dialog = .None
+            s.realms.form = Realm {}
+            load_realms(mut s, mut cmds)
+            send(mut s, .Site, "GET", "/api/status", "", mut cmds)
+        },
+        .Drop => {
+            if worked(mut s, r, "Provider deleted successfully", mut cmds) {
+                load_realms(mut s, mut cmds)
+                send(mut s, .Site, "GET", "/api/status", "", mut cmds)
+            }
+            s.dialog = .None
+        }
+        .Find => {
+            s.realms.finding = false
+            toast(mut s, r.success, if r.success { "OIDC endpoints discovered successfully" } else { r.message }, mut cmds)
+            if !r.success { return }
+            let got = (std.json.decode<PlacesReply>(body) ?? PlacesReply {}).data.discovery
+            if !got.authorization_endpoint.is_empty() { s.realms.form.authorization_endpoint = got.authorization_endpoint.clone() }
+            if !got.token_endpoint.is_empty() { s.realms.form.token_endpoint = got.token_endpoint.clone() }
+            if !got.userinfo_endpoint.is_empty() { s.realms.form.user_info_endpoint = got.userinfo_endpoint.clone() }
+            if s.realms.form.scopes.is_empty() {
+                let usual: Vec<str> = []
+                for one in got.scopes_supported { if one == "openid" || one == "profile" || one == "email" { usual.push(one.clone()) } }
+                s.realms.form.scopes = joined(usual, " ")
+            }
+        }
+        .Own => if r.success { s.ties.own = (std.json.decode<TiesReply>(body) ?? TiesReply {}).data },
+        .Ties => {
+            s.ties.waits -= 1
+            if r.success { s.ties.links = (std.json.decode<TiesReply>(body) ?? TiesReply {}).data }
+        }
+        .Person => {
+            s.ties.waits -= 1
+            if r.success { if (std.json.decode<MeReply>(body) ?? MeReply {}).data is .Some(u) { s.ties.user = u.clone() } } else { toast(mut s, false, if r.message.is_empty() { "Failed to load" } else { r.message }, mut cmds) }
+        }
+        .Unlink => if worked(mut s, r, s.say("Unbound {{provider}}", [("provider", s.ties.label.clone())]), mut cmds) {
+            send(mut s, .Realm(.Own), "GET", "/api/user/oauth/bindings", "", mut cmds)
+            send(mut s, .Me, "GET", "/api/user/self", "", mut cmds)
+        },
+        .Untie => {
+            if worked(mut s, r, s.say("Unbound {{provider}}", [("provider", s.ties.label.clone())]), mut cmds) { load(mut s, mut cmds) }
+            load_ties(mut s, mut cmds)
+        }
+    }
+}
+
+// ── Linked accounts ──────────────────────────────────────────────────────────
+
+/// An account at a provider that the root account added.
+@derive(std.Json)
+pub struct Tie { pub provider_id: i64 = 0, pub provider_name: str = "", pub provider_slug: str = "", pub provider_icon: str = "", pub provider_user_id: str = "" }
+@derive(std.Json)
+priv struct TiesReply { data: Vec<Tie> = [] }
+
+pub struct TieDesk {
+    /// Those of the person signed in.
+    pub own: Vec<Tie> = []
+    /// The person in the dialog of the administrators, and how many replies are still to come.
+    pub user: User = User {}
+    pub links: Vec<Tie> = []
+    pub waits: i64 = 0
+    pub all: bool = false
+    /// The line about to be unlinked, or -1, and the name of what is being unlinked.
+    pub asking: i64 = -1
+    pub label: str = ""
+}
+
+/// The built-in ones: the name the gateway uses, the label and the icon.
+pub const TIE_KINDS: [(str, str, str); 7] = [
+    ("email", "Email", "mail"), ("github", "GitHub", "brand-github"), ("discord", "Discord", "brand-discord"), ("wechat", "WeChat", "message-circle"),
+    ("oidc", "OIDC", "globe"), ("telegram", "Telegram", "send"), ("linuxdo", "LinuxDO", "globe"),
+]
+
+/// A line of that dialog. `id` is a provider's id, or below 0 for a place in `TIE_KINDS`.
+pub struct TieLine { pub id: i64, pub label: str, pub icon: str, pub picture: str, pub value: str, pub bound: bool, pub on: bool }
+
+pub fn State.tie_list(s: State) -> Vec<TieLine> {
+    let u = s.ties.user
+    let values = [u.email.clone(), u.github_id.clone(), u.discord_id.clone(), u.wechat_id.clone(), u.oidc_id.clone(), u.telegram_id.clone(), u.linux_do_id.clone()]
+    let on = [true, s.site.github_oauth, s.site.discord_oauth, s.site.wechat_login, s.site.oidc_enabled, s.site.telegram_oauth, s.site.linuxdo_oauth]
+    let out: Vec<TieLine> = []
+    for i in 0..TIE_KINDS.len() {
+        let (_, label, mark) = TIE_KINDS[i]
+        out.push(TieLine { id: -1 - i.to_i64(), label: label.clone(), icon: mark.clone(), picture: "", value: values[i].clone(), bound: !values[i].is_empty(), on: on[i] })
+    }
+    let known: Vec<i64> = []
+    for p in s.site.custom_oauth_providers {
+        known.push(p.id)
+        let value = ""
+        let bound = false
+        for t in s.ties.links { if t.provider_id == p.id { value = t.provider_user_id.clone(); bound = true } }
+        out.push(TieLine { id: p.id, label: if p.name.is_empty() { "${p.id}" } else { p.name.clone() }, icon: "link2", picture: p.icon.clone(), value, bound, on: true })
+    }
+    for t in s.ties.links {
+        if known.contains(t.provider_id) { continue }
+        out.push(TieLine { id: t.provider_id, label: if t.provider_name.is_empty() { "${t.provider_id}" } else { t.provider_name.clone() }, icon: "link2", picture: "", value: if t.provider_user_id.is_empty() { "-" } else { t.provider_user_id.clone() }, bound: true, on: false })
+    }
+    out
+}
+
+pub fn load_ties(mut s: State, mut cmds: web.Cmds<Msg>) {
+    let .Ties(id) = s.dialog else { return }
+    s.ties.asking = -1
+    s.ties.waits = 2
+    send(mut s, .Realm(.Person), "GET", "/api/user/$id", "", mut cmds)
+    send(mut s, .Realm(.Ties), "GET", "/api/user/$id/oauth/bindings", "", mut cmds)
+}
+
+test "a template fills in the addresses" {
+    let d = RealmDesk { preset: 1, base: "https://git.corp.test//" }
+    d.place()
+    assert(d.form.token_endpoint == "https://git.corp.test/oauth/token")
+    assert(!d.form.problem(.Slug).is_empty())
+    d.form.slug = "Git_Lab"
+    assert(d.form.problem(.Slug) == "Slug must only contain lowercase letters, numbers, and hyphens")
+    d.form.slug = "git-lab"
+    assert(d.form.problem(.Slug).is_empty())
+}
+
+test "services and the way back" {
+    let s = State.open("path=/oauth/corp&code=a&state=b&origin=https://gate.example")
+    assert(s.route == Route.Callback(STRANGE))
+    assert(s.service_slug(STRANGE) == "corp")
+    s.site.custom_oauth_providers = [RealmLink { id: 3, name: "Corp", slug: "corp", client_id: "me", authorization_endpoint: "https://corp.test/auth?a=1", scopes: "openid email" }]
+    s.site.wechat_login = true
+    s.site.github_oauth = true
+    assert(s.services([5, 0, 1, 2, 3, 4]) == [5u32, 0u32, REALMS])
+    assert(s.service_url(REALMS, "x") == "https://corp.test/auth?a=1&client_id=me&redirect_uri=https%3A%2F%2Fgate.example%2Foauth%2Fcorp&response_type=code&state=x&scope=openid%20email")
+    s.ties.links = [Tie { provider_id: 3, provider_user_id: "77" }, Tie { provider_id: 9, provider_name: "Gone" }]
+    s.ties.user = User { github_id: "5" }
+    let lines = s.tie_list()
+    assert(lines.len() == 9)
+    assert(lines[1].bound && lines[7].value == "77" && lines[8].value == "-" && !lines[8].on)
+}

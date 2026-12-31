@@ -1,0 +1,482 @@
+/// The public rankings: which models and makers are used most, and who moved.
+namespace console
+
+priv const RANK_TAB: str = "focus-visible:ring-ring/40 relative -mb-px rounded-sm px-3 py-2 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none"
+priv const RANK_CARD: str = "bg-card overflow-hidden rounded-lg border"
+priv const RANK_NONE: str = "text-muted-foreground/80 px-5 py-8 text-center text-sm"
+priv const RANK_NO: str = "text-muted-foreground/80 w-6 shrink-0 text-right font-mono text-xs tabular-nums"
+
+/// Colours of well-known makers, then those for everyone else.
+priv const MAKER_COLORS: [(str, str); 16] = [
+    ("OpenAI", "#10a37f"), ("Anthropic", "#d97757"), ("Google", "#4285f4"), ("DeepSeek", "#7c5cff"), ("Alibaba", "#ff9900"), ("xAI", "#1f2937"),
+    ("Meta", "#1877f2"), ("Moonshot", "#ec4899"), ("Zhipu", "#06b6d4"), ("Mistral", "#ff7000"), ("ByteDance", "#3b82f6"), ("Tencent", "#22c55e"),
+    ("MiniMax", "#a855f7"), ("Cohere", "#fb923c"), ("Baidu", "#ef4444"), ("Others", "#94a3b8"),
+]
+priv const SPARE_COLORS: [str; 13] = ["#0ea5e9", "#22c55e", "#a855f7", "#f97316", "#14b8a6", "#eab308", "#ec4899", "#84cc16", "#6366f1", "#10b981", "#f43f5e", "#0891b2", "#94a3b8"]
+
+pub fn Ranks.at(r: Ranks, spot: RankSpot) -> RankRow {
+    let (list, i) = match spot {
+        .Model(i) => (r.models.clone(), i),
+        .Maker(i) => (r.vendors.clone(), i),
+        .Up(i) => (r.top_movers.clone(), i),
+        .Down(i) => (r.top_droppers.clone(), i),
+    }
+    if i.to_u64() < list.len() { list[i.to_u64()].clone() } else { RankRow {} }
+}
+
+/// Tokens as `1.25M`, `10.4M`, `980K` or `512`.
+pub fn token_amount(n: f64) -> str {
+    if n <= 0.0 { return "0" }
+    if n >= 1000000000000.0 { return "${std.text.fmt_f64_fixed(n / 1000000000000.0, 2)}T" }
+    if n >= 1000000000.0 { return "${std.text.fmt_f64_fixed(n / 1000000000.0, if n >= 10000000000.0 { 1 } else { 2 })}B" }
+    if n >= 1000000.0 { return "${std.text.fmt_f64_fixed(n / 1000000.0, if n >= 10000000.0 { 1 } else { 2 })}M" }
+    if n >= 1000.0 { return "${std.text.fmt_f64_fixed(n / 1000.0, if n >= 10000.0 { 0 } else { 1 })}K" }
+    trim_decimal(n, 3)
+}
+
+priv fn share_text(x: f64) -> str {
+    if x <= 0.0 { return "0%" }
+    if x < 0.001 { return "<0.1%" }
+    "${std.text.fmt_f64_fixed(x * 100.0, if x < 0.01 { 2 } else { 1 })}%"
+}
+
+test "token amounts and shares are short" {
+    assert token_amount(512.0) == "512"
+    assert token_amount(1000.0) == "1.0K"
+    assert token_amount(330046.0) == "330K"
+    assert token_amount(1250000.0) == "1.25M"
+    assert token_amount(30250920.0) == "30.3M"
+    assert share_text(0.0109) == "1.1%"
+    assert share_text(0.0005) == "<0.1%"
+}
+
+priv fn maker_color(all: [RankName], name: str) -> str {
+    let spare: u64 = 0
+    for m in all {
+        let own = ""
+        for c in MAKER_COLORS { if c.0 == m.name { own = c.1.clone() } }
+        if own.is_empty() {
+            own = SPARE_COLORS[spare % SPARE_COLORS.len()].clone()
+            spare += 1
+        }
+        if m.name == name { return own }
+    }
+    "#94a3b8"
+}
+
+/// The stacks of a chart. Models get their colours in the order in which they first show up.
+priv fn rank_plot(h: RankHistory, shares: bool) -> Plot {
+    let names = if shares { h.vendors.clone() } else { h.models.clone() }
+    let times: Vec<str> = []
+    let first: Vec<str> = []
+    for p in h.points {
+        if times.is_empty() || times[times.len() - 1] != p.label { times.push(p.label.clone()) }
+        let name = if shares { p.vendor.clone() } else { p.model.clone() }
+        if !first.contains(name) { first.push(name) }
+    }
+    let series: Vec<Series> = []
+    for n in names {
+        let values: Vec<f64> = []
+        for _ in 0..times.len() { values.push(0.0) }
+        let at: u64 = 0
+        for p in h.points {
+            while at + 1 < times.len() && times[at] != p.label { at += 1 }
+            if (if shares { p.vendor } else { p.model }) == n.name { values[at] += if shares { p.share } else { p.tokens.to_f64() } }
+        }
+        let place: u64 = 0
+        for i in 0..first.len() { if first[i] == n.name { place = i } }
+        let color = if shares { maker_color(names, n.name) } else { color_at(place, std.num.max(first.len(), 1) - 1) }
+        series.push(Series { name: n.name.clone(), color, values, total: 0.0 })
+    }
+    Plot { times, series }
+}
+
+/// Stacked bars in the small size of this page: a dashed scale and labels of 10 pixels.
+priv fn rank_bars_of(s: State, plot: Plot, shares: bool, mut v: web.View<Msg>) {
+    let top = if shares { 1.0 } else { 0.0 }
+    if !shares {
+        for i in 0..plot.times.len() {
+            let sum = 0.0
+            for one in plot.series { sum += one.values[i] }
+            top = std.f64.max(top, sum)
+        }
+    }
+    let marks = ticks(top)
+    let full = marks[marks.len() - 1]
+    let skip: u64 = if marks.len() > 6 { 2 } else { 1 }
+    let dark = s.theme == "dark" || (s.theme == "system" && s.device_dark)
+    let ink = if dark { "rgba(255,255,255,0.68)" } else { "rgba(15,23,42,0.58)" }
+    let line = if dark { "rgba(255,255,255,0.12)" } else { "rgba(15,23,42,0.12)" }
+    let base_line = if dark { "#4b4f54" } else { "#e2e4e8" }
+    let labels: Vec<str> = []
+    let most: u64 = 1
+    for i in 0..marks.len() {
+        let text = if i % skip != 0 { "" } else if shares { "${trim_decimal(marks[i] * 100.0, 0)}%" } else { token_amount(marks[i]) }
+        most = std.num.max(most, text.len())
+        labels.push(text)
+    }
+    let left = 32.0 + most.to_f64() * 6.2
+    let room: u64 = if s.mobile { 240 } else { 1100 }
+    let fit = if plot.times.is_empty() { 1u64 } else { std.num.max(room / (plot.times[0].len() * 6 + 10), 1) }
+    let gap = std.num.max((plot.times.len() + fit - 1) / fit, 1)
+    v.div { v =>
+        v.attr("style", "position: absolute; left: ${trim_decimal(left, 1)}px; right: 20px; top: 25px; bottom: 38px; font-size: 10px; line-height: 12px; color: $ink; white-space: nowrap;")
+        v.attr("translate", "no")
+        for i in 0..labels.len() {
+            if labels[i].is_empty() { continue }
+            let y = pct(100.0 - i.to_f64() / (labels.len() - 1).to_f64() * 100.0)
+            let look = if i == 0 { "background: $base_line;" } else { "background: repeating-linear-gradient(90deg, $line 0 3px, transparent 3px 6px);" }
+            v.div { v => v.attr("style", "position: absolute; left: 0; right: 0; top: $y; height: 1px; $look") }
+            v.div { v =>
+                v.attr("style", "position: absolute; right: calc(100% + 12px); top: calc($y - 6px);")
+                v.text(labels[i])
+            }
+        }
+        for i in 0..plot.times.len() {
+            let wide = 90.0 / (plot.times.len().to_f64() + 0.5)
+            let x = band_at(i, plot.times.len())
+            if i % gap == 0 {
+                v.div { v =>
+                    v.attr("style", "position: absolute; left: ${pct(x)}; top: calc(100% + 8px); transform: translateX(-50%);")
+                    v.text(plot.times[i])
+                }
+            }
+            let tip = plot.times[i].clone()
+            for one in plot.series {
+                if one.values[i] > 0.0 { tip.push("\n${one.name}: ${if shares { share_text(one.values[i]) } else { token_amount(one.values[i]) }}") }
+            }
+            let base = 0.0
+            for one in plot.series {
+                let tall = one.values[i] / full * 100.0
+                if tall <= 0.0 { continue }
+                v.div { v =>
+                    v.attr("title", tip)
+                    v.attr("style", "position: absolute; left: ${pct(x - wide / 2.0)}; width: ${pct(wide)}; bottom: ${pct(base)}; height: ${pct(tall)}; background: ${one.color};")
+                }
+                base += tall
+            }
+        }
+    }
+}
+
+priv fn rank_words(s: State) -> (str, str) {
+    match s.rank_period {
+        0 => ("Hourly token usage by model across the last 24 hours", "Token share by model author across the last 24 hours"),
+        2 => ("Daily token usage by model across the past month", "Token share by model author across the past month"),
+        3 => ("Weekly token usage by model across the past year", "Token share by model author across the past year"),
+        _ => ("Weekly token usage by model across the past few weeks", "Token share by model author across the past few weeks"),
+    }
+}
+
+pub fn draw_rankings(s: State, mut v: web.View<Msg>) {
+    let (use_words, share_words) = rank_words(s)
+    let r = s.ranks
+    box(mut v, "bg-background text-foreground relative min-h-svh overflow-x-clip") { v =>
+        public_header(s, mut v)
+        box(mut v, "relative") { v =>
+            v.div { v =>
+                v.class("pointer-events-none absolute inset-x-0 top-0 h-[600px] opacity-20 dark:opacity-[0.10]")
+                v.attr("aria-hidden", "true")
+                v.attr("style", GLOW)
+            }
+            box(mut v, "relative mx-auto w-full max-w-[1280px] space-y-8 px-3 pt-16 pb-10 sm:px-6 sm:pt-20 sm:pb-12 xl:px-8") { v =>
+                v.section { v =>
+                    v.class("space-y-5")
+                    box(mut v, "space-y-2") { v =>
+                        leaf(mut v, "h1", "text-[clamp(1.75rem,4vw,2.5rem)] leading-[1.15] font-bold tracking-tight", "Rankings")
+                        leaf(mut v, "p", "text-muted-foreground/80 max-w-2xl text-sm", "Discover the most-used models and rising vendors on the platform, updated from live usage data.")
+                    }
+                    v.div { v =>
+                        v.class("border-border/60 flex items-center border-b")
+                        v.attr("role", "tablist")
+                        v.attr("aria-label", "Period")
+                        for i in 0..RANK_PERIODS.len() {
+                            let on = i.to_u32() == s.rank_period
+                            v.button { v =>
+                                v.class(if on { "$RANK_TAB text-foreground" } else { "$RANK_TAB text-muted-foreground hover:text-foreground" })
+                                v.attr("type", "button")
+                                v.attr("role", "tab")
+                                v.attr("aria-selected", if on { "true" } else { "false" })
+                                v.on_click(.RankPeriod(i.to_u32()))
+                                v.text(RANK_PERIODS[i].1)
+                                v.span { v =>
+                                    v.class("bg-foreground absolute inset-x-3 -bottom-px h-[2px] rounded-full transition-opacity ${if on { "opacity-100" } else { "opacity-0" }}")
+                                    v.attr("aria-hidden", "true")
+                                }
+                            }
+                        }
+                    }
+                }
+                if !s.rank_ready {
+                    box(mut v, "space-y-6") { v =>
+                        leaf(mut v, "div", "bg-muted animate-pulse h-[420px] w-full rounded-xl", "")
+                        leaf(mut v, "div", "bg-muted animate-pulse h-[360px] w-full rounded-xl", "")
+                        leaf(mut v, "div", "bg-muted animate-pulse h-[180px] w-full rounded-xl", "")
+                    }
+                } else {
+                    rank_models(s, use_words, mut v)
+                    rank_shares(s, share_words, mut v)
+                    v.section { v =>
+                        v.class("grid grid-cols-1 gap-4 lg:grid-cols-2")
+                        rank_moves(r.top_movers, true, mut v)
+                        rank_moves(r.top_droppers, false, mut v)
+                    }
+                }
+            }
+        }
+    }
+    draw_layers(s, mut v)
+}
+
+priv fn rank_models(s: State, words: str, mut v: web.View<Msg>) {
+    let r = s.ranks
+    let sum = 0.0
+    for m in r.models {
+        sum += m.total_tokens.to_f64()
+    }
+    v.section { v =>
+        v.class(RANK_CARD)
+        v.attr("id", "rank-models")
+        v.header { v =>
+            v.class("flex items-start justify-between gap-4 px-5 py-4")
+            box(mut v, "min-w-0 flex-1") { v =>
+                v.h2 { v =>
+                    v.class("text-foreground inline-flex items-center gap-2 text-base font-semibold")
+                    icon(mut v, "chart-column", "24", "text-primary size-4")
+                    v.text("Top Models")
+                }
+                leaf(mut v, "p", "text-muted-foreground mt-1 text-sm", words)
+            }
+            box(mut v, "shrink-0 text-right") { v =>
+                leaf(mut v, "div", "text-foreground font-mono text-2xl font-semibold tabular-nums", token_amount(sum))
+                leaf(mut v, "div", "text-muted-foreground/80 text-[10px] font-medium tracking-widest uppercase", "tokens")
+            }
+        }
+        rank_chart(s, r.models_history, false, mut v)
+        box(mut v, "border-t") { v =>
+            v.header { v =>
+                v.class("px-5 pt-4 pb-2")
+                v.h3 { v =>
+                    v.class("text-foreground inline-flex items-center gap-2 text-sm font-semibold")
+                    icon(mut v, "trophy", "24", "size-3.5 text-amber-500")
+                    v.text("LLM Leaderboard")
+                }
+                leaf(mut v, "p", "text-muted-foreground/80 mt-0.5 text-xs", "Compare the most popular models on the platform")
+            }
+            if r.models.is_empty() {
+                leaf(mut v, "div", RANK_NONE, "No models match the selected filters")
+            } else {
+                box(mut v, "px-5 pt-1 pb-4") { v =>
+                    box(mut v, "grid grid-cols-1 gap-x-8 md:grid-cols-2") { v =>
+                        let half = (r.models.len() + 1) / 2
+                        rank_list(r.models, 0, half, mut v)
+                        if half < r.models.len() {
+                            rank_list(r.models, half, r.models.len(), mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn rank_chart(s: State, h: RankHistory, shares: bool, mut v: web.View<Msg>) {
+    box(mut v, "px-5 pb-5") { v =>
+        box(mut v, "h-60 sm:h-72 relative") { v =>
+            if h.points.is_empty() {
+                leaf(mut v, "div", "text-muted-foreground/80 flex h-full items-center justify-center text-xs", "No history data available")
+            } else {
+                rank_bars_of(s, rank_plot(h, shares), shares, mut v)
+            }
+        }
+    }
+}
+
+priv fn rank_icon(row: RankRow, size: str, mut v: web.View<Msg>) {
+    let name = icon_of(row.vendor_icon)
+    span(mut v, "shrink-0") { v =>
+        if name.is_empty() {
+            v.div { v =>
+                v.class("bg-muted text-muted-foreground flex items-center justify-center rounded-full text-xs font-medium")
+                v.attr("style", "width: ${size}px; height: ${size}px;")
+                v.text(if row.vendor_icon.is_empty() { "?" } else { initial(row.vendor_icon) })
+            }
+        } else {
+            icon(mut v, name, size, "")
+        }
+    }
+}
+
+priv fn rank_growth(x: f64, mut v: web.View<Msg>) {
+    if x == 0.0 {
+        leaf(mut v, "span", "text-muted-foreground/80 font-mono tabular-nums text-[11px]", "0%")
+    } else {
+        let much = std.f64.abs(x)
+        leaf(mut v, "span", if x > 0.0 { "font-mono tabular-nums text-emerald-600 dark:text-emerald-400 text-[11px]" } else { "font-mono tabular-nums text-rose-600 dark:text-rose-400 text-[11px]" }, "${if x > 0.0 { "↑" } else { "↓" }}${std.text.fmt_f64_fixed(much, if much >= 100.0 { 0 } else { 1 })}%")
+    }
+}
+
+priv fn rank_list(rows: [RankRow], from: u64, to: u64, mut v: web.View<Msg>) {
+    v.ul { v =>
+        for i in from..to {
+            let row = rows[i]
+            v.li { v =>
+                v.class("flex items-center gap-3 py-2.5")
+                leaf(mut v, "span", RANK_NO, "${row.rank}.")
+                rank_icon(row, "22", mut v)
+                box(mut v, "min-w-0 flex-1") { v =>
+                    v.a("/pricing/${web.percent_encode(row.model_name)}") { v =>
+                        v.class(RANK_MODEL)
+                        v.attr("translate", "no")
+                        v.on_click(.RankModel(.Model(i.to_u32())))
+                        v.text(row.model_name)
+                    }
+                    v.p { v =>
+                        v.class("text-muted-foreground/80 truncate text-xs italic")
+                        v.text("by")
+                        v.text(" ")
+                        v.a("/pricing?vendor=${web.percent_encode(row.vendor)}") { v =>
+                            v.class(RANK_MAKER)
+                            v.attr("translate", "no")
+                            v.on_click(.RankMaker(.Model(i.to_u32())))
+                            v.text(row.vendor.lower())
+                        }
+                    }
+                }
+                box(mut v, "shrink-0 text-right") { v =>
+                    box(mut v, "text-foreground font-mono text-sm font-semibold tabular-nums") { v =>
+                        v.text(token_amount(row.total_tokens.to_f64()))
+                        v.text(" ")
+                        leaf(mut v, "span", "text-muted-foreground/80 font-normal", "tokens")
+                    }
+                    rank_growth(row.growth_pct, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn rank_shares(s: State, words: str, mut v: web.View<Msg>) {
+    let r = s.ranks
+    let count = std.num.min(r.vendors.len(), 12)
+    let half = (count + 1) / 2
+    v.section { v =>
+        v.class(RANK_CARD)
+        v.attr("id", "rank-shares")
+        v.header { v =>
+            v.class("px-5 py-4")
+            v.h2 { v =>
+                v.class("text-foreground inline-flex items-center gap-2 text-base font-semibold")
+                icon(mut v, "chart-pie", "24", "text-primary size-4")
+                v.text("Market Share")
+            }
+            leaf(mut v, "p", "text-muted-foreground mt-1 text-sm", words)
+        }
+        rank_chart(s, r.vendor_share_history, true, mut v)
+        box(mut v, "border-t") { v =>
+            v.header { v =>
+                v.class("px-5 pt-4 pb-2")
+                leaf(mut v, "h3", "text-foreground text-sm font-semibold", "By model author")
+                leaf(mut v, "p", "text-muted-foreground/80 mt-0.5 text-xs", "Vendors ranked by aggregated token volume")
+            }
+            if count == 0 {
+                leaf(mut v, "div", RANK_NONE, "No vendor data available")
+            } else {
+                box(mut v, "grid grid-cols-1 gap-x-8 px-5 pt-1 pb-4 md:grid-cols-2") { v =>
+                    rank_makers(r, 0, half, mut v)
+                    if half < count {
+                        rank_makers(r, half, count, mut v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn rank_makers(r: Ranks, from: u64, to: u64, mut v: web.View<Msg>) {
+    v.ul { v =>
+        for i in from..to {
+            let row = r.vendors[i]
+            v.li { v =>
+                v.class("flex items-center gap-3 py-2.5")
+                leaf(mut v, "span", RANK_NO, "${row.rank}.")
+                v.span { v =>
+                    v.class("size-2.5 shrink-0 rounded-full")
+                    v.attr("aria-hidden", "true")
+                    v.attr("style", "background-color: ${maker_color(r.vendor_share_history.vendors, row.vendor)};")
+                }
+                v.a("/pricing?vendor=${web.percent_encode(row.vendor)}") { v =>
+                    v.class("$RANK_MAKER text-foreground min-w-0 flex-1 truncate text-sm font-medium")
+                    v.attr("translate", "no")
+                    v.on_click(.RankMaker(.Maker(i.to_u32())))
+                    v.text(row.vendor)
+                }
+                box(mut v, "shrink-0 text-right") { v =>
+                    leaf(mut v, "div", "text-foreground font-mono text-sm font-semibold tabular-nums", token_amount(row.total_tokens.to_f64()))
+                    leaf(mut v, "div", "text-muted-foreground/80 font-mono text-[11px] tabular-nums", share_text(row.share))
+                }
+            }
+        }
+    }
+}
+
+priv fn rank_moves(rows: [RankRow], up: bool, mut v: web.View<Msg>) {
+    box(mut v, RANK_CARD) { v =>
+        v.header { v =>
+            v.class("border-b px-4 py-3")
+            v.h3 { v =>
+                v.class("text-foreground inline-flex items-center gap-2 text-sm font-semibold")
+                if up {
+                    icon(mut v, "trending-up", "24", "size-4 text-emerald-500")
+                    v.text("Trending up")
+                } else {
+                    icon(mut v, "trending-down", "24", "size-4 text-rose-500")
+                    v.text("Trending down")
+                }
+            }
+            leaf(mut v, "p", "text-muted-foreground/80 mt-0.5 text-xs", if up { "Models climbing the leaderboard" } else { "Models losing positions" })
+        }
+        box(mut v, "py-1") { v =>
+            if rows.is_empty() {
+                leaf(mut v, "div", "text-muted-foreground/80 px-4 py-6 text-center text-xs", if up { "No notable climbers right now" } else { "No notable drops right now" })
+            } else {
+                v.ul { v =>
+                    for i in 0..rows.len() {
+                        let row = rows[i]
+                        let spot: RankSpot = if up { .Up(i.to_u32()) } else { .Down(i.to_u32()) }
+                        v.li { v =>
+                            v.class("flex items-center gap-3 px-4 py-2")
+                            rank_icon(row, "20", mut v)
+                            box(mut v, "min-w-0 flex-1") { v =>
+                                v.a("/pricing/${web.percent_encode(row.model_name)}") { v =>
+                                    v.class(RANK_MODEL.replace("text-sm", "text-xs"))
+                                    v.attr("translate", "no")
+                                    v.on_click(.RankModel(spot))
+                                    v.text(row.model_name)
+                                }
+                                v.p { v =>
+                                    v.class("text-muted-foreground/80 truncate text-[11px]")
+                                    v.text({"#${row.current_rank} · "})
+                                    v.a("/pricing?vendor=${web.percent_encode(row.vendor)}") { v =>
+                                        v.class(RANK_MAKER)
+                                        v.attr("translate", "no")
+                                        v.on_click(.RankMaker(spot))
+                                        v.text(row.vendor.lower())
+                                    }
+                                }
+                            }
+                            span(mut v, if up { "inline-flex shrink-0 items-center gap-0.5 font-mono text-xs font-semibold tabular-nums text-emerald-600 dark:text-emerald-400" } else { "inline-flex shrink-0 items-center gap-0.5 font-mono text-xs font-semibold tabular-nums text-rose-600 dark:text-rose-400" }) { v =>
+                                if up {
+                                    icon(mut v, "arrow-up-right", "24", "size-3")
+                                } else {
+                                    icon(mut v, "arrow-down-right", "24", "size-3")
+                                }
+                                v.text({"${if row.rank_delta < 0 { -row.rank_delta } else { row.rank_delta }}"})
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

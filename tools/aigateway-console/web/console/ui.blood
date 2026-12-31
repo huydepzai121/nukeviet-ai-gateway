@@ -1,0 +1,440 @@
+/// UI pieces shared by every page.
+namespace console
+
+/// An element with a class and one line of text.
+pub fn leaf(mut v: web.View<Msg>, tag: str, class: str, text: str) {
+    v.el(tag) { v =>
+        if !class.is_empty() { v.class(class) }
+        v.text(text)
+    }
+}
+
+/// A `div` with a class.
+pub fn box(mut v: web.View<Msg>, class: str, body: (mut web.View<Msg>) -> ()) {
+    v.div { v =>
+        if !class.is_empty() { v.class(class) }
+        body(mut v)
+    }
+}
+
+/// A `span` with a class.
+pub fn span(mut v: web.View<Msg>, class: str, body: (mut web.View<Msg>) -> ()) {
+    v.span { v =>
+        if !class.is_empty() { v.class(class) }
+        body(mut v)
+    }
+}
+
+/// A console link. Ctrl and middle clicks still open a new tab.
+pub fn go_link(to: Route, class: str, text: str, mut v: web.View<Msg>) {
+    v.a(route_path(to)) { v =>
+        v.class(class)
+        v.on_click(.Go(to))
+        v.text(text)
+    }
+}
+
+/// Fixed-position style that hangs a popup from the measured trigger.
+/// `width` is 0 when the popup sizes itself; `end` lines up right edges; `above` opens upward.
+pub fn State.popup_style(s: State, end: bool, above: bool) -> str {
+    let a = s.anchor
+    let side = if end { "right: calc(100vw - ${a.right}px)" } else { "left: ${a.left}px" }
+    let edge = if above { "bottom: calc(100dvh - ${a.top}px + 4px)" } else { "top: ${a.bottom + 4}px" }
+    let seen = if a.ready { "" } else { " visibility: hidden;" }
+    let w = a.right - a.left
+    "position: fixed; $side; $edge; --anchor-width: ${w}px; --available-height: 480px; --available-width: 100vw;$seen"
+}
+
+/// The invisible layer that closes the open menu on an outside click.
+priv fn menu_backdrop(mut v: web.View<Msg>) {
+    v.div { v =>
+        v.attr("role", "presentation")
+        v.attr("style", "position: fixed; inset: 0px; z-index: 45;")
+        v.on_click(.CloseMenu)
+    }
+}
+
+/// One line of a dropdown menu.
+pub fn menu_row(msg: Msg, icon_name: str, label: str, danger: bool, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(MENU_ITEM)
+        v.attr("role", "menuitem")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dropdown-menu-item")
+        v.attr("data-variant", if danger { "destructive" } else { "default" })
+        v.on_click(msg)
+        icon(mut v, icon_name, "24", "size-4")
+        v.text(label)
+    }
+}
+
+pub fn menu_line(mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("bg-border -mx-1 my-1 h-px")
+        v.attr("role", "separator")
+        v.attr("data-slot", "dropdown-menu-separator")
+    }
+}
+
+/// One choice of a select popup.
+pub fn select_row(msg: Msg, label: str, chosen: bool, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(SELECT_ITEM)
+        if chosen { v.attr("data-selected", "") }
+        v.attr("role", "option")
+        v.attr("aria-selected", if chosen { "true" } else { "false" })
+        v.attr("data-slot", "select-item")
+        v.on_click(msg)
+        v.div { v =>
+            v.class("flex flex-1 shrink-0 gap-2 whitespace-nowrap")
+            v.attr("data-slot", "select-item-text")
+            v.text(label)
+        }
+        if chosen {
+            v.span { v =>
+                v.class(SELECT_TICK)
+                v.attr("aria-hidden", "true")
+                icon(mut v, "tick", "24", "pointer-events-none")
+            }
+        }
+    }
+}
+
+/// A small round-cornered status label.
+pub fn badge(class: str, label: str, mut v: web.View<Msg>) {
+    v.span { v =>
+        v.class(class)
+        v.attr("data-slot", "status-badge")
+        v.attr("title", label)
+        leaf(mut v, "span", "min-w-0 truncate leading-normal", label)
+    }
+}
+
+/// A label whose click copies `text`.
+pub fn copy_badge(class: str, label: str, text: str, mut v: web.View<Msg>) {
+    v.span { v =>
+        v.class(class)
+        v.attr("data-slot", "status-badge")
+        v.attr("title", "Click to copy: $text")
+        v.attr("data-bw-hook", "copy")
+        v.attr("data-copy", text)
+        leaf(mut v, "span", "min-w-0 truncate leading-normal", label)
+    }
+}
+
+/// The message under a form field, when there is one.
+pub fn field_error(problem: str, mut v: web.View<Msg>) {
+    if !problem.is_empty() {
+        v.p { v =>
+            v.class("text-destructive text-sm")
+            v.attr("data-slot", "form-message")
+            v.attr("role", "alert")
+            v.text(problem)
+        }
+    }
+}
+
+pub fn switch(on: bool, label: str, msg: Msg, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(SWITCH)
+        v.attr("type", "button")
+        v.attr("role", "switch")
+        v.attr("aria-checked", if on { "true" } else { "false" })
+        v.attr("aria-label", label)
+        v.attr("data-slot", "switch")
+        v.attr("data-size", "default")
+        if on { v.attr("data-checked", "") }
+        if !on { v.attr("data-unchecked", "") }
+        v.on_click(msg)
+        v.span { v =>
+            v.class(SWITCH_THUMB)
+            v.attr("data-slot", "switch-thumb")
+            if on { v.attr("data-checked", "") }
+            if !on { v.attr("data-unchecked", "") }
+        }
+    }
+}
+
+/// Bottom paging bar.
+pub fn pager(s: State, mut v: web.View<Msg>) {
+    box(mut v, PAGE_FOOT) { v =>
+        pager_bar(s, mut v)
+    }
+}
+
+pub fn pager_bar(s: State, mut v: web.View<Msg>) {
+    let p = s.paging
+    let last = p.pages()
+    box(mut v, PAGER) { v =>
+        box(mut v, PAGER_ROW) { v =>
+            box(mut v, PAGER_TOTAL) { v =>
+                leaf(mut v, "span", "text-muted-foreground/80", "Total:")
+                leaf(mut v, "span", "text-foreground tabular-nums", "${p.total}")
+            }
+            box(mut v, "flex shrink-0 items-center gap-1.5 @lg/pagination:gap-2") { v =>
+                leaf(mut v, "p", PAGER_LABEL, "Rows per page")
+                v.button { v =>
+                    v.class(PAGE_SIZE)
+                    v.attr("type", "button")
+                    v.attr("id", "menu-page-size")
+                    v.attr("role", "combobox")
+                    v.attr("aria-label", "Rows per page")
+                    v.attr("aria-expanded", if s.menu == Menu.PageSize { "true" } else { "false" })
+                    v.attr("data-slot", "select-trigger")
+                    v.attr("data-size", "default")
+                    v.on_click(.OpenMenu(.PageSize))
+                    v.span { v =>
+                        v.class("flex flex-1 text-left")
+                        v.attr("data-slot", "select-value")
+                        v.text("${p.size}")
+                    }
+                    icon(mut v, "caret", "24", "text-muted-foreground pointer-events-none size-4")
+                }
+            }
+            box(mut v, PAGER_BUTTONS) { v =>
+                pager_step(PAGER_END, 1, p.page <= 1, "Go to first page", "chevrons-left", mut v)
+                pager_step(PAGER_STEP, p.page - 1, p.page <= 1, "Go to previous page", "chevron-left", mut v)
+                box(mut v, "flex items-center") { v =>
+                    for n in pages_near(p.page, if p.total == 0 { 0 } else { last }) {
+                        if n == 0 {
+                            leaf(mut v, "span", "text-muted-foreground px-1 text-sm", "...")
+                        } else {
+                            v.button { v =>
+                                v.class(if n == p.page { PAGER_ON } else { PAGER_STEP })
+                                v.attr("type", "button")
+                                v.attr("data-slot", "button")
+                                v.attr("aria-label", "Go to page $n")
+                                v.on_click(.PageGo(n))
+                                v.text("$n")
+                            }
+                        }
+                    }
+                }
+                pager_step(PAGER_STEP, p.page + 1, p.page >= last, "Go to next page", "chevron-right", mut v)
+                pager_step(PAGER_END, last, p.page >= last, "Go to last page", "chevrons-right", mut v)
+            }
+        }
+    }
+}
+
+priv fn pager_step(class: str, to: i64, off: bool, label: str, icon_name: str, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(class)
+        v.attr("type", "button")
+        v.attr("data-slot", "button")
+        if off { v.attr("data-disabled", "") }
+        v.disabled(off)
+        v.on_click(.PageGo(to))
+        leaf(mut v, "span", "sr-only", label)
+        icon(mut v, icon_name, "24", "h-4 w-4")
+    }
+}
+
+/// Page numbers to show around `page`; 0 stands for a gap.
+priv fn pages_near(page: i64, last: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for n in 1..last + 1 {
+        if last <= 7 || n == 1 || n == last || (n >= page - 1 && n <= page + 1) {
+            out.push(n)
+        } else if out.len() > 0 && out[out.len() - 1] != 0 {
+            out.push(0)
+        }
+    }
+    out
+}
+
+/// Shown instead of rows while loading or when there are none.
+pub fn list_note(s: State, title: str, text: str, mut v: web.View<Msg>) {
+    if s.loading {
+        v.div { v =>
+            v.class("flex min-h-60 flex-col items-center justify-center p-6")
+            v.attr("role", "status")
+            icon(mut v, "loader-circle", "24", "text-muted-foreground size-5 animate-spin")
+        }
+    } else {
+        v.div { v =>
+            v.class("rounded-lg border p-6")
+            v.attr("role", "status")
+            empty_note(title, text, EMPTY_BOX.replace("p-6", "border-none p-0"), mut v)
+        }
+    }
+}
+
+/// The same as the only row of a table.
+pub fn table_note(s: State, title: str, text: str, mut v: web.View<Msg>) {
+    v.tr { v =>
+        v.class(HEAD_ROW)
+        v.attr("data-slot", "table-row")
+        v.td { v =>
+            v.class("align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0 h-[400px] p-0")
+            v.attr("colspan", "30")
+            v.attr("data-slot", "table-cell")
+            v.attr("role", "status")
+            if s.loading {
+                box(mut v, "flex items-center justify-center") { v =>
+                    icon(mut v, "loader-circle", "24", "text-muted-foreground size-5 animate-spin")
+                }
+            } else {
+                empty_note(title, text, EMPTY_BOX, mut v)
+            }
+        }
+    }
+}
+
+priv fn empty_note(title: str, text: str, class: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(class)
+        v.attr("data-slot", "empty")
+        v.div { v =>
+            v.class("flex max-w-sm flex-col items-center gap-2")
+            v.attr("data-slot", "empty-header")
+            v.div { v =>
+                v.class(EMPTY_ICON)
+                v.attr("data-slot", "empty-icon")
+                v.attr("data-variant", "icon")
+                icon(mut v, "database", "24", "size-6")
+            }
+            v.div { v =>
+                v.class("text-sm font-medium tracking-tight")
+                v.attr("data-slot", "empty-title")
+                v.text(title)
+            }
+            v.div { v =>
+                v.class("text-muted-foreground [&>a:hover]:text-primary text-sm/relaxed [&>a]:underline [&>a]:underline-offset-4")
+                v.attr("data-slot", "empty-description")
+                v.text(text)
+            }
+        }
+    }
+}
+
+/// The delete question.
+pub fn delete_dialog(s: State, title: str, before: str, name: str, after: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "alert-dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "alertdialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", title)
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "alert-dialog-content")
+        v.attr("data-size", "default")
+        v.div { v =>
+            v.class(DIALOG_HEAD)
+            v.attr("data-slot", "alert-dialog-header")
+            v.h2 { v =>
+                v.class(DIALOG_TITLE)
+                v.attr("data-slot", "alert-dialog-title")
+                v.text(title)
+            }
+            v.div { v =>
+                v.class(DIALOG_TEXT)
+                v.attr("data-slot", "alert-dialog-description")
+                v.text(before)
+                if !name.is_empty() {
+                    leaf(mut v, "span", "font-semibold", name)
+                }
+                v.text(after)
+            }
+        }
+        v.div { v =>
+            v.class(DIALOG_FOOT)
+            v.attr("data-slot", "alert-dialog-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "alert-dialog-cancel")
+                v.on_click(.CloseDialog)
+                v.text("Cancel")
+            }
+            v.button { v =>
+                v.class(BTN_DANGER)
+                v.attr("type", "button")
+                v.attr("id", "confirm-delete")
+                v.attr("data-slot", "button")
+                v.disabled(s.busy)
+                v.on_click(.ConfirmDelete)
+                v.text("Delete")
+            }
+        }
+    }
+}
+
+priv const TOASTER_STYLE: str = "--front-toast-height: 53px; --width: 356px; --gap: 14px; --normal-bg: var(--popover); --normal-text: var(--popover-foreground); --normal-border: var(--border); --success-bg: color-mix(in oklch, var(--success) 16%, var(--popover)); --success-border: color-mix(in oklch, var(--success) 35%, var(--border)); --success-text: var(--success); --error-bg: color-mix(in oklch, var(--destructive) 16%, var(--popover)); --error-border: color-mix(in oklch, var(--destructive) 35%, var(--border)); --error-text: var(--destructive); --border-radius: var(--radius); --offset-top: 24px; --offset-right: 24px; --offset-bottom: 24px; --offset-left: 24px; --mobile-offset-top: 16px; --mobile-offset-right: 16px; --mobile-offset-bottom: 16px; --mobile-offset-left: 16px;"
+
+pub fn toaster(s: State, mut v: web.View<Msg>) {
+    v.section { v =>
+        v.attr("aria-label", "Notifications")
+        v.attr("tabindex", "-1")
+        v.attr("aria-live", "polite")
+        v.attr("aria-relevant", "additions text")
+        v.attr("aria-atomic", "false")
+        if !s.toast.text.is_empty() {
+            v.ol { v =>
+                v.class("toaster group")
+                v.attr("dir", "ltr")
+                v.attr("tabindex", "-1")
+                v.attr("data-sonner-toaster", "true")
+                v.attr("data-sonner-theme", "light")
+                v.attr("data-y-position", "top")
+                v.attr("data-x-position", "center")
+                v.attr("style", TOASTER_STYLE)
+                v.li { v =>
+                    v.key("toast-${s.toast.id}")
+                    v.attr("tabindex", "0")
+                    v.attr("data-sonner-toast", "")
+                    v.attr("data-rich-colors", "true")
+                    v.attr("data-styled", "true")
+                    v.attr("data-mounted", "true")
+                    v.attr("data-promise", "false")
+                    v.attr("data-removed", "false")
+                    v.attr("data-visible", "true")
+                    v.attr("data-y-position", "top")
+                    v.attr("data-x-position", "center")
+                    v.attr("data-index", "0")
+                    v.attr("data-front", "true")
+                    v.attr("data-swiping", "false")
+                    v.attr("data-dismissible", "true")
+                    v.attr("data-type", if s.toast.going { "loading" } else if s.toast.ok { "success" } else { "error" })
+                    v.attr("data-expanded", "false")
+                    v.attr("style", "--index: 0; --toasts-before: 0; --z-index: 1; --offset: 0px;")
+                    v.button { v =>
+                        v.attr("type", "button")
+                        v.attr("aria-label", "Close toast")
+                        v.attr("data-close-button", "true")
+                        v.on_click(.CloseToast)
+                        icon(mut v, "close-thin", "12", "")
+                    }
+                    v.div { v =>
+                        v.attr("data-icon", "")
+                        if s.toast.going {
+                            icon(mut v, "loader-circle", "24", "size-4 animate-spin")
+                        } else {
+                            icon(mut v, if s.toast.ok { "success" } else { "error" }, "24", "size-4")
+                        }
+                    }
+                    v.div { v =>
+                        v.attr("data-content", "")
+                        v.div { v =>
+                            v.attr("data-title", "")
+                            v.text(s.toast.text)
+                        }
+                        if !s.toast.more.is_empty() {
+                            v.div { v =>
+                                v.attr("data-description", "")
+                                v.text(s.toast.more)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

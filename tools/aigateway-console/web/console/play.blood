@@ -1,0 +1,922 @@
+/// The playground: a chat with any model the signed-in user may call.
+namespace console
+
+pub const STARTERS: [(str, str); 4] = [
+    ("chart-no-axes-column-increasing", "Analyze data"), ("notepad-text", "Summarize text"),
+    ("square-code", "Code"), ("graduation-cap", "Get advice"),
+]
+
+priv const ATTACHMENTS: [(str, str); 4] = [
+    ("file", "Upload file"), ("image", "Upload photo"), ("screen-share", "Take screenshot"), ("camera", "Take photo"),
+]
+
+pub fn draw_play(s: State, mut v: web.View<Msg>) {
+    box(mut v, "flex min-h-0 flex-1 flex-col overflow-hidden p-0") { v =>
+        v.span { v =>
+            v.attr("id", CHAT_WIRE)
+            v.attr("hidden", "")
+            v.attr("data-bw-hook", "stream")
+        }
+        v.span { v =>
+            v.attr("id", FILE_SAVER)
+            v.attr("hidden", "")
+            v.attr("data-bw-hook", "save")
+        }
+        box(mut v, "relative flex size-full min-h-0 flex-col overflow-hidden") { v =>
+            box(mut v, "flex min-h-0 flex-1 flex-col overflow-hidden") { v =>
+                v.div { v =>
+                    v.class("relative min-h-0 flex-1 overflow-hidden")
+                    v.attr("role", "log")
+                    v.div { v =>
+                        v.attr("id", CHAT_LIST)
+                        v.attr("data-bw-hook", "follow")
+                        v.attr("style", "height: 100%; width: 100%; scrollbar-gutter: stable both-edges; overflow: auto;")
+                        box(mut v, "p-0") { v =>
+                            box(mut v, "mx-auto w-full max-w-4xl px-4 py-4") { v =>
+                                if s.play.log.is_empty() {
+                                    draw_starters(mut v)
+                                }
+                                for i in 0..s.play.log.len() {
+                                    draw_say(s, i, mut v)
+                                }
+                            }
+                        }
+                    }
+                }
+                box(mut v, "mx-auto w-full max-w-4xl") { v =>
+                    box(mut v, "grid shrink-0 gap-4 px-1 md:pb-4") { v =>
+                        v.form { v =>
+                            v.class("w-full relative")
+                            v.on_submit(.ChatSend)
+                            draw_ask_box(s, mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_starters(mut v: web.View<Msg>) {
+    box(mut v, "flex min-h-[min(520px,calc(100svh-18rem))] items-center justify-center px-1 py-8 md:py-12") { v =>
+        box(mut v, "grid w-full max-w-2xl gap-5 text-center") { v =>
+            box(mut v, "bg-muted/50 text-muted-foreground mx-auto flex size-11 items-center justify-center rounded-xl border") { v =>
+                icon(mut v, "message-square-plus", "24", "size-5")
+            }
+            box(mut v, "grid gap-2") { v =>
+                leaf(mut v, "h2", "text-xl font-semibold tracking-tight text-balance md:text-2xl", "Start a playground chat")
+                leaf(mut v, "p", "text-muted-foreground mx-auto max-w-lg text-sm leading-6 text-balance", "Test a model with a starter prompt, or write your own request below.")
+            }
+            box(mut v, "grid gap-2 sm:grid-cols-2") { v =>
+                for i in 0..STARTERS.len() {
+                    v.button { v =>
+                        v.class(PLAY_PROMPT)
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.on_click(.ChatStarter(i.to_u32()))
+                        icon(mut v, STARTERS[i].0, "24", "text-muted-foreground size-4")
+                        leaf(mut v, "span", "", STARTERS[i].1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── Asking ───────────────────────────────────────────────────────────────────
+
+priv fn draw_ask_box(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(PLAY_BOX)
+        v.attr("data-slot", "input-group")
+        v.attr("role", "group")
+        v.textarea { v =>
+            v.class(PLAY_TEXT)
+            v.attr("data-slot", "input-group-control")
+            v.attr("name", "message")
+            v.attr("aria-label", "Message")
+            v.attr("placeholder", "Ask anything")
+            v.attr("autocomplete", "off")
+            v.attr("autocorrect", "off")
+            v.attr("autocapitalize", "off")
+            v.attr("spellcheck", "false")
+            v.disabled(s.play.busy)
+            v.prop_str("value", s.play.draft)
+            v.on_input(.Type(.ChatDraft))
+            v.on_keydown(.ChatKey)
+        }
+        v.div { v =>
+            v.class(PLAY_FOOT)
+            v.attr("role", "group")
+            v.attr("data-slot", "input-group-addon")
+            v.attr("data-align", "block-end")
+            box(mut v, "flex w-full flex-col gap-2.5 md:flex-row md:items-center md:justify-between") { v =>
+                box(mut v, "flex min-w-0 items-center justify-end md:hidden") { v =>
+                    model_button(s, "menu-chat-models-phone", mut v)
+                }
+                box(mut v, "flex items-center justify-between gap-2 md:justify-start") { v =>
+                    box(mut v, "flex items-center gap-1 bg-background/70 border-border/60 rounded-lg border p-1 shadow-xs") { v =>
+                        v.button { v =>
+                            v.class(PLAY_TOOL)
+                            v.attr("type", "button")
+                            v.attr("id", "menu-chat-attach")
+                            v.attr("aria-label", "Attach")
+                            v.attr("title", "Attach")
+                            v.attr("data-size", "icon-sm")
+                            v.disabled(s.play.busy)
+                            v.on_click(.OpenMenu(.ChatAttach))
+                            icon(mut v, "paperclip", "16", "")
+                        }
+                        v.button { v =>
+                            v.class(PLAY_TOOL)
+                            v.attr("type", "button")
+                            v.attr("aria-label", "Search")
+                            v.attr("title", "Search")
+                            v.attr("data-size", "icon-sm")
+                            v.disabled(s.play.busy)
+                            v.on_click(.ChatSoon(true))
+                            icon(mut v, "globe", "16", "")
+                        }
+                        v.button { v =>
+                            v.class(PLAY_PARAM)
+                            v.attr("type", "button")
+                            v.attr("id", "menu-chat-knobs")
+                            v.attr("aria-label", "Parameters")
+                            v.attr("title", "Parameters")
+                            v.attr("data-size", "sm")
+                            v.disabled(s.play.busy)
+                            v.on_click(.OpenMenu(.ChatKnobs))
+                            icon(mut v, "sliders-horizontal", "16", "")
+                            leaf(mut v, "span", PLAY_COUNT, "${s.play.knobs_on()}")
+                        }
+                        v.button { v =>
+                            v.class(PLAY_CLEAR)
+                            v.attr("type", "button")
+                            v.attr("aria-label", "Clear chat history")
+                            v.attr("title", "Clear chat history")
+                            v.attr("data-size", "icon-sm")
+                            v.disabled(s.play.cannot_clear())
+                            v.on_click(.AskDelete(.ClearChat))
+                            icon(mut v, "trash2", "16", "")
+                        }
+                    }
+                    box(mut v, "flex items-center gap-1.5 md:hidden") { v =>
+                        send_button(s, mut v)
+                    }
+                }
+                box(mut v, "hidden min-w-0 items-center gap-2 md:flex") { v =>
+                    model_button(s, "menu-chat-models", mut v)
+                    send_button(s, mut v)
+                }
+            }
+        }
+    }
+}
+
+pub fn Play.knobs_on(p: Play) -> u32 {
+    let n = 0u32
+    for on in p.on { if on { n += 1u32 } }
+    n
+}
+
+priv fn Play.cannot_clear(p: Play) -> bool { p.busy || p.log.is_empty() }
+
+priv fn send_button(s: State, mut v: web.View<Msg>) {
+    if s.play.busy {
+        v.button { v =>
+            v.class(PLAY_STOP)
+            v.attr("type", "button")
+            v.attr("data-slot", "button")
+            v.attr("data-size", "sm")
+            v.on_click(.ChatStop)
+            icon(mut v, "square", "16", "fill-current")
+            leaf(mut v, "span", "hidden sm:inline", "Stop")
+            leaf(mut v, "span", "sr-only sm:hidden", "Stop")
+        }
+    } else {
+        v.button { v =>
+            v.class(PLAY_SEND)
+            v.attr("type", "submit")
+            v.attr("data-slot", "button")
+            v.attr("data-size", "sm")
+            v.disabled(!s.play.can_send())
+            icon(mut v, "send", "16", "")
+            leaf(mut v, "span", "hidden sm:inline", "Send")
+            leaf(mut v, "span", "sr-only sm:hidden", "Send")
+        }
+    }
+}
+
+priv fn model_button(s: State, id: str, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(PLAY_MODEL)
+        v.attr("type", "button")
+        v.attr("id", id)
+        v.attr("role", "combobox")
+        v.attr("aria-label", "Select Model")
+        v.attr("aria-expanded", if s.menu == Menu.ChatModels { "true" } else { "false" })
+        v.disabled(s.play.busy)
+        v.attr("translate", "no")
+        v.on_click(.OpenMenu(.ChatModels))
+        icon(mut v, "cpu", "24", "text-muted-foreground size-4 shrink-0")
+        leaf(mut v, "span", "min-w-0 truncate text-xs", s.play.model)
+        leaf(mut v, "span", "bg-muted text-muted-foreground hidden max-w-20 shrink-0 rounded px-1.5 py-0.5 text-[10px] sm:inline-flex", s.play.group)
+        icon(mut v, "chevrons-up-down", "24", "text-muted-foreground ml-auto size-3.5 shrink-0 opacity-60")
+    }
+}
+
+pub fn draw_attach(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("isolate z-50")
+        v.attr("style", s.popup_style(false, true))
+        v.div { v =>
+            v.class(MENU_SMALL)
+            v.attr("role", "menu")
+            if true { v.attr("data-open", "") }
+            v.attr("data-side", "top")
+            v.attr("data-align", "start")
+            v.attr("data-slot", "dropdown-menu-content")
+            for a in ATTACHMENTS {
+                v.div { v =>
+                    v.class(MENU_ITEM)
+                    v.attr("role", "menuitem")
+                    v.attr("tabindex", "-1")
+                    v.attr("data-slot", "dropdown-menu-item")
+                    v.attr("data-variant", "default")
+                    v.on_click(.ChatSoon(false))
+                    icon(mut v, a.0, "16", "mr-2")
+                    v.text(a.1)
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_knobs(s: State, mut v: web.View<Msg>) {
+    if s.mobile {
+        v.div { v =>
+            v.class(OVERLAY_SHEET)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "presentation")
+            v.attr("data-slot", "sheet-overlay")
+            v.on_click(.CloseMenu)
+        }
+        v.div { v =>
+            v.class(SHEET_BOTTOM)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "dialog")
+            v.attr("aria-modal", "true")
+            v.attr("aria-label", "Parameter settings")
+            v.attr("tabindex", "-1")
+            v.attr("data-slot", "sheet-content")
+            v.attr("data-side", "bottom")
+            v.div { v =>
+                v.class("flex flex-col gap-0.5 p-4")
+                v.attr("data-slot", "sheet-header")
+                v.h2 { v =>
+                    v.class("text-foreground text-base font-medium")
+                    v.attr("data-slot", "sheet-title")
+                    v.text("Parameter settings")
+                }
+            }
+            box(mut v, "grid gap-3 max-h-[min(28rem,calc(100vh-10rem))] overflow-y-auto px-4 pb-4") { v =>
+                for i in 0..KNOBS.len() {
+                    draw_knob(s, i, mut v)
+                }
+            }
+            v.button { v =>
+                v.class(SHEET_X)
+                v.attr("type", "button")
+                v.attr("data-slot", "sheet-close")
+                v.on_click(.CloseMenu)
+                icon(mut v, "close", "24", "")
+                leaf(mut v, "span", "sr-only", "Close")
+            }
+        }
+    } else {
+        v.div { v =>
+            v.class("isolate z-50")
+            v.attr("style", s.popup_style(false, true))
+            v.div { v =>
+                v.class(PARAM_POPUP)
+                if true { v.attr("data-open", "") }
+                v.attr("data-side", "top")
+                v.attr("data-align", "start")
+                v.attr("role", "dialog")
+                v.attr("aria-label", "Parameter settings")
+                v.attr("data-slot", "popover-content")
+                v.attr("style", "margin-bottom: 4px;")
+                box(mut v, "space-y-1 px-1") { v =>
+                    leaf(mut v, "div", "text-sm font-semibold", "Parameter settings")
+                    leaf(mut v, "div", "text-muted-foreground text-xs leading-4", "Only enabled parameters are sent with the request.")
+                }
+                box(mut v, "grid gap-3 max-h-[min(28rem,calc(100vh-10rem))] overflow-y-auto p-1") { v =>
+                    for i in 0..KNOBS.len() {
+                        draw_knob(s, i, mut v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_knob(s: State, i: u64, mut v: web.View<Msg>) {
+    let k = KNOBS[i]
+    let on = s.play.on[i]
+    let value = s.play.values[i].clone()
+    let id = "playground-${k.key}"
+    box(mut v, if on { "border-border/70 bg-background/60 grid gap-2 rounded-lg border p-3 transition-opacity" } else { "border-border/70 bg-background/60 grid gap-2 rounded-lg border p-3 transition-opacity opacity-55" }) { v =>
+        box(mut v, "flex items-start justify-between gap-3") { v =>
+            box(mut v, "min-w-0 space-y-1") { v =>
+                box(mut v, "flex min-w-0 items-center gap-2") { v =>
+                    v.label { v =>
+                        v.class("truncate text-sm leading-5 font-medium")
+                        v.attr("for", id)
+                        v.text(k.label)
+                    }
+                    v.span { v =>
+                        v.class(PARAM_VALUE)
+                        v.attr("data-slot", "badge")
+                        v.attr("data-variant", "outline")
+                        v.text(if value.is_empty() { "Not set" } else { value.clone() })
+                    }
+                }
+                leaf(mut v, "p", "text-muted-foreground text-xs leading-4", k.hint)
+            }
+            v.button { v =>
+                v.class(SWITCH)
+                v.attr("type", "button")
+                v.attr("role", "switch")
+                v.attr("aria-checked", if on { "true" } else { "false" })
+                v.attr("aria-label", k.label)
+                v.attr("data-slot", "switch")
+                v.attr("data-size", "sm")
+                if on { v.attr("data-checked", "") }
+                if !on { v.attr("data-unchecked", "") }
+                v.on_click(.ChatKnob(i.to_u32()))
+                v.span { v =>
+                    v.class(SWITCH_THUMB)
+                    v.attr("data-slot", "switch-thumb")
+                    if on { v.attr("data-checked", "") }
+                    if !on { v.attr("data-unchecked", "") }
+                }
+            }
+        }
+        if k.slider {
+            let at = k.share(value)
+            let spot = "calc(6px + ${std.text.fmt_f64_fixed(at, 4)} * (100% - 12px))"
+            v.div { v =>
+                v.class("data-horizontal:w-full data-vertical:h-full py-1.5")
+                if true { v.attr("data-horizontal", "") }
+                v.attr("data-orientation", "horizontal")
+                v.attr("role", "group")
+                v.attr("data-slot", "slider")
+                v.div { v =>
+                    v.class(SLIDER)
+                    if true { v.attr("data-horizontal", "") }
+                    v.attr("data-orientation", "horizontal")
+                    if !on { v.attr("data-disabled", "") }
+                    v.div { v =>
+                        v.class(SLIDER_TRACK)
+                        if true { v.attr("data-horizontal", "") }
+                        v.attr("data-orientation", "horizontal")
+                        v.attr("data-slot", "slider-track")
+                        v.attr("style", "position: relative;")
+                        v.div { v =>
+                            v.class("bg-primary select-none data-horizontal:h-full data-vertical:w-full")
+                            if true { v.attr("data-horizontal", "") }
+                            v.attr("data-orientation", "horizontal")
+                            v.attr("data-slot", "slider-range")
+                            v.attr("style", "position: relative; height: inherit; inset-inline-start: 0px; width: $spot;")
+                        }
+                    }
+                    v.div { v =>
+                        v.class(SLIDER_THUMB)
+                        v.attr("data-orientation", "horizontal")
+                        v.attr("data-slot", "slider-thumb")
+                        v.attr("style", "position: absolute; inset-inline-start: $spot; top: 50%; translate: -50% -50%;")
+                    }
+                    v.input { v =>
+                        v.attr("id", id)
+                        v.attr("type", "range")
+                        v.attr("min", k.low)
+                        v.attr("max", k.high)
+                        v.attr("step", "0.1")
+                        v.disabled(!on)
+                        v.prop_str("value", value)
+                        v.attr("style", "position: absolute; inset: -6px 0; width: 100%; height: 16px; margin: 0; opacity: 0; cursor: pointer;")
+                        v.on_input(.Type(.ChatKnob(i.to_u32())))
+                    }
+                }
+            }
+        } else {
+            v.input { v =>
+                v.class(INPUT)
+                v.attr("id", id)
+                v.attr("type", "number")
+                v.attr("inputmode", "numeric")
+                v.attr("min", k.low)
+                v.attr("max", k.high)
+                v.attr("step", "1")
+                v.disabled(!on)
+                if !on { v.attr("data-disabled", "") }
+                v.attr("data-slot", "input")
+                v.prop_str("value", value)
+                v.on_input(.Type(.ChatKnob(i.to_u32())))
+            }
+        }
+    }
+}
+
+pub fn draw_chat_models(s: State, mut v: web.View<Msg>) {
+    if s.mobile {
+        v.div { v =>
+            v.class(DRAWER_OVERLAY)
+            v.attr("data-state", "open")
+            v.attr("data-slot", "drawer-overlay")
+            v.on_click(.CloseMenu)
+        }
+        v.div { v =>
+            v.class(DRAWER)
+            v.attr("role", "dialog")
+            v.attr("aria-modal", "true")
+            v.attr("aria-label", "Select Model")
+            v.attr("data-state", "open")
+            v.attr("data-vaul-drawer-direction", "bottom")
+            v.attr("data-slot", "drawer-content")
+            v.attr("translate", "no")
+            leaf(mut v, "div", DRAWER_BAR, "")
+            v.div { v =>
+                v.class(DRAWER_HEAD)
+                v.attr("data-slot", "drawer-header")
+                v.h2 { v =>
+                    v.class("text-foreground text-base font-medium")
+                    v.attr("data-slot", "drawer-title")
+                    v.text(s.tr("Select Model"))
+                }
+            }
+            box(mut v, "min-h-0 flex-1 overflow-y-auto px-4 pb-5") { v =>
+                box(mut v, "grid gap-3 p-2 md:grid-cols-[9.5rem_minmax(0,1fr)]") { v =>
+                    box(mut v, "min-w-0 space-y-2") { v =>
+                        leaf(mut v, "div", "text-muted-foreground px-1 text-[11px] leading-4 font-medium", s.tr("Model Group"))
+                        box(mut v, "grid gap-1") { v =>
+                            group_choices(s, mut v)
+                        }
+                    }
+                    box(mut v, "min-w-0 overflow-hidden rounded-lg border") { v =>
+                        v.div { v =>
+                            v.class(MODEL_LIST_PHONE)
+                            v.attr("data-slot", "command")
+                            model_choices(s, "no-scrollbar scroll-py-1 overflow-x-hidden overflow-y-auto outline-none max-h-[45vh]", mut v)
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        v.div { v =>
+            v.class("isolate z-50")
+            v.attr("style", s.popup_style(true, true))
+            v.div { v =>
+                v.class(MODEL_POPUP)
+                if true { v.attr("data-open", "") }
+                v.attr("data-side", "top")
+                v.attr("data-align", "end")
+                v.attr("role", "dialog")
+                v.attr("aria-label", "Select Model")
+                v.attr("data-slot", "popover-content")
+                v.attr("style", "margin-bottom: 4px;")
+                v.attr("translate", "no")
+                box(mut v, "grid h-[min(50vh,28rem)] max-h-[min(50vh,28rem)] min-h-0 gap-3 p-2 md:grid-cols-[9.5rem_minmax(0,1fr)]") { v =>
+                    box(mut v, "space-y-2 flex h-full min-h-0 min-w-0 flex-col overflow-hidden") { v =>
+                        leaf(mut v, "div", "text-muted-foreground px-1 text-[11px] leading-4 font-medium", s.tr("Model Group"))
+                        box(mut v, "mt-2 grid min-h-0 flex-1 auto-rows-[2rem] content-start gap-1 overflow-y-auto pr-1") { v =>
+                            group_choices(s, mut v)
+                        }
+                    }
+                    box(mut v, "flex h-full min-h-0 min-w-0 overflow-hidden rounded-lg border") { v =>
+                        v.div { v =>
+                            v.class(MODEL_LIST)
+                            v.attr("data-slot", "command")
+                            model_choices(s, MODEL_SCROLL, mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn group_choices(s: State, mut v: web.View<Msg>) {
+    for i in 0..s.play.groups.len() {
+        let on = s.play.groups[i] == s.play.group
+        v.button { v =>
+            v.class(if on { GROUP_ON } else { GROUP_OFF })
+            v.attr("type", "button")
+            v.attr("aria-pressed", if on { "true" } else { "false" })
+            v.on_click(.ChatGroup(i))
+            leaf(mut v, "span", "min-w-0 truncate font-medium", s.play.groups[i])
+            icon(mut v, "check", "24", if on { "size-3.5 shrink-0 opacity-100" } else { "size-3.5 shrink-0 opacity-0" })
+        }
+    }
+}
+
+priv fn model_choices(s: State, scroll: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("p-1 pb-0")
+        v.attr("data-slot", "command-input-wrapper")
+        v.div { v =>
+            v.class(COMMAND_BOX)
+            v.attr("data-slot", "input-group")
+            v.attr("role", "group")
+            v.input { v =>
+                v.class("w-full outline-hidden disabled:cursor-not-allowed disabled:opacity-50 h-8 text-[13px]")
+                v.attr("type", "text")
+                v.attr("data-slot", "command-input")
+                v.attr("placeholder", s.tr("Search models..."))
+                v.attr("autocomplete", "off")
+                v.attr("role", "combobox")
+                v.prop_str("value", s.play.word)
+                v.on_input(.Type(.ChatWord))
+            }
+            v.div { v =>
+                v.class(COMMAND_ICON)
+                v.attr("role", "group")
+                v.attr("data-slot", "input-group-addon")
+                v.attr("data-align", "inline-start")
+                icon(mut v, "find", "24", "size-4 shrink-0 opacity-50")
+            }
+        }
+    }
+    v.div { v =>
+        v.class(scroll)
+        v.attr("data-slot", "command-list")
+        v.attr("role", "listbox")
+        v.attr("aria-label", s.tr("Models"))
+        v.div { v =>
+            v.class(MODEL_SET)
+            v.attr("data-slot", "command-group")
+            v.attr("role", "presentation")
+            let shown: u32 = 0
+            for i in 0..s.play.models.len() {
+                if s.play.matches(s.play.models[i]) {
+                    shown += 1
+                    let on = s.play.models[i] == s.play.model
+                    v.div { v =>
+                        v.class(if on { MODEL_ON } else { MODEL_OFF })
+                        v.attr("data-slot", "command-item")
+                        v.attr("role", "option")
+                        v.attr("aria-selected", if on { "true" } else { "false" })
+                        if on { v.attr("data-selected", "") }
+                        v.on_click(.ChatModel(i))
+                        leaf(mut v, "span", if on { "min-w-0 truncate font-semibold text-foreground" } else { "min-w-0 truncate font-medium" }, s.play.models[i])
+                        icon(mut v, "check", "24", if on { "size-3.5 shrink-0 opacity-100" } else { "size-3.5 shrink-0 opacity-0" })
+                        icon(mut v, "check", "24", "ml-auto opacity-0")
+                    }
+                }
+            }
+            if shown == 0 {
+                leaf(mut v, "div", "text-muted-foreground px-3 py-6 text-xs", s.tr("No model found."))
+            }
+        }
+    }
+}
+
+// ── Messages ─────────────────────────────────────────────────────────────────
+
+priv fn draw_say(s: State, i: u64, mut v: web.View<Msg>) {
+    let m = s.play.log[i]
+    let last = i + 1 == s.play.log.len()
+    v.div { v =>
+        v.class(if m.mine { "group flex w-full items-end justify-end gap-2 is-user flex-row-reverse py-2.5" } else { "group flex w-full items-end gap-2 is-assistant justify-end flex-row-reverse py-2.5" })
+        v.key("say-${m.id}")
+        box(mut v, "w-full min-w-0 flex-1 basis-full") { v =>
+            if s.play.editing == m.id {
+                draw_editor(s, m, mut v)
+            } else {
+                box(mut v, if m.mine { "flex w-full min-w-0 flex-col items-end text-right" } else { "flex w-full min-w-0 flex-col items-start text-left" }) { v =>
+                    draw_say_body(s, m, last, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_say_body(s: State, m: Say, last: bool, mut v: web.View<Msg>) {
+    let (inner, answer) = split_thought(m.text)
+    let thought = if m.thought.is_empty() { inner } else { m.thought.clone() }
+    if !thought.is_empty() && m.stage != Stage.Failed {
+        draw_thought(m, thought, answer.is_empty() && s.play.busy && last, mut v)
+    }
+    if m.stage == Stage.Waiting {
+        box(mut v, "flex items-center gap-2 py-2") { v =>
+            box(mut v, "inline-flex animate-spin items-center justify-center") { v =>
+                icon(mut v, "spokes", "16", "")
+            }
+            leaf(mut v, "p", "$SHIMMER console-shimmer", "Responding...")
+        }
+    } else if m.stage == Stage.Failed {
+        draw_failure(s, m, mut v)
+    } else if !answer.is_empty() {
+        if m.plain {
+            box(mut v, "$CODE_SOURCE") { v =>
+                code_head(CodeRef { say: m.id, n: WHOLE }, "Raw response", mut v)
+                v.div { v =>
+                    v.attr("translate", "no")
+                    code_lines(answer, "", mut v)
+                }
+            }
+        } else {
+            v.div { v =>
+                v.class(SAY_BOX)
+                v.attr("translate", "no")
+                box(mut v, "size-full min-w-0 text-pretty [&>*:first-child]:mt-0 [&>*:last-child]:mb-0") { v =>
+                    draw_markdown(answer, m.id, mut v)
+                }
+            }
+        }
+        draw_say_times(s, m, mut v)
+        if !s.mobile {
+            box(mut v, if last && !m.mine { "hidden items-center gap-0.5 transition-opacity md:flex opacity-100 mt-1.5" } else { SAY_TOOLS }) { v =>
+                for a in say_acts(m) {
+                    v.button { v =>
+                        v.class(if a == ChatAct.Drop { SAY_DROP } else { SAY_TOOL })
+                        v.attr("type", "button")
+                        v.attr("aria-label", act_name(a, m, s.copied == m.id))
+                        v.attr("title", act_name(a, m, s.copied == m.id))
+                        v.disabled(s.play.busy && a != ChatAct.Copy && a != ChatAct.Plain)
+                        v.on_click(.ChatDo(a, m.id))
+                        icon(mut v, act_icon(a, s.copied == m.id), "24", if a == ChatAct.Copy && s.copied == m.id { "size-4 text-green-600" } else { "size-4" })
+                    }
+                }
+            }
+        } else {
+            box(mut v, "md:hidden mt-1.5") { v =>
+                v.button { v =>
+                    v.class(SAY_MORE)
+                    v.attr("type", "button")
+                    v.attr("id", "menu-chat-${m.id}")
+                    v.attr("aria-label", "Open menu")
+                    v.attr("aria-haspopup", "menu")
+                    v.on_click(.OpenMenu(.ChatMore(m.id)))
+                    icon(mut v, "ellipsis", "24", "size-4")
+                    leaf(mut v, "span", "sr-only", "Open menu")
+                }
+            }
+        }
+    }
+}
+
+priv fn say_acts(m: Say) -> Vec<ChatAct> {
+    if m.mine { [.Copy, .Again, .Edit, .Drop] } else { [.Copy, .Plain, .Again, .Edit, .Drop] }
+}
+
+priv fn act_name(a: ChatAct, m: Say, copied: bool) -> str {
+    match a {
+        .Copy => if copied { "Copied!" } else { "Copy" },
+        .Plain => if m.plain { "Show preview" } else { "Show source" },
+        .Again => "Regenerate",
+        .Edit => "Edit",
+        _ => "Delete",
+    }
+}
+
+priv fn act_icon(a: ChatAct, copied: bool) -> str {
+    match a {
+        .Copy => if copied { "check" } else { "copy" },
+        .Plain => "file-code-corner",
+        .Again => "refresh-cw",
+        .Edit => "square-pen",
+        _ => "trash2",
+    }
+}
+
+/// `09:05:10 PM`.
+priv fn noon_clock(s: State, at: i64) -> str {
+    let hour = std.num.parse_i64(clock_text(s, at, "%H")) ?? 0
+    let shown = if hour % 12 == 0 { 12 } else { hour % 12 }
+    "${if shown < 10 { "0" } else { "" }}$shown:${clock_text(s, at, "%M:%S")} ${if hour < 12 { "AM" } else { "PM" }}"
+}
+
+/// `663ms` or `1.35s`.
+priv fn span_text(ms: i64) -> str {
+    if ms < 1000 { "${std.num.max(ms, 1)}ms" } else { "${std.text.fmt_f64_fixed(ms.to_f64() / 1000.0, 2)}s" }
+}
+
+priv fn draw_say_times(s: State, m: Say, mut v: web.View<Msg>) {
+    box(mut v, if m.mine { "text-muted-foreground mt-1 flex min-h-4 items-center gap-1.5 text-[11px] leading-none justify-end" } else { "text-muted-foreground mt-1 flex min-h-4 items-center gap-1.5 text-[11px] leading-none" }) { v =>
+        if m.at > 0 {
+            leaf(mut v, "time", "", noon_clock(s, m.at / 1000))
+        }
+        if m.took >= 0 {
+            v.span { v =>
+                v.attr("aria-hidden", "true")
+                v.text("·")
+            }
+            leaf(mut v, "span", "", "Response time: ${span_text(m.took)}")
+        }
+    }
+}
+
+priv fn draw_thought(m: Say, thought: str, busy: bool, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("not-prose mb-4")
+        v.attr("data-slot", "collapsible")
+        v.button { v =>
+            v.class(THINK_HEAD)
+            v.attr("type", "button")
+            v.attr("aria-expanded", if m.thinking_open { "true" } else { "false" })
+            v.attr("data-slot", "collapsible-trigger")
+            v.on_click(.ChatDo(.Thought, m.id))
+            span(mut v, "grid size-3.5 place-items-center") { v =>
+                icon(mut v, "brain", "24", "size-3.5")
+            }
+            if busy {
+                leaf(mut v, "span", "min-w-0 truncate leading-none $SHIMMER console-shimmer", "Thinking...")
+            } else {
+                leaf(mut v, "span", "min-w-0 truncate leading-none", "Thought for ${(std.num.max(m.thought_took, 0) + 999) / 1000} seconds")
+            }
+            span(mut v, "grid size-3.5 place-items-center") { v =>
+                icon(mut v, "chevron-down", "24", if m.thinking_open { "size-3.5 transition-transform duration-200 ease-out rotate-180" } else { "size-3.5 transition-transform duration-200 ease-out rotate-0" })
+            }
+        }
+        if m.thinking_open {
+            v.div { v =>
+                v.class("border-border/70 mt-2 ml-1.5 border-l pl-3 text-sm leading-5 text-muted-foreground outline-none")
+                v.attr("translate", "no")
+                box(mut v, "grid gap-1.5 [&_li]:my-0.5 [&_ol]:my-1.5 [&_p]:my-1.5 [&_p]:leading-5 [&_ul]:my-1.5") { v =>
+                    draw_markdown(thought, 0, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_failure(s: State, m: Say, mut v: web.View<Msg>) {
+    let no_price = m.code == "model_price_error"
+    v.div { v =>
+        v.class(if no_price { "$SAY_ERROR mb-2" } else { "$SAY_ERROR mb-2" })
+        v.attr("data-slot", "alert")
+        v.attr("role", "alert")
+        icon(mut v, "circle-alert", "24", "")
+        v.div { v =>
+            v.class(ALERT_HEADING)
+            v.attr("data-slot", "alert-title")
+            v.text(if no_price { "Model Price Not Configured" } else { "Error" })
+        }
+        v.div { v =>
+            v.class(SAY_ERROR_TEXT)
+            v.attr("data-slot", "alert-description")
+            leaf(mut v, "p", "", m.text)
+            if no_price && s.is_admin() {
+                go_link(.Models, BTN_OUTLINE, "Go to Settings", mut v)
+            }
+        }
+    }
+    draw_say_times(s, m, mut v)
+    box(mut v, "flex flex-wrap items-center gap-0.5 pt-2") { v =>
+        v.button { v =>
+            v.class(SAY_TOOL)
+            v.attr("type", "button")
+            v.attr("aria-label", "Retry")
+            v.attr("title", "Retry")
+            v.disabled(s.play.busy)
+            v.on_click(.ChatDo(.Again, m.id))
+            icon(mut v, "refresh-cw", "24", "size-4")
+        }
+        v.button { v =>
+            v.class(SAY_TOOL)
+            v.attr("type", "button")
+            v.attr("aria-label", "Edit")
+            v.attr("title", "Edit")
+            v.disabled(s.play.busy)
+            v.on_click(.ChatDo(.Edit, m.id))
+            icon(mut v, "square-pen", "24", "size-4")
+        }
+        v.button { v =>
+            v.class(SAY_DROP)
+            v.attr("type", "button")
+            v.attr("aria-label", "Delete")
+            v.attr("title", "Delete")
+            v.disabled(s.play.busy)
+            v.on_click(.ChatDo(.Drop, m.id))
+            icon(mut v, "trash2", "24", "size-4")
+        }
+    }
+}
+
+pub fn draw_say_menu(s: State, id: i64, mut v: web.View<Msg>) {
+    if s.play.find(id) is .Some(at) {
+        let m = s.play.log[at]
+        v.div { v =>
+            v.class("isolate z-50")
+            v.attr("style", s.popup_style(m.mine, true))
+            v.div { v =>
+                v.class(SAY_MENU)
+                v.attr("role", "menu")
+                if true { v.attr("data-open", "") }
+                v.attr("data-side", "top")
+                v.attr("data-align", if m.mine { "end" } else { "start" })
+                v.attr("data-slot", "dropdown-menu-content")
+                for a in say_acts(m) {
+                    v.div { v =>
+                        v.class(SAY_MENU_ROW)
+                        v.attr("role", "menuitem")
+                        v.attr("tabindex", "-1")
+                        v.attr("data-slot", "dropdown-menu-item")
+                        v.attr("data-variant", if a == ChatAct.Drop { "destructive" } else { "default" })
+                        v.on_click(.ChatDo(a, id))
+                        v.text(act_name(a, m, false))
+                        v.span { v =>
+                            v.class(MENU_ICON)
+                            v.attr("data-slot", "dropdown-menu-shortcut")
+                            icon(mut v, act_icon(a, false), "24", "size-4")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_editor(s: State, m: Say, mut v: web.View<Msg>) {
+    let changed = s.play.edit_text != m.text
+    let blocked = !changed || s.play.edit_text.trim().is_empty()
+    let rows = std.num.max(s.play.edit_text.split("\n").len(), 1)
+    box(mut v, CODE_EDIT) { v =>
+        box(mut v, "bg-muted/35 border-border/70 flex min-h-10 items-center gap-2 border-b px-2 py-1.5") { v =>
+            box(mut v, "min-w-0 flex-1") { v =>
+                box(mut v, "text-muted-foreground truncate font-mono text-[11px] font-medium tracking-wide uppercase") { v =>
+                    span(mut v, "inline-flex items-center gap-2") { v =>
+                        leaf(mut v, "span", "", "Edit")
+                        leaf(mut v, "span", "text-muted-foreground/80 normal-case", if changed { "Unsaved changes" } else { "No changes" })
+                    }
+                }
+            }
+            box(mut v, "flex shrink-0 items-center gap-1") { v =>
+                if m.mine {
+                    v.button { v =>
+                        v.class(CODE_SEND)
+                        v.attr("type", "button")
+                        v.attr("aria-label", "Save & Submit")
+                        v.attr("title", "Save & Submit")
+                        v.attr("data-slot", "button")
+                        v.disabled(blocked)
+                        v.on_click(.ChatDo(.SaveSend, m.id))
+                        icon(mut v, "send", "24", "size-4")
+                    }
+                }
+                v.button { v =>
+                    v.class(if m.mine { ROW_ICON } else { CODE_SEND })
+                    v.attr("type", "button")
+                    v.attr("aria-label", "Save")
+                    v.attr("title", "Save")
+                    v.attr("data-slot", "button")
+                    v.disabled(blocked)
+                    v.on_click(.ChatDo(.Save, m.id))
+                    icon(mut v, "check", "24", "size-4")
+                }
+                if changed {
+                    v.button { v =>
+                        v.class(ROW_ICON)
+                        v.attr("type", "button")
+                        v.attr("aria-label", "Reset")
+                        v.attr("title", "Reset")
+                        v.attr("data-slot", "button")
+                        v.on_click(.ChatDo(.Undo, m.id))
+                        icon(mut v, "rotate-ccw", "24", "size-4")
+                    }
+                }
+                v.button { v =>
+                    v.class(ROW_ICON)
+                    v.attr("type", "button")
+                    v.attr("aria-label", "Cancel")
+                    v.attr("title", "Cancel")
+                    v.attr("data-slot", "button")
+                    v.on_click(.ChatDo(.Leave, m.id))
+                    icon(mut v, "x", "24", "size-4")
+                }
+            }
+        }
+        v.div { v =>
+            v.class("console-code code-block-scroll")
+            v.attr("style", "min-height: 14rem; max-height: 40rem;")
+            leaf(mut v, "div", "", count_lines(rows))
+            v.textarea { v =>
+                v.attr("id", "chat-edit")
+                v.attr("aria-label", "Edit")
+                v.attr("rows", "${std.num.max(rows, 8)}")
+                v.attr("spellcheck", "false")
+                v.prop_str("value", s.play.edit_text)
+                v.on_input(.Type(.ChatEdit))
+                v.on_keydown(.ChatKey)
+            }
+        }
+    }
+}
+
+priv fn count_lines(n: u64) -> str {
+    let out = ""
+    for i in 1..n + 1 { out.push("$i\n") }
+    out
+}

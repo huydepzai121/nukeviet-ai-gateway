@@ -1,0 +1,848 @@
+/// Channels in numbers: marking several, showing them by tag, and the names a channel gives its models upstream.
+namespace console
+
+@derive(Copy, Eq, Show)
+pub enum FlockField { Tag, Name, Models, Extra, Known, Map, Number, GroupWord, From(i64), To(i64), MapJson, MapWord, Affix, Find, Put }
+
+@derive(Copy, Eq, Show)
+pub enum FlockAct {
+    /// The two switches of the page.
+    Batch
+    Tags
+    Pick(i64)
+    PickAll
+    Clear
+    Power(bool)
+    AskTag
+    SaveTag
+    AskDrop
+    /// A tag is named by the first of its channels on the page.
+    Unfold(i64)
+    Edit(i64)
+    EditMany(i64)
+    All(i64, bool)
+    /// A priority (true) or weight typed over the old one. A tag has the number of its first channel below zero.
+    Write(i64, bool)
+    Written
+    Step(i64, bool, i64)
+    SaveEdit
+    SaveMany
+    DropModel(u64)
+    AddKnown(u64)
+    AddExtra
+    Example
+    ClearMap
+    KeepMap
+    Group(u64)
+    CopyMap
+    TidyMap
+    /// The editor of model names: its two views, and rows by their numbers.
+    View(bool)
+    Fill
+    AddRow
+    DropRow(i64)
+    /// The box on the left (true) or right of a row is typed in.
+    Cell(i64, bool)
+    Take(i64, bool, u64)
+    /// Hints beside the editor.
+    AddMissing
+    HideTargets
+    ToModels
+    ToMapping
+    /// Names for many models by one rule.
+    ManyNames
+    Way(bool)
+    Source(bool)
+    Rule(u32)
+    Sync
+    AddNames
+    /// Models that the mapping names but the channel lacks: back, as it is, or with them.
+    Anyway
+    WithMissing
+}
+
+@derive(Copy, Eq, Show)
+pub enum FlockAsk { Power(bool), Tag, Drop, All(bool), Step, Models, Known, Save }
+
+pub struct MapRow { pub id: i64 = 0, pub from: str = "", pub to: str = "" }
+
+/// The editor of model names. `json` is what gets saved.
+pub struct MapEdit {
+    pub rows: Vec<MapRow> = []
+    pub json: str = ""
+    pub raw: bool = false
+    pub word: str = ""
+    pub problem: str = ""
+    pub next: i64 = 1
+}
+
+pub struct FlockDesk {
+    pub batch: bool = false
+    pub picked: Vec<i64> = []
+    pub tags: bool = false
+    pub open: Vec<str> = []
+    /// The tag a dialog is about, and how many of its channels are on the page.
+    pub tag: str = ""
+    pub count: u64 = 0
+    pub ready: bool = false
+    pub name: str = ""
+    pub models: Vec<str> = []
+    pub text: str = ""
+    pub extra: str = ""
+    pub known: Vec<str> = []
+    pub known_word: str = ""
+    pub groups: Vec<str> = []
+    pub group_word: str = ""
+    pub mapping: str = ""
+    pub map: MapEdit = MapEdit {}
+    /// The number being typed: whose, which one, and its text.
+    pub writing: i64 = 0
+    pub first: bool = true
+    pub number: str = ""
+    pub value: i64 = 0
+    /// Names for many models: whether what users call is new, whether the models are the provider's, and the rule.
+    pub aliases: bool = false
+    pub upstream: bool = false
+    pub rule: u32 = 2
+    pub affix: str = ""
+    pub find: str = ""
+    pub put: str = ""
+    pub sync: bool = true
+    /// The list of the form while the dialog uses its place.
+    pub kept: Pick = Pick {}
+    pub asked: bool = false
+}
+
+// ── Colours by name ──────────────────────────────────────────────────────────
+
+priv const TINTS: [str; 15] = [
+    "text-warning", "text-chart-1", "text-chart-2", "text-success", "text-muted-foreground", "text-chart-1", "text-info", "text-chart-3",
+    "text-warning", "text-chart-5", "text-chart-4", "text-destructive", "text-chart-2", "text-chart-4", "text-warning",
+]
+
+/// The same name always gets the same colour.
+pub fn tint(name: str) -> str {
+    let sum: u64 = 0
+    for c in name.chars() {
+        let n = c.to_u64()
+        // Characters outside the first plane count as the two halves that browsers see.
+        sum += if n > 0xFFFF { 0xD800 + (n - 0x10000) / 1024 + 0xDC00 + (n - 0x10000) % 1024 } else { n }
+    }
+    TINTS[sum % 15].clone()
+}
+
+pub fn group_label(name: str) -> str { if name == "auto" { "Auto" } else { name.clone() } }
+
+/// `class` is one that writes in the colour "info".
+pub fn group_ink(class: str, name: str) -> str { class.replace("text-info", if name == "auto" { "text-muted-foreground" } else { tint(name) }) }
+
+// ── Channels by tag ──────────────────────────────────────────────────────────
+
+pub struct Flock { pub head: i64 = 0, pub tag: str = "", pub rows: Vec<ChannelRow> = [] }
+
+pub fn State.flocks(s: State) -> Vec<Flock> {
+    let out: Vec<Flock> = []
+    for c in s.channels {
+        let tag = (c.tag ?? "").clone()
+        let at: u64 = 0
+        while at < out.len() && out[at].tag != tag { at += 1 }
+        if at == out.len() { out.push(Flock { head: c.id, tag }) }
+        out[at].rows.push(c.clone())
+    }
+    out
+}
+
+/// The tag as one row: what its channels share, and sums of the rest. Its number is that of the first channel, below zero.
+pub fn Flock.total(f: Flock) -> ChannelRow {
+    let t = ChannelRow { id: 0 - f.head, name: f.tag.clone(), tag: .Some(f.tag.clone()), status: 2, priority: f.rows[0].priority, weight: f.rows[0].weight }
+    let time: i64 = 0
+    let groups: Vec<str> = []
+    for c in f.rows {
+        t.used_quota += c.used_quota
+        time += c.response_time
+        // Different values show as 0.
+        if c.priority != f.rows[0].priority { t.priority = 0 }
+        if c.weight != f.rows[0].weight { t.weight = 0 }
+        if c.status == 1 { t.status = 1 }
+        for g in words(c.group) { if !groups.contains(g) { groups.push(g.clone()) } }
+    }
+    t.response_time = time / f.rows.len().to_i64()
+    t.group = joined(groups, ",")
+    t
+}
+
+pub fn Flock.active(f: Flock) -> i64 {
+    let n: i64 = 0
+    for c in f.rows { if c.status == 1 { n += 1 } }
+    n
+}
+
+/// Of the channels on the page, how many are marked.
+pub fn State.marked_here(s: State) -> u64 {
+    let n: u64 = 0
+    for c in s.channels { if s.flock.picked.contains(c.id) { n += 1 } }
+    n
+}
+
+// ── The editor of model names ────────────────────────────────────────────────
+
+priv const MAP_TWICE: str = "{ \"duplicate_source_models\": "
+
+/// Names that stand on the left of more than one row.
+pub fn MapEdit.twice(m: MapEdit) -> Vec<str> {
+    let seen: Vec<str> = []
+    let out: Vec<str> = []
+    for r in m.rows {
+        let name = r.from.trim()
+        if name.is_empty() { continue }
+        if seen.contains(name) { if !out.contains(name) { out.push(name.clone()) } } else { seen.push(name.clone()) }
+    }
+    out
+}
+
+pub fn MapEdit.shown(m: MapEdit) -> Vec<MapRow> {
+    let word = std.text.ascii_lower_str(m.word.trim())
+    let out: Vec<MapRow> = []
+    for r in m.rows {
+        let fits = m.rows.len() < 6 || std.text.ascii_lower_str(r.from).contains(word) || std.text.ascii_lower_str(r.to).contains(word)
+        if fits { out.push(r.clone()) }
+    }
+    out
+}
+
+/// The pairs of a mapping, or why it is none.
+priv fn map_pairs(json: str, mut problem: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    problem = ""
+    let text = json.trim()
+    if text.is_empty() { return out }
+    if !is_json(text) { problem = "Model mapping must be valid JSON format"; return out }
+    if !text.starts_with("{") { problem = "Model mapping must be a valid JSON object"; return out }
+    let c = std.json.Cursor.new(std.bytes.of_str(text))
+    loop {
+        let .Some(f) = c.next_field() ?? .None else { break }
+        let raw = std.text.from_utf8_lossy(f.value.raw() ?? break)
+        if !raw.starts_with("\"") { problem = "Model mapping values must be strings"; return [] }
+        let key = f.key_str() ?? ""
+        let at: u64 = 0
+        while at < out.len() && out[at].0 != key { at += 1 }
+        if at < out.len() { out[at] = (key, json_string(raw)) } else { out.push((key, json_string(raw))) }
+    }
+    out
+}
+
+pub fn map_problem(json: str) -> str {
+    let problem = ""
+    let _ = map_pairs(json, mut problem)
+    problem
+}
+
+pub fn mapping_of(json: str) -> Vec<(str, str)> {
+    let problem = ""
+    map_pairs(json, mut problem)
+}
+
+/// Reads the rows from the text. Rows without a name on the left are not in it yet, so they stay.
+priv fn MapEdit.read(mut m: MapEdit) {
+    let problem = ""
+    let pairs = map_pairs(m.json, mut problem)
+    m.problem = problem.clone()
+    if !problem.is_empty() { return }
+    let rows: Vec<MapRow> = []
+    for (from, to) in pairs {
+        rows.push(MapRow { id: m.next, from: from.clone(), to: to.clone() })
+        m.next += 1
+    }
+    for r in m.rows { if r.from.trim().is_empty() { rows.push(r.clone()) } }
+    m.rows = rows
+}
+
+pub fn map_edit(json: str) -> MapEdit {
+    let m = MapEdit { json: json.clone() }
+    m.read()
+    m
+}
+
+priv fn map_json(pairs: [(str, str)]) -> str {
+    let fields: Vec<(str, str)> = []
+    for (from, to) in pairs {
+        let at: u64 = 0
+        while at < fields.len() && fields[at].0 != from { at += 1 }
+        if at < fields.len() { fields[at] = (from.clone(), json_text(to)) } else { fields.push((from.clone(), json_text(to))) }
+    }
+    if fields.is_empty() { "{}" } else { pretty_json(json_object(fields)) }
+}
+
+/// Writes the text from the rows.
+priv fn MapEdit.write(mut m: MapEdit) {
+    if !m.twice().is_empty() {
+        m.problem = "Model mapping must be valid JSON format"
+        m.json = MAP_TWICE.clone()
+        return
+    }
+    m.problem = ""
+    if m.rows.is_empty() { m.json = ""; return }
+    let pairs: Vec<(str, str)> = []
+    for r in m.rows { if !r.from.trim().is_empty() { pairs.push((r.from.trim().clone(), r.to.trim().clone())) } }
+    m.json = map_json(pairs)
+}
+
+/// The form keeps the mapping as text; the dialog about a tag reads it from the editor.
+priv fn keep_map(mut s: State) { if s.sheet is .Channel(_) { s.channel_form.mapping = s.flock.map.json.clone() } }
+
+/// Names to choose from on one side of a row: the channel's own on the left, all known ones on the right.
+pub fn State.map_choices(s: State, id: i64, left: bool) -> Vec<str> {
+    let all: Vec<str> = []
+    if s.sheet is .Channel(_) {
+        for one in s.channel_form.models { all.push(one.clone()) }
+        if !left { for one in s.desk.pick.fetched { if !all.contains(one) { all.push(one.clone()) } } }
+        if !left { for one in s.flock.known { if !all.contains(one) { all.push(one.clone()) } } }
+    }
+    let word = ""
+    for r in s.flock.map.rows { if r.id == id { word = std.text.ascii_lower_str((if left { r.from } else { r.to }).trim()) } }
+    let out: Vec<str> = []
+    for one in all { if std.text.ascii_lower_str(one).contains(word) { out.push(one.clone()) } }
+    out
+}
+
+/// Names on the left that the channel does not list, or names on the right that it does.
+pub fn State.map_missing(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for (from, _) in mapping_of(s.channel_form.mapping) { if !from.trim().is_empty() && !s.channel_form.models.contains(from.trim()) && !out.contains(from.trim()) { out.push(from.trim().clone()) } }
+    out
+}
+
+pub fn State.map_exposed(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for (_, to) in mapping_of(s.channel_form.mapping) { if s.channel_form.models.contains(to.trim()) && !out.contains(to.trim()) { out.push(to.trim().clone()) } }
+    out
+}
+
+/// `"a", "b"` as a sentence names models.
+pub fn quoted_names(names: [str]) -> str {
+    let out: Vec<str> = []
+    for one in names { out.push("\"$one\"") }
+    joined(out, ", ")
+}
+
+// ── Names by a rule ──────────────────────────────────────────────────────────
+
+pub const MAP_RULES: [str; 5] = ["Strip suffix", "Strip prefix", "Add suffix", "Add prefix", "Replace text"]
+
+pub struct Derived { pub pairs: Vec<(str, str)> = [], pub same: u64 = 0, pub taken: u64 = 0 }
+
+pub fn FlockDesk.has_rule(d: FlockDesk) -> bool { if d.rule == 4 { !d.find.is_empty() } else { !d.affix.trim().is_empty() } }
+
+pub fn FlockDesk.derive(d: FlockDesk, models: [str]) -> Derived {
+    let out = Derived {}
+    for model in models {
+        let name = model.clone()
+        match d.rule {
+            0 => for one in d.affix.split(",") { let x = one.trim(); if !x.is_empty() && model.ends_with(x) { name = model[0..model.len() - x.len()].clone(); break } },
+            1 => for one in d.affix.split(",") { let x = one.trim(); if !x.is_empty() && model.starts_with(x) { name = model[x.len()..model.len()].clone(); break } },
+            2 => name = "$model${d.affix}",
+            3 => name = "${d.affix}$model",
+            _ => if !d.find.is_empty() { name = model.replace(d.find, d.put) },
+        }
+        let made = name.trim()
+        if made.is_empty() || made == model { out.same += 1; continue }
+        let pair = if d.aliases { (made.clone(), model.clone()) } else { (model.clone(), made.clone()) }
+        let taken = false
+        for (from, _) in out.pairs { if from.clone() == pair.0 { taken = true } }
+        if taken { out.taken += 1 } else { out.pairs.push(pair) }
+    }
+    out
+}
+
+/// Adds the pairs to the form's mapping. With `sync` the new names join the channel's models and the raw ones leave.
+priv fn add_names(mut s: State, pairs: [(str, str)], sync: bool) {
+    let old = mapping_of(s.channel_form.mapping)
+    let all = old.clone()
+    for (from, to) in pairs { all.push((from.clone(), to.clone())) }
+    s.channel_form.mapping = map_json(all)
+    let raw = s.flock.map.raw
+    s.flock.map = map_edit(s.channel_form.mapping)
+    s.flock.map.raw = raw
+    if !sync { return }
+    // Pairs from before count as settled, but their raw names leave the list too, as in the original.
+    let now = mapping_of(s.channel_form.mapping)
+    let models: Vec<str> = []
+    for m in s.channel_form.models {
+        let hidden = false
+        for (_, to) in now { if to.clone() == m { hidden = true } }
+        if !hidden { models.push(m.clone()) }
+    }
+    for (from, to) in now { if !from.trim().is_empty() && !to.trim().is_empty() && !models.contains(from.trim()) { models.push(from.trim().clone()) } }
+    s.channel_form.models = models
+}
+
+/// Puts the form's list of models back after the dialog used its place.
+priv fn leave_names(mut s: State) {
+    if s.dialog == Dialog.MapAdd {
+        s.desk.pick = s.flock.kept.clone()
+        s.flock.kept = Pick {}
+    }
+}
+
+// ── What happens ─────────────────────────────────────────────────────────────
+
+/// Fills the desk with the tag that the channel `head` has.
+priv fn choose_tag(mut s: State, head: i64) -> bool {
+    let want = if head < 0 { 0 - head } else { head }
+    for f in s.flocks() {
+        if f.head == want {
+            s.flock.tag = f.tag.clone()
+            s.flock.count = f.rows.len()
+            return true
+        }
+    }
+    false
+}
+
+priv fn open_flock(mut s: State, head: i64, to: Dialog, mut cmds: web.Cmds<Msg>) {
+    if !choose_tag(mut s, head) { return }
+    s.flock.name = s.flock.tag.clone()
+    s.flock.models = []
+    s.flock.text = ""
+    s.flock.extra = ""
+    s.flock.known_word = ""
+    s.flock.groups = []
+    s.flock.group_word = ""
+    s.flock.mapping = ""
+    s.flock.map = MapEdit {}
+    s.flock.ready = false
+    s.dialog = to
+    cmds.focus_sel(if to == Dialog.FlockEdit { "#new-tag" } else { "[role=dialog]" })
+    send(mut s, .Flock(.Models), "GET", "/api/channel/tag/models?tag=${web.percent_encode(s.flock.tag)}", "", mut cmds)
+    if to == Dialog.FlockEdit { ask_known(mut s, mut cmds) }
+}
+
+priv fn ask_known(mut s: State, mut cmds: web.Cmds<Msg>) {
+    send(mut s, .Flock(.Known), "GET", "/api/channel/models", "", mut cmds)
+}
+
+priv fn picked_json(s: State) -> str {
+    let out = "["
+    for id in s.flock.picked { if out.len() > 1 { out.push(",") }; out.push("$id") }
+    out.push("]")
+    out
+}
+
+/// Sends the priority or weight, for a tag after a question.
+priv fn set_number(mut s: State, id: i64, first: bool, n: i64, mut cmds: web.Cmds<Msg>) {
+    s.flock.first = first
+    s.flock.value = std.num.max(n, if first { -999 } else { 0 })
+    let value = s.flock.value
+    if id < 0 {
+        if choose_tag(mut s, id) { s.dialog = .FlockStep }
+        return
+    }
+    for i in 0..s.channels.len() { if s.channels[i].id == id { if first { s.channels[i].priority = value } else { s.channels[i].weight = value } } }
+    s.flock.tag = ""
+    send(mut s, .Flock(.Step), "PUT", "/api/channel/", "{\"id\":$id,\"${if first { "priority" } else { "weight" }}\":$value}", mut cmds)
+}
+
+priv fn add_tag_models(mut s: State, names: [str], mut cmds: web.Cmds<Msg>) -> bool {
+    let n: u64 = 0
+    for one in names { if !s.flock.models.contains(one) { s.flock.models.push(one.clone()); n += 1 } }
+    let text = if n == 0 { "No new models to add" } else { s.say("Added {{count}} model(s)", [("count", "$n")]) }
+    toast(mut s, n > 0, text, mut cmds)
+    n > 0
+}
+
+priv fn save_flock(mut s: State, many: bool, mut cmds: web.Cmds<Msg>) {
+    if s.busy { return }
+    let mapping = if many { s.flock.map.json.trim().clone() } else { s.flock.mapping.trim().clone() }
+    if !mapping.is_empty() && !is_json(mapping) { toast(mut s, false, "Model mapping must be valid JSON", mut cmds); return }
+    let models = if many { joined(clean_names(s.flock.text.split(",")), ",") } else { joined(s.flock.models, ",") }
+    let fields: Vec<(str, str)> = [("tag", json_text(s.flock.tag))]
+    if s.flock.name.trim() != s.flock.tag { fields.push(("new_tag", json_text(s.flock.name.trim()))) }
+    if !mapping.is_empty() { fields.push(("model_mapping", json_text(mapping))) }
+    if !models.is_empty() { fields.push(("models", json_text(models))) }
+    if !s.flock.groups.is_empty() { fields.push(("groups", json_text(joined(s.flock.groups, ",")))) }
+    if fields.len() == 1 { toast(mut s, false, if many { "No changes made" } else { "No changes to save" }, mut cmds); return }
+    s.busy = true
+    send(mut s, .Flock(.Save), "PUT", "/api/channel/tag", json_object(fields), mut cmds)
+}
+
+pub fn flock_act(mut s: State, act: FlockAct, mut cmds: web.Cmds<Msg>) {
+    match act {
+        // A few choices leave their menu open.
+        .Group(_) => {},
+        _ => s.menu = .None,
+    }
+    match act {
+        .Batch => {
+            s.flock.batch = !s.flock.batch
+            s.flock.picked = []
+        }
+        .Tags => {
+            s.flock.tags = !s.flock.tags
+            s.flock.open = []
+            s.flock.picked = []
+            cmds.storage_set("enable-tag-mode", "${s.flock.tags}")
+            s.channels = []
+            reload_first(mut s, mut cmds)
+        }
+        .Pick(id) => {
+            let left: Vec<i64> = []
+            for one in s.flock.picked { if one != id { left.push(one) } }
+            if left.len() == s.flock.picked.len() { left.push(id) }
+            s.flock.picked = left
+        }
+        .PickAll => {
+            let all = s.marked_here() == s.channels.len()
+            s.flock.picked = []
+            if !all { for c in s.channels { s.flock.picked.push(c.id) } }
+        }
+        .Clear => s.flock.picked = [],
+        .Power(on) => if !s.busy && !s.flock.picked.is_empty() {
+            s.busy = true
+            send(mut s, .Flock(.Power(on)), "POST", "/api/channel/status/batch", "{\"ids\":${picked_json(s)},\"status\":${if on { "1" } else { "2" }}}", mut cmds)
+        },
+        .AskTag => {
+            s.flock.name = ""
+            s.dialog = .FlockTag
+            cmds.focus_sel("#flock-tag")
+        }
+        .SaveTag => {
+            cmds.prevent_default()
+            if s.busy { return }
+            s.busy = true
+            send(mut s, .Flock(.Tag), "POST", "/api/channel/batch/tag", "{\"ids\":${picked_json(s)},\"tag\":${if s.flock.name.trim().is_empty() { "null" } else { json_text(s.flock.name.trim()) }}}", mut cmds)
+        }
+        .AskDrop => {
+            s.dialog = .FlockDrop
+            cmds.focus_sel("[role=dialog]")
+        }
+        .Unfold(head) => for f in s.flocks() {
+            if f.head != head { continue }
+            let left: Vec<str> = []
+            for one in s.flock.open { if one != f.tag { left.push(one.clone()) } }
+            if left.len() == s.flock.open.len() { left.push(f.tag.clone()) }
+            s.flock.open = left
+        },
+        .Edit(head) => open_flock(mut s, head, .FlockEdit, mut cmds),
+        .EditMany(head) => open_flock(mut s, head, .FlockMany, mut cmds),
+        .All(head, on) => if choose_tag(mut s, head) {
+            send(mut s, .Flock(.All(on)), "POST", if on { "/api/channel/tag/enabled" } else { "/api/channel/tag/disabled" }, "{\"tag\":${json_text(s.flock.tag)}}", mut cmds)
+        },
+        .Write(id, first) => {
+            let n: i64 = 0
+            for c in s.channels { if c.id == id { n = if first { c.priority } else { c.weight } } }
+            for f in s.flocks() { if 0 - f.head == id { let t = f.total(); n = if first { t.priority } else { t.weight } } }
+            s.flock.writing = id
+            s.flock.first = first
+            s.flock.number = "$n"
+            s.flock.value = n
+            cmds.focus_sel("#spinner-input")
+        }
+        .Written => {
+            cmds.prevent_default()
+            let id = s.flock.writing
+            if id == 0 { return }
+            s.flock.writing = 0
+            let n = std.num.parse_i64(s.flock.number.trim()) ?? return
+            if n != s.flock.value { set_number(mut s, id, s.flock.first, n, mut cmds) }
+        }
+        .Step(id, first, n) => set_number(mut s, id, first, n, mut cmds),
+        .SaveEdit => save_flock(mut s, false, mut cmds),
+        .SaveMany => save_flock(mut s, true, mut cmds),
+        .DropModel(i) => if i < s.flock.models.len() { let _ = try s.flock.models.remove(i) },
+        .AddKnown(i) => {
+            let list = s.known_left()
+            if i < list.len() {
+                s.flock.models.push(list[i].clone())
+                s.flock.known_word = ""
+            }
+        }
+        .AddExtra => {
+            let names = clean_names(s.flock.extra.split(","))
+            if !names.is_empty() && add_tag_models(mut s, names, mut cmds) { s.flock.extra = "" }
+        }
+        .Example => s.flock.mapping = pretty_json("{\"gpt-3.5-turbo\":\"gpt-3.5-turbo-0125\"}"),
+        .ClearMap => s.flock.mapping = "{}",
+        .KeepMap => s.flock.mapping = "",
+        .Group(i) => {
+            let all = s.group_choices()
+            if i >= all.len() { return }
+            let left: Vec<str> = []
+            for one in s.flock.groups { if one != all[i] { left.push(one.clone()) } }
+            if left.len() == s.flock.groups.len() { left.push(all[i].clone()) }
+            s.flock.groups = left
+        }
+        .CopyMap => {
+            cmds.clipboard_write(if s.dialog == Dialog.FlockEdit { s.flock.mapping } else { s.flock.map.json })
+            s.copied = 1
+            cmds.timeout(TIMER_COPIED, 2000)
+        }
+        .TidyMap => if s.dialog == Dialog.FlockEdit {
+            if is_json(s.flock.mapping) { s.flock.mapping = pretty_json(s.flock.mapping) }
+        } else if is_json(s.flock.map.json) {
+            s.flock.map.json = pretty_json(s.flock.map.json)
+            keep_map(mut s)
+        },
+        .View(raw) => {
+            if raw == s.flock.map.raw { return }
+            if raw { if s.flock.map.twice().is_empty() { s.flock.map.write() } } else { s.flock.map.read() }
+            s.flock.map.raw = raw
+            keep_map(mut s)
+        }
+        .Fill => {
+            s.flock.map.json = pretty_json("{\"gpt-3.5-turbo\":\"gpt-3.5-turbo-0125\"}")
+            s.flock.map.read()
+            keep_map(mut s)
+        }
+        .AddRow => {
+            let id = s.flock.map.next
+            s.flock.map.next += 1
+            s.flock.map.rows.push(MapRow { id })
+            s.flock.map.write()
+            keep_map(mut s)
+            cmds.focus_sel("#map-from-$id")
+        }
+        .DropRow(id) => {
+            let left: Vec<MapRow> = []
+            for r in s.flock.map.rows { if r.id != id { left.push(r.clone()) } }
+            s.flock.map.rows = left
+            s.flock.map.write()
+            keep_map(mut s)
+        }
+        .Cell(id, left) => show_choices(mut s, .MapCell(id, left), mut cmds),
+        .Take(id, left, i) => {
+            let list = s.map_choices(id, left)
+            if i < list.len() { write_row(mut s, id, left, list[i].clone()) }
+        }
+        .AddMissing => for one in s.map_missing() { s.channel_form.models.push(one.clone()) },
+        .HideTargets => {
+            let gone = s.map_exposed()
+            let left: Vec<str> = []
+            for one in s.channel_form.models { if !gone.contains(one) { left.push(one.clone()) } }
+            s.channel_form.models = left
+        }
+        .ToModels => s.channel_form.tab = 0,
+        .ToMapping => s.channel_form.tab = 1,
+        .ManyNames => {
+            s.flock.kept = s.desk.pick.clone()
+            s.flock.upstream = s.desk.pick.inside && !s.desk.pick.fetched.is_empty()
+            s.flock.sync = true
+            s.flock.aliases = s.flock.upstream
+            s.flock.rule = if s.flock.aliases { 0 } else { 2 }
+            s.flock.affix = ""
+            s.flock.find = ""
+            s.flock.put = ""
+            fill_names(mut s)
+            s.dialog = .MapAdd
+            cmds.focus_sel("[role=dialog][aria-label=\"Batch add mappings\"]")
+        }
+        .Way(aliases) => if aliases != s.flock.aliases {
+            s.flock.aliases = aliases
+            s.flock.rule = if aliases { 0 } else { 2 }
+            s.flock.affix = ""
+            s.flock.find = ""
+            s.flock.put = ""
+        },
+        .Source(up) => if up != s.flock.upstream {
+            s.flock.upstream = up
+            fill_names(mut s)
+        },
+        .Rule(n) => {
+            s.flock.rule = n
+            s.flock.affix = ""
+        }
+        .Sync => s.flock.sync = !s.flock.sync,
+        .AddNames => {
+            let made = s.flock.derive(s.desk.pick.picked)
+            if made.pairs.is_empty() || !s.flock.has_rule() { return }
+            let sync = s.flock.aliases && s.flock.sync
+            leave_names(mut s)
+            s.dialog = .None
+            add_names(mut s, made.pairs, sync)
+        }
+        .Anyway => {
+            s.dialog = .None
+            s.flock.asked = true
+            save_channel(mut s, mut cmds)
+        }
+        .WithMissing => {
+            for one in s.map_missing() { s.channel_form.models.push(one.clone()) }
+            s.dialog = .None
+            s.flock.asked = true
+            save_channel(mut s, mut cmds)
+        }
+    }
+}
+
+priv fn fill_names(mut s: State) {
+    let names = if s.flock.upstream { s.flock.kept.fetched.clone() } else { s.channel_form.models.clone() }
+    s.desk.pick = Pick { ready: true, compares: false, fetched: names }
+}
+
+priv fn write_row(mut s: State, id: i64, left: bool, text: str) {
+    for i in 0..s.flock.map.rows.len() { if s.flock.map.rows[i].id == id { if left { s.flock.map.rows[i].from = text.clone() } else { s.flock.map.rows[i].to = text.clone() } } }
+    s.flock.map.write()
+    keep_map(mut s)
+}
+
+/// The groups a tag can get: those there are, and those already chosen.
+pub fn State.group_choices(s: State) -> Vec<str> {
+    let out = s.groups.clone()
+    for one in s.flock.groups { if !out.contains(one) { out.push(one.clone()) } }
+    out
+}
+
+/// The known models that the tag's list lacks and the search matches.
+pub fn State.known_left(s: State) -> Vec<str> {
+    let word = std.text.ascii_lower_str(s.flock.known_word.trim())
+    let out: Vec<str> = []
+    for one in s.flock.known { if !s.flock.models.contains(one) && std.text.ascii_lower_str(one).contains(word) { out.push(one.clone()) } }
+    out
+}
+
+/// Opens the list under a box that is typed in.
+priv fn show_choices(mut s: State, m: Menu, mut cmds: web.Cmds<Msg>) {
+    // Rows move when a warning comes or goes, so the place is measured again each time.
+    if s.menu != m { s.anchor = Anchor {} }
+    s.menu = m
+    cmds.measure(MEASURE_ID, menu_selector(m, s.mobile))
+}
+
+pub fn flock_typed(mut s: State, field: FlockField, move text: str, mut cmds: web.Cmds<Msg>) {
+    match field {
+        .Tag | .Name => s.flock.name = text,
+        .Models => s.flock.text = text,
+        .Extra => s.flock.extra = text,
+        .Known => {
+            s.flock.known_word = text
+            show_choices(mut s, .FlockKnown, mut cmds)
+        }
+        .GroupWord => {
+            s.flock.group_word = text
+            show_choices(mut s, .FlockGroups, mut cmds)
+        }
+        .Map => s.flock.mapping = text,
+        .Number => s.flock.number = text,
+        .From(id) => {
+            write_row(mut s, id, true, text)
+            show_choices(mut s, .MapCell(id, true), mut cmds)
+        }
+        .To(id) => {
+            write_row(mut s, id, false, text)
+            show_choices(mut s, .MapCell(id, false), mut cmds)
+        }
+        .MapJson => {
+            s.flock.map.json = text
+            s.flock.map.read()
+            keep_map(mut s)
+        }
+        .MapWord => s.flock.map.word = text,
+        .Affix => s.flock.affix = text,
+        .Find => s.flock.find = text,
+        .Put => s.flock.put = text,
+    }
+}
+
+pub fn FlockDesk.typed(d: FlockDesk, field: FlockField) -> str {
+    match field {
+        .Tag | .Name => d.name.clone(),
+        .Models => d.text.clone(),
+        .Extra => d.extra.clone(),
+        .Known => d.known_word.clone(),
+        .GroupWord => d.group_word.clone(),
+        .Map => d.mapping.clone(),
+        .Number => d.number.clone(),
+        .From(id) => { for r in d.map.rows { if r.id == id { return r.from.clone() } }; "" }
+        .To(id) => { for r in d.map.rows { if r.id == id { return r.to.clone() } }; "" }
+        .MapJson => d.map.json.clone(),
+        .MapWord => d.map.word.clone(),
+        .Affix => d.affix.clone(),
+        .Find => d.find.clone(),
+        .Put => d.put.clone(),
+    }
+}
+
+pub fn flock_answer(mut s: State, ask: FlockAsk, r: Reply, body: str, mut cmds: web.Cmds<Msg>) {
+    match ask {
+        .Models => {
+            s.flock.ready = true
+            if !r.success { toast(mut s, false, r.message, mut cmds); return }
+            s.flock.text = json_string(raw_part(body, "data"))
+            s.flock.models = clean_names(s.flock.text.split(","))
+        }
+        .Known => {
+            s.flock.known = []
+            for one in json_items(raw_part(body, "data")) { s.flock.known.push(bag(one).text("id")) }
+        }
+        .Power(on) => {
+            s.busy = false
+            if !r.success { toast(mut s, false, r.message, mut cmds); return }
+            let n = (std.json.decode<CountReply>(body) ?? CountReply {}).data
+            let left = s.flock.picked.len().to_i64() - n
+            let text = if left > 0 {
+                s.say(if on { "{{count}} channel(s) failed to enable" } else { "{{count}} channel(s) failed to disable" }, [("count", "$left")])
+            } else {
+                s.say(if on { "{{count}} channel(s) enabled" } else { "{{count}} channel(s) disabled" }, [("count", "$n")])
+            }
+            toast(mut s, left <= 0, text, mut cmds)
+            s.flock.picked = []
+            load(mut s, mut cmds)
+        }
+        .Tag => if worked(mut s, r, "Tag set successfully", mut cmds) {
+            s.dialog = .None
+            s.flock.picked = []
+            load(mut s, mut cmds)
+        },
+        .Drop => {
+            let n = (std.json.decode<CountReply>(body) ?? CountReply {}).data
+            if worked(mut s, r, s.say("{{count}} channel(s) deleted", [("count", "$n")]), mut cmds) {
+                s.dialog = .None
+                s.flock.picked = []
+                load(mut s, mut cmds)
+            }
+        }
+        .All(on) => {
+            let text = s.say(if on { "Enabled all channels with tag: {{tag}}" } else { "Disabled all channels with tag: {{tag}}" }, [("tag", s.flock.tag.clone())])
+            if worked(mut s, r, text, mut cmds) { load(mut s, mut cmds) }
+        }
+        .Step => {
+            let of = if s.flock.first { "Priority" } else { "Weight" }
+            let text = if s.flock.tag.is_empty() {
+                s.say("{{field}} updated to {{value}}", [("field", of), ("value", "${s.flock.value}")])
+            } else {
+                s.say("{{field}} updated to {{value}} for tag: {{tag}}", [("field", of), ("value", "${s.flock.value}"), ("tag", s.flock.tag.clone())])
+            }
+            if s.dialog == Dialog.FlockStep { s.dialog = .None }
+            let _ = worked(mut s, r, text, mut cmds)
+            load(mut s, mut cmds)
+        }
+        .Save => if worked(mut s, r, "Tag updated successfully", mut cmds) {
+            s.dialog = .None
+            load(mut s, mut cmds)
+        },
+    }
+}
+
+test "the rows of the mapping and its text follow each other" {
+    let m = map_edit("{\"a\":\"b\",\"c\":\"d\"}")
+    assert m.rows.len() == 2 && m.rows[1].to == "d"
+    m.rows.push(MapRow { id: 9 })
+    m.write()
+    assert mapping_of(m.json).len() == 2
+    m.rows[2].from = "a"
+    m.write()
+    assert m.twice().len() == 1 && !is_json(m.json)
+    let bad = map_edit("{\"a\":1}")
+    assert bad.problem == "Model mapping values must be strings"
+}
+
+test "names by a rule" {
+    let d = FlockDesk { rule: 0, affix: "-all, -x", aliases: true }
+    let got = d.derive(["gpt-4o-all", "gpt-4o-x", "plain"])
+    assert got.pairs.len() == 1 && got.pairs[0].0 == "gpt-4o" && got.taken == 1 && got.same == 1
+    let e = FlockDesk { rule: 4, find: ".", put: "-" }
+    assert e.derive(["claude-3.5"]).pairs[0].1 == "claude-3-5"
+}
+
+test "colours follow the name" {
+    assert tint("default") == "text-info" && tint("vip") == "text-chart-1" && tint("svip") == "text-warning"
+}

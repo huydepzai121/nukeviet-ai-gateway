@@ -1,0 +1,1026 @@
+/// Reads the source of a plugin into a tree. Classes, generators, async functions, labels, getters and imports are refused.
+namespace js
+
+/// A text the program or the machine knows by number. `units` is its length as JavaScript counts it.
+pub struct Text { pub text: str, pub units: u64, pub atom: u64 }
+
+pub const NONE: u64 = 0xffff_ffff
+
+/// Every text there is; those used as names are kept once and are called atoms.
+pub struct Texts { pub all: Vec<Text>, known: Map<str, u64>, pub bytes: u64 }
+
+/// The texts that the machine itself needs, in the order of the `A_` numbers.
+priv const FIRST: [str; 25] = ["", "length", "undefined", "null", "true", "false", "this", "arguments", "message", "name", "prototype", "constructor", "stack", "index", "input", "groups", "lastIndex", "source", "flags", "size", "[object Object]", ",", "global", "cause", "meta"]
+pub const A_EMPTY: u64 = 0
+pub const A_LENGTH: u64 = 1
+pub const A_UNDEFINED: u64 = 2
+pub const A_NULL: u64 = 3
+pub const A_TRUE: u64 = 4
+pub const A_FALSE: u64 = 5
+pub const A_THIS: u64 = 6
+pub const A_ARGUMENTS: u64 = 7
+pub const A_MESSAGE: u64 = 8
+pub const A_NAME: u64 = 9
+pub const A_PROTOTYPE: u64 = 10
+pub const A_CONSTRUCTOR: u64 = 11
+pub const A_STACK: u64 = 12
+pub const A_INDEX: u64 = 13
+pub const A_INPUT: u64 = 14
+pub const A_GROUPS: u64 = 15
+pub const A_LAST_INDEX: u64 = 16
+pub const A_SOURCE: u64 = 17
+pub const A_FLAGS: u64 = 18
+pub const A_SIZE: u64 = 19
+pub const A_OBJECT: u64 = 20
+pub const A_COMMA: u64 = 21
+pub const A_GLOBAL: u64 = 22
+
+pub fn units_of(t: str) -> u64 {
+    let n: u64 = 0
+    for b in std.bytes.of_str(t) { if b < 0x80 || b >= 0xc0 { n += 1; if b >= 0xf0 { n += 1 } } }
+    n
+}
+
+pub fn Texts.new() -> Texts {
+    let t = Texts { all: [], known: Map.new(), bytes: 0 }
+    for name in FIRST { let _ = t.atom(name) }
+    t
+}
+
+pub fn Texts.add(mut t: Texts, move text: str) -> u64 {
+    let units = units_of(text)
+    t.bytes += text.len() + 40
+    t.all.push(Text { text, units, atom: NONE })
+    t.all.len() - 1
+}
+
+pub fn Texts.atom(mut t: Texts, text: str) -> u64 {
+    if t.known.get_view(text) is .Some(id) { return id + 0 }
+    let id = t.add(text.clone())
+    t.all[id].atom = id
+    t.known.insert(text.clone(), id)
+    id
+}
+
+/// The atom of a text that is there already.
+pub fn Texts.name_of(mut t: Texts, id: u64) -> u64 {
+    if t.all[id].atom != NONE { return t.all[id].atom }
+    if t.known.get_view(t.all[id].text) is .Some(known) {
+        let a = known + 0
+        t.all[id].atom = a
+        return a
+    }
+    t.all[id].atom = id
+    t.known.insert(t.all[id].text.clone(), id)
+    id
+}
+
+// ── Words of the source ──────────────────────────────────────────────────────
+
+@derive(Copy, Eq, Show)
+priv enum Sort { Num, Str, Word, Sign, Regex, Tick, Chunk, Tock, End }
+
+@derive(Copy)
+priv struct Token { sort: Sort, text: u64 = 0, num: f64 = 0.0, at: u64 = 0, fresh: bool = false, more: u64 = 0 }
+
+pub struct BadSource { pub message: str, pub line: u64, pub column: u64 }
+
+priv struct Scan { src: Vec<u8>, at: u64, out: Vec<Token>, texts: Texts, braces: Vec<bool>, fresh: bool }
+
+priv const SIGNS: [str; 57] = [">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=", "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>", "**", "{", "}", "(", ")", "[", "]", ";", ",", "<", ">", "+", "-", "*", "/", "%", "&", "|", "^", "!", "~", "?", ":", "=", "."]
+
+pub fn bad_at(src: Vec<u8>, at: u64, move message: str) -> BadSource {
+    let line: u64 = 1
+    let column: u64 = 1
+    for i in 0..at { if i < src.len() { if src[i] == '\n' { line += 1; column = 1 } else { column += 1 } } }
+    BadSource { message, line, column }
+}
+
+priv fn Scan.bad(s: Scan, message: str) -> BadSource { bad_at(s.src, s.at, message.clone()) }
+priv fn Scan.byte(s: Scan, n: u64) -> u8 { if s.at + n < s.src.len() { s.src[s.at + n] } else { 0 } }
+priv fn word_start(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '_' || b == '$' || b >= 0x80 }
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn Scan.push(mut s: Scan, move t: Token) {
+    let one = t
+    one.fresh = s.fresh
+    s.fresh = false
+    s.out.push(one)
+}
+
+/// Whether a slash here divides, going by what stands before it.
+priv fn Scan.divides(s: Scan) -> bool {
+    if s.out.is_empty() { return false }
+    let t = s.out[s.out.len() - 1]
+    match t.sort {
+        .Num | .Str | .Regex | .Tock => true,
+        .Word => match s.texts.all[t.text].text { "return" | "typeof" | "case" | "in" | "of" | "delete" | "void" | "throw" | "new" | "else" | "do" | "instanceof" => false, _ => true },
+        .Sign => match s.texts.all[t.text].text { ")" | "]" | "}" | "++" | "--" => true, _ => false },
+        _ => false,
+    }
+}
+
+priv fn Scan.escape(mut s: Scan, mut out: str) fails { BadSource } {
+    let c = s.byte(0)
+    s.at += 1
+    match c {
+        'n' => out.push("\n"),
+        't' => out.push("\t"),
+        'r' => out.push("\r"),
+        'b' => std.text.push_scalar(mut out, 8),
+        'f' => std.text.push_scalar(mut out, 12),
+        'v' => std.text.push_scalar(mut out, 11),
+        '0' => std.text.push_scalar(mut out, 0),
+        '\n' => {}
+        '\r' => { if s.byte(0) == '\n' { s.at += 1 } }
+        'x' | 'u' => {
+            let v: u32 = 0
+            if c == 'u' && s.byte(0) == '{' {
+                s.at += 1
+                while s.byte(0) != '}' {
+                    let d = hex_of(s.byte(0).to_u32())
+                    if d == 99 || v > 0x10ffff { fail s.bad("Invalid Unicode escape sequence") }
+                    v = v * 16 + d
+                    s.at += 1
+                }
+                s.at += 1
+            } else {
+                v = s.hex(if c == 'x' { 2 } else { 4 })?
+                if v >= 0xd800 && v < 0xdc00 && s.byte(0) == '\\' && s.byte(1) == 'u' {
+                    s.at += 2
+                    let low = s.hex(4)?
+                    v = 0x10000 + (v - 0xd800) * 0x400 + (low % 0x400)
+                }
+            }
+            out.push(char_text(v))
+        }
+        _ => {
+            s.at -= 1
+            let (v, n) = char_at(s.src, s.at)
+            s.at += n
+            out.push(char_text(v))
+        }
+    }
+}
+
+priv fn Scan.hex(mut s: Scan, n: u64) -> u32 fails { BadSource } {
+    let v: u32 = 0
+    for i in 0..n {
+        let d = hex_of(s.byte(i).to_u32())
+        if d == 99 { fail s.bad("Invalid hexadecimal escape sequence") }
+        v = v * 16 + d
+    }
+    s.at += n
+    v
+}
+
+/// The text between two marks of a template.
+priv fn Scan.chunk(mut s: Scan) fails { BadSource } {
+    let at = s.at
+    let out = ""
+    let from = s.at
+    loop {
+        if s.at >= s.src.len() { fail s.bad("Unterminated template literal") }
+        let c = s.byte(0)
+        if c == '`' || c == '\\' || (c == '$' && s.byte(1) == '{') {
+            out.push(std.text.from_utf8_lossy(s.src.view_of()[from..s.at]))
+            if c == '\\' { s.at += 1; s.escape(mut out)?; from = s.at; continue }
+            let id = s.texts.add(move out)
+            s.push(Token { sort: .Chunk, text: id, at })
+            if c == '`' { s.at += 1; s.push(Token { sort: .Tock, at: s.at }) } else { s.at += 2; s.braces.push(true) }
+            return
+        }
+        s.at += 1
+    }
+}
+
+priv fn Scan.number(mut s: Scan) fails { BadSource } {
+    let at = s.at
+    let base: f64 = 0.0
+    let mark = s.byte(1) | 32
+    if s.byte(0) == '0' && (mark == 'x' || mark == 'b' || mark == 'o') {
+        base = if mark == 'x' { 16.0 } else if mark == 'b' { 2.0 } else { 8.0 }
+        s.at += 2
+        let v: f64 = 0.0
+        while hex_of(s.byte(0).to_u32()) != 99 || s.byte(0) == '_' { if s.byte(0) != '_' { v = v * base + hex_of(s.byte(0).to_u32()).to_f64() }; s.at += 1 }
+        s.push(Token { sort: .Num, num: v, at })
+        return
+    }
+    let text = ""
+    while is_digit(s.byte(0)) || s.byte(0) == '.' || s.byte(0) == '_' || (s.byte(0) | 32) == 'e' || ((s.byte(0) == '-' || s.byte(0) == '+') && (s.src[s.at - 1] | 32) == 'e' && s.at > at) {
+        if s.byte(0) != '_' { std.text.push_scalar(mut text, s.byte(0).to_u32()) }
+        s.at += 1
+    }
+    let .Some(v) = number_in(text) else { fail s.bad("Invalid number") }
+    if word_start(s.byte(0)) { fail s.bad("Invalid or unexpected token") }
+    s.push(Token { sort: .Num, num: v, at })
+}
+
+/// A decimal number as JavaScript writes it, which may begin or end with its point.
+pub fn number_in(text: str) -> Option<f64> {
+    let t = text.clone()
+    if t.starts_with(".") { t = "0$t" }
+    if t.ends_with(".") { t = t.replace(".", "") }
+    t = t.replace(".e", "e").replace(".E", "e")
+    if t.is_empty() || !is_digit(t.byte(t.len() - 1)) || !is_digit(t.byte(0)) { return .None }
+    (try std.num.parse_f64(t)).ok()
+}
+
+priv fn Scan.run(mut s: Scan) fails { BadSource } {
+    loop {
+        let c = s.byte(0)
+        if s.at >= s.src.len() { break }
+        if c == '\n' { s.fresh = true; s.at += 1; continue }
+        if c == ' ' || c == '\t' || c == '\r' { s.at += 1; continue }
+        if c == 0xef && s.byte(1) == 0xbb && s.byte(2) == 0xbf { s.at += 3; continue }
+        if c == '/' && s.byte(1) == '/' { while s.at < s.src.len() && s.byte(0) != '\n' { s.at += 1 }; continue }
+        if c == '/' && s.byte(1) == '*' {
+            s.at += 2
+            while s.at < s.src.len() && !(s.byte(0) == '*' && s.byte(1) == '/') { if s.byte(0) == '\n' { s.fresh = true }; s.at += 1 }
+            s.at += 2
+            continue
+        }
+        let at = s.at
+        if is_digit(c) || (c == '.' && is_digit(s.byte(1))) { s.number()?; continue }
+        if word_start(c) {
+            while word_start(s.byte(0)) || is_digit(s.byte(0)) { s.at += 1 }
+            let id = s.texts.atom(std.text.from_utf8_lossy(s.src.view_of()[at..s.at]))
+            s.push(Token { sort: .Word, text: id, at })
+            continue
+        }
+        if c == '"' || c == '\'' {
+            let out = ""
+            s.at += 1
+            let from = s.at
+            loop {
+                let b = s.byte(0)
+                if s.at >= s.src.len() || b == '\n' { fail s.bad("Invalid or unexpected token") }
+                if b != c && b != '\\' { s.at += 1; continue }
+                out.push(std.text.from_utf8_lossy(s.src.view_of()[from..s.at]))
+                s.at += 1
+                if b == c { break }
+                s.escape(mut out)?
+                from = s.at
+            }
+            let id = s.texts.atom(out)
+            s.push(Token { sort: .Str, text: id, at })
+            continue
+        }
+        if c == '`' { s.push(Token { sort: .Tick, at }); s.at += 1; s.chunk()?; continue }
+        if c == '/' && !s.divides() {
+            let inside = false
+            s.at += 1
+            loop {
+                let b = s.byte(0)
+                if s.at >= s.src.len() || b == '\n' { fail s.bad("Invalid regular expression: missing /") }
+                if b == '\\' { s.at += 2; continue }
+                if b == '[' { inside = true }
+                if b == ']' { inside = false }
+                if b == '/' && !inside { break }
+                s.at += 1
+            }
+            let body = std.text.from_utf8_lossy(s.src.view_of()[at + 1..s.at])
+            s.at += 1
+            let from = s.at
+            while word_start(s.byte(0)) { s.at += 1 }
+            let marks = std.text.from_utf8_lossy(s.src.view_of()[from..s.at])
+            match try Pattern.read(body, marks) { .Ok(_) => {}, .Err(e) => { s.at = at; fail s.bad(e.message) } }
+            let a = s.texts.atom(body)
+            let b = s.texts.atom(marks)
+            s.push(Token { sort: .Regex, text: a, more: b, at })
+            continue
+        }
+        if c == '{' { s.braces.push(false) }
+        if c == '}' {
+            let ends = (try s.braces.pop()).ok() ?? false
+            if ends { s.at += 1; s.chunk()?; continue }
+        }
+        let found = ""
+        for sign in SIGNS {
+            if s.byte(0) == sign.byte(0) && (sign.len() < 2 || s.byte(1) == sign.byte(1)) && (sign.len() < 3 || s.byte(2) == sign.byte(2)) && (sign.len() < 4 || s.byte(3) == sign.byte(3)) { found = sign.clone(); break }
+        }
+        if found == "?." && is_digit(s.byte(2)) { found = "?" }
+        if found.is_empty() { fail s.bad("Invalid or unexpected token") }
+        s.at += found.len()
+        let id = s.texts.atom(found)
+        s.push(Token { sort: .Sign, text: id, at })
+    }
+    let at = s.at
+    s.push(Token { sort: .End, at })
+}
+
+// ── The tree ─────────────────────────────────────────────────────────────────
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Num, Str, Tpl, Name, Array, Hole, Spread, Object, Prop, Regex, Func, Unary, Update, Binary, And, Or, Nullish, Set, SetAs, SetIf, Cond, Call, New, Member, Index, Chain, Seq,
+    Var, Decl, Function, Return, If, For, ForIn, ForOf, While, DoWhile, Break, Continue, Throw, Try, Switch, Case, Block, Expr, Empty,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Sum { Add, Sub, Mul, Div, Mod, Pow, Shl, Shr, UShr, BitAnd, BitOr, BitXor, Eq, Ne, Same, Differs, Lt, Gt, Le, Ge, In, InstanceOf, Not, Neg, Plus, BitNot, TypeOf, Void, Delete, And, Or, Nullish }
+
+/// One part of the tree. What `a`, `b`, `c`, `d` and `list` hold depends on the kind.
+pub struct Node { pub kind: Kind, pub op: Sum = .Add, pub a: u64 = NONE, pub b: u64 = NONE, pub c: u64 = NONE, pub d: u64 = NONE, pub num: f64 = 0.0, pub flag: bool = false, pub list: Vec<u64> = [], pub at: u64 = 0 }
+
+pub struct Program { pub nodes: Vec<Node>, pub top: u64, pub exports: Vec<(u64, u64)>, pub src: Vec<u8>, pub has_arguments: bool }
+
+priv struct Parser { toks: Vec<Token>, i: u64, nodes: Vec<Node>, texts: Texts, src: Vec<u8>, vars: Vec<Vec<u64>>, exports: Vec<(u64, u64)>, no_in: bool, deep: u64 }
+
+/// Reads a module. The texts of the source go to the machine that will run it.
+pub fn read(source: str) -> (Program, Texts) fails { BadSource } {
+    let s = Scan { src: std.bytes.of_str(source), at: 0, out: [], texts: Texts.new(), braces: [], fresh: true }
+    s.run()?
+    let Scan { src, out, texts, .. } = s
+    let p = Parser { toks: out, i: 0, nodes: [], texts, src, vars: [[]], exports: [], no_in: false, deep: 0 }
+    let list: Vec<u64> = []
+    while p.tok().sort != .End { let n = p.statement(true)?; list.push(n) }
+    let top = p.block_of(move list)
+    let Parser { nodes, texts, src, exports, .. } = p
+    let has_arguments = false
+    for n in nodes { if n.kind == .Name && n.a == A_ARGUMENTS { has_arguments = true } }
+    (Program { nodes, top, exports, src, has_arguments }, texts)
+}
+
+priv fn Parser.tok(p: Parser) -> Token { p.toks[p.i] }
+priv fn Parser.ahead(p: Parser, n: u64) -> Token { p.toks[std.num.min(p.i + n, p.toks.len() - 1)] }
+priv fn Parser.text(p: Parser, t: Token) -> str { p.texts.all[t.text].text.clone() }
+priv fn Parser.is_sign(p: Parser, sign: str) -> bool { let t = p.tok(); t.sort == .Sign && p.texts.all[t.text].text == sign }
+priv fn Parser.is_word(p: Parser, word: str) -> bool { let t = p.tok(); t.sort == .Word && p.texts.all[t.text].text == word }
+priv fn Parser.bad(p: Parser, message: str) -> BadSource { bad_at(p.src, p.tok().at, message.clone()) }
+
+priv fn Parser.unexpected(p: Parser) -> BadSource {
+    let t = p.tok()
+    match t.sort {
+        .End => p.bad("Unexpected end of input"),
+        .Word | .Sign => p.bad("Unexpected token '${p.text(t)}'"),
+        _ => p.bad("Invalid or unexpected token"),
+    }
+}
+
+priv fn Parser.eat(mut p: Parser, sign: str) -> bool { if p.is_sign(sign) { p.i += 1; true } else { false } }
+priv fn Parser.eat_word(mut p: Parser, word: str) -> bool { if p.is_word(word) { p.i += 1; true } else { false } }
+priv fn Parser.need(mut p: Parser, sign: str) fails { BadSource } { if !p.eat(sign) { fail p.unexpected() } }
+
+priv fn Parser.add(mut p: Parser, move n: Node) -> u64 { p.nodes.push(n); p.nodes.len() - 1 }
+
+priv fn Parser.end_statement(mut p: Parser) fails { BadSource } {
+    if p.eat(";") || p.is_sign("}") || p.tok().sort == .End || p.tok().fresh { return }
+    fail p.unexpected()
+}
+
+priv fn reserved(word: str) -> bool {
+    match word {
+        "break" | "case" | "catch" | "class" | "const" | "continue" | "debugger" | "default" | "delete" | "do" | "else" | "enum" | "export" | "extends" | "false" | "finally" | "for" | "function" | "if" | "import" | "in" | "instanceof" | "new" | "null" | "return" | "super" | "switch" | "this" | "throw" | "true" | "try" | "typeof" | "var" | "void" | "while" | "with" | "yield" | "let" | "await" => true,
+        _ => false,
+    }
+}
+
+priv fn Parser.name(mut p: Parser) -> u64 fails { BadSource } {
+    let t = p.tok()
+    if t.sort != .Word || reserved(p.text(t)) { fail p.unexpected() }
+    p.i += 1
+    t.text
+}
+
+/// The names that a pattern binds.
+priv fn Parser.bound(p: Parser, node: u64, mut out: Vec<u64>) {
+    let n: view Node = p.nodes[node]
+    match n.kind {
+        .Name => out.push(n.a),
+        .Array | .Object => { for x in n.list { p.bound(x, mut out) } }
+        .Prop => p.bound(n.b, mut out),
+        .Spread | .Set | .Decl => p.bound(n.a, mut out),
+        _ => {}
+    }
+}
+
+/// A block. `b` lists what `let`, `const` and functions in it declare, as an array of names.
+priv fn Parser.block_of(mut p: Parser, move list: Vec<u64>) -> u64 {
+    let names: Vec<u64> = []
+    for s in list {
+        let n: view Node = p.nodes[s]
+        if n.kind == .Var && n.op != .Void { for d in n.list { p.bound(d, mut names) } }
+        if n.kind == .Function { names.push(n.a) }
+    }
+    let b = if names.is_empty() { NONE } else { p.add(Node { kind: .Array, list: names }) }
+    p.add(Node { kind: .Block, b, list })
+}
+
+priv fn Parser.block(mut p: Parser) -> u64 fails { BadSource } {
+    p.need("{")?
+    let list: Vec<u64> = []
+    while !p.eat("}") { if p.tok().sort == .End { fail p.unexpected() }; let n = p.statement(false)?; list.push(n) }
+    p.block_of(move list)
+}
+
+/// `let`, `const` or `var` after the word was read; `op` is `.Void` for `var`.
+priv fn Parser.declare(mut p: Parser, word: str, in_for: bool) -> u64 fails { BadSource } {
+    let list: Vec<u64> = []
+    let at = p.tok().at
+    loop {
+        let target = p.target()?
+        let start = NONE
+        if p.eat("=") { start = p.assign()? } else if !in_for && (word == "const" || p.nodes[target].kind != .Name) { fail p.bad("Missing initializer in ${if word == "const" { "const" } else { "destructuring" }} declaration") }
+        list.push(p.add(Node { kind: .Decl, a: target, b: start, at }))
+        if !p.eat(",") { break }
+    }
+    if word == "var" {
+        let names: Vec<u64> = []
+        for d in list { p.bound(d, mut names) }
+        let top = p.vars.len() - 1
+        for n in names { if !p.vars[top].contains(n) { p.vars[top].push(n) } }
+    }
+    p.add(Node { kind: .Var, op: if word == "var" { .Void } else { .Add }, flag: word == "const", list, at })
+}
+
+/// A name or a pattern that something is bound to.
+priv fn Parser.target(mut p: Parser) -> u64 fails { BadSource } {
+    if p.is_sign("[") || p.is_sign("{") {
+        let n = p.primary()?
+        p.check_pattern(n)?
+        return n
+    }
+    let at = p.tok().at
+    let a = p.name()?
+    p.add(Node { kind: .Name, a, at })
+}
+
+priv fn Parser.check_pattern(p: Parser, node: u64) fails { BadSource } {
+    let n: view Node = p.nodes[node]
+    match n.kind {
+        .Name | .Member | .Index | .Hole => {}
+        .Array | .Object => { for x in n.list { p.check_pattern(x)? } }
+        .Prop => p.check_pattern(n.b)?,
+        .Spread | .Set => p.check_pattern(n.a)?,
+        _ => fail bad_at(p.src, n.at, "Invalid destructuring assignment target"),
+    }
+}
+
+priv fn Parser.statement(mut p: Parser, outer: bool) -> u64 fails { BadSource } {
+    p.deep += 1
+    if p.deep > 200 { fail p.bad("The source is nested too deeply") }
+    let n = p.one_statement(outer)?
+    p.deep -= 1
+    n
+}
+
+priv fn Parser.one_statement(mut p: Parser, outer: bool) -> u64 fails { BadSource } {
+    let t = p.tok()
+    let at = t.at
+    if p.is_sign("{") { return p.block()? }
+    if p.eat(";") { return p.add(Node { kind: .Empty }) }
+    if t.sort == .Word {
+        let word = p.text(t)
+        match word {
+            "const" | "let" | "var" => { p.i += 1; let n = p.declare(word, false)?; p.end_statement()?; return n }
+            "function" => { p.i += 1; return p.function(true, at)? }
+            "return" => {
+                p.i += 1
+                let a = NONE
+                if !p.is_sign(";") && !p.is_sign("}") && !p.tok().fresh && p.tok().sort != .End { a = p.expression()? }
+                p.end_statement()?
+                return p.add(Node { kind: .Return, a, at })
+            }
+            "if" => {
+                p.i += 1
+                p.need("(")?
+                let a = p.expression()?
+                p.need(")")?
+                let b = p.statement(false)?
+                let c = NONE
+                if p.eat_word("else") { c = p.statement(false)? }
+                return p.add(Node { kind: .If, a, b, c, at })
+            }
+            "for" => return p.for_loop()?,
+            "while" => {
+                p.i += 1
+                p.need("(")?
+                let a = p.expression()?
+                p.need(")")?
+                let b = p.statement(false)?
+                return p.add(Node { kind: .While, a, b, at })
+            }
+            "do" => {
+                p.i += 1
+                let b = p.statement(false)?
+                if !p.eat_word("while") { fail p.unexpected() }
+                p.need("(")?
+                let a = p.expression()?
+                p.need(")")?
+                let _ = p.eat(";")
+                return p.add(Node { kind: .DoWhile, a, b, at })
+            }
+            "break" | "continue" => {
+                p.i += 1
+                if p.tok().sort == .Word && !p.tok().fresh { fail p.bad("Labels are not supported here") }
+                p.end_statement()?
+                return p.add(Node { kind: if word == "break" { .Break } else { .Continue }, at })
+            }
+            "throw" => { p.i += 1; let a = p.expression()?; p.end_statement()?; return p.add(Node { kind: .Throw, a, at }) }
+            "try" => {
+                p.i += 1
+                let a = p.block()?
+                let b = NONE
+                let c = NONE
+                let d = NONE
+                if p.eat_word("catch") {
+                    if p.eat("(") { d = p.target()?; p.need(")")? }
+                    b = p.block()?
+                }
+                if p.eat_word("finally") { c = p.block()? }
+                if b == NONE && c == NONE { fail p.bad("Missing catch or finally after try") }
+                return p.add(Node { kind: .Try, a, b, c, d, at })
+            }
+            "switch" => {
+                p.i += 1
+                p.need("(")?
+                let a = p.expression()?
+                p.need(")")?
+                p.need("{")?
+                let list: Vec<u64> = []
+                let all: Vec<u64> = []
+                while !p.eat("}") {
+                    let probe = NONE
+                    if p.eat_word("case") { probe = p.expression()? } else if !p.eat_word("default") { fail p.unexpected() }
+                    p.need(":")?
+                    let body: Vec<u64> = []
+                    while !p.is_word("case") && !p.is_word("default") && !p.is_sign("}") { let n = p.statement(false)?; body.push(n); all.push(n) }
+                    list.push(p.add(Node { kind: .Case, a: probe, list: body }))
+                }
+                let names = p.block_of(move all)
+                let b = p.nodes[names].b
+                return p.add(Node { kind: .Switch, a, b, list, at })
+            }
+            "export" => {
+                if !outer { fail p.unexpected() }
+                p.i += 1
+                if p.eat("{") {
+                    while !p.eat("}") {
+                        let here = p.name()?
+                        let there = here
+                        if p.eat_word("as") { there = p.tok().text; p.i += 1 }
+                        p.exports.push((there, here))
+                        if !p.eat(",") { p.need("}")?; break }
+                    }
+                    if p.is_word("from") { fail p.bad("unsupported plugin syntax: re-export: plugins must be synchronous and cannot import modules") }
+                    p.end_statement()?
+                    return p.add(Node { kind: .Empty })
+                }
+                if p.is_word("default") { fail p.bad("A default export is not supported here") }
+                if !p.is_word("const") && !p.is_word("let") && !p.is_word("var") && !p.is_word("function") { fail p.unexpected() }
+                let n = p.statement(false)?
+                let names: Vec<u64> = []
+                if p.nodes[n].kind == .Function { names.push(p.nodes[n].a) } else { for d in p.nodes[n].list { p.bound(d, mut names) } }
+                for x in names { p.exports.push((x, x)) }
+                return n
+            }
+            "class" | "import" | "async" | "with" | "debugger" => {
+                if word != "async" || (p.ahead(1).sort == .Word) { fail p.bad("unsupported plugin syntax \"$word\"") }
+            }
+            _ => {
+                let next = p.ahead(1)
+                if next.sort == .Sign && p.text(next) == ":" && !reserved(word) { fail p.bad("Labels are not supported here") }
+            }
+        }
+    }
+    let a = p.expression()?
+    p.end_statement()?
+    p.add(Node { kind: .Expr, a, at })
+}
+
+priv fn Parser.for_loop(mut p: Parser) -> u64 fails { BadSource } {
+    let at = p.tok().at
+    p.i += 1
+    if p.is_word("await") { fail p.bad("unsupported plugin syntax \"await\"") }
+    p.need("(")?
+    let first = NONE
+    if !p.is_sign(";") {
+        let word = p.text(p.tok())
+        p.no_in = true
+        if p.tok().sort == .Word && (word == "const" || word == "let" || word == "var") { p.i += 1; first = p.declare(word, true)? } else { first = p.expression()? }
+        p.no_in = false
+        let of = p.is_word("of")
+        if of || p.is_word("in") {
+            p.i += 1
+            if p.nodes[first].kind != .Var { p.check_pattern(first)? }
+            let b = if of { p.assign()? } else { p.expression()? }
+            p.need(")")?
+            let c = p.statement(false)?
+            return p.add(Node { kind: if of { .ForOf } else { .ForIn }, a: first, b, c, at })
+        }
+    }
+    p.need(";")?
+    let b = NONE
+    let c = NONE
+    if !p.is_sign(";") { b = p.expression()? }
+    p.need(";")?
+    if !p.is_sign(")") { c = p.expression()? }
+    p.need(")")?
+    let d = p.statement(false)?
+    p.add(Node { kind: .For, a: first, b, c, d, at })
+}
+
+/// A function after the word `function`. `list` has the parameters, `b` the body, `c` the names of its `var`s.
+priv fn Parser.function(mut p: Parser, declared: bool, at: u64) -> u64 fails { BadSource } {
+    if p.is_sign("*") { fail p.bad("Generators are not supported here") }
+    let name = NONE
+    if declared || p.tok().sort == .Word { name = p.name()? }
+    let f = p.rest_of_function(name, at)?
+    if declared { p.add(Node { kind: .Function, a: name, b: f, at }) } else { f }
+}
+
+priv fn Parser.rest_of_function(mut p: Parser, name: u64, at: u64) -> u64 fails { BadSource } {
+    p.need("(")?
+    let list: Vec<u64> = []
+    while !p.eat(")") {
+        list.push(p.parameter()?)
+        if !p.eat(",") { p.need(")")?; break }
+    }
+    p.vars.push([])
+    let no_in = p.no_in
+    p.no_in = false
+    let b = p.block()?
+    p.no_in = no_in
+    let c = p.take_vars()
+    p.add(Node { kind: .Func, a: name, b, c, list, at })
+}
+
+priv fn Parser.take_vars(mut p: Parser) -> u64 {
+    let vars = (try p.vars.pop()).ok() ?? []
+    if vars.is_empty() { NONE } else { p.add(Node { kind: .Array, list: vars }) }
+}
+
+priv fn Parser.parameter(mut p: Parser) -> u64 fails { BadSource } {
+    let at = p.tok().at
+    if p.eat("...") { let a = p.target()?; return p.add(Node { kind: .Spread, a, at }) }
+    let a = p.target()?
+    if p.eat("=") { let b = p.assign()?; return p.add(Node { kind: .Set, a, b, at }) }
+    a
+}
+
+/// Whether the parenthesis here opens the parameters of an arrow function.
+priv fn Parser.opens_arrow(p: Parser) -> bool {
+    let deep: u64 = 0
+    let i = p.i
+    while i < p.toks.len() {
+        let t = p.toks[i]
+        if t.sort == .Sign {
+            match p.texts.all[t.text].text {
+                "(" | "[" | "{" => { deep += 1 }
+                ")" | "]" | "}" => {
+                    deep -= 1
+                    if deep == 0 {
+                        let n = p.toks[i + 1]
+                        return n.sort == .Sign && p.texts.all[n.text].text == "=>"
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn Parser.arrow(mut p: Parser, move list: Vec<u64>, at: u64) -> u64 fails { BadSource } {
+    p.need("=>")?
+    p.vars.push([])
+    if p.is_sign("{") {
+        let no_in = p.no_in
+        p.no_in = false
+        let b = p.block()?
+        p.no_in = no_in
+        let c = p.take_vars()
+        return p.add(Node { kind: .Func, b, c, list, flag: true, at })
+    }
+    let v = p.assign()?
+    let _ = p.take_vars()
+    let r = p.add(Node { kind: .Return, a: v, at })
+    let b = p.add(Node { kind: .Block, list: [r] })
+    p.add(Node { kind: .Func, b, list, flag: true, at })
+}
+
+pub fn Parser.expression(mut p: Parser) -> u64 fails { BadSource } {
+    let first = p.assign()?
+    if !p.is_sign(",") { return first }
+    let list: Vec<u64> = [first]
+    while p.eat(",") { list.push(p.assign()?) }
+    p.add(Node { kind: .Seq, list })
+}
+
+priv fn sum_of(sign: str) -> Sum {
+    match sign {
+        "+" => .Add, "-" => .Sub, "*" => .Mul, "/" => .Div, "%" => .Mod, "**" => .Pow, "<<" => .Shl, ">>" => .Shr, ">>>" => .UShr, "&" => .BitAnd, "|" => .BitOr, "^" => .BitXor,
+        "==" => .Eq, "!=" => .Ne, "===" => .Same, "!==" => .Differs, "<" => .Lt, ">" => .Gt, "<=" => .Le, ">=" => .Ge, "in" => .In, "&&" => .And, "||" => .Or, "??" => .Nullish, _ => .InstanceOf,
+    }
+}
+
+priv fn Parser.assign(mut p: Parser) -> u64 fails { BadSource } {
+    p.deep += 1
+    if p.deep > 200 { fail p.bad("The source is nested too deeply") }
+    let n = p.one_assign()?
+    p.deep -= 1
+    n
+}
+
+priv fn Parser.one_assign(mut p: Parser) -> u64 fails { BadSource } {
+    let t = p.tok()
+    let at = t.at
+    if t.sort == .Word {
+        let next = p.ahead(1)
+        let word = p.text(t)
+        if next.sort == .Sign && p.text(next) == "=>" {
+            let a = p.name()?
+            let one = p.add(Node { kind: .Name, a, at })
+            return p.arrow([one], at)?
+        }
+        if (word == "async" || word == "await" || word == "yield") && next.sort == .Word && !next.fresh { fail p.bad("unsupported plugin syntax \"$word\": plugins must be synchronous and cannot import modules") }
+    }
+    if p.is_sign("(") && p.opens_arrow() {
+        p.i += 1
+        let list: Vec<u64> = []
+        while !p.eat(")") { list.push(p.parameter()?); if !p.eat(",") { p.need(")")?; break } }
+        return p.arrow(move list, at)?
+    }
+    let left = p.conditional()?
+    let s = p.tok()
+    if s.sort != .Sign { return left }
+    let sign = p.text(s)
+    if sign == "=" {
+        p.check_pattern(left)?
+        p.i += 1
+        let b = p.assign()?
+        return p.add(Node { kind: .Set, a: left, b, at })
+    }
+    match sign {
+        "+=" | "-=" | "*=" | "/=" | "%=" | "**=" | "<<=" | ">>=" | ">>>=" | "&=" | "|=" | "^=" | "&&=" | "||=" | "??=" => {}
+        _ => return left,
+    }
+    match p.nodes[left].kind { .Name | .Member | .Index => {}, _ => fail p.bad("Invalid left-hand side in assignment") }
+    p.i += 1
+    let b = p.assign()?
+    let op = sum_of(sign[0..sign.len() - 1])
+    p.add(Node { kind: if op == .And || op == .Or || op == .Nullish { .SetIf } else { .SetAs }, op, a: left, b, at })
+}
+
+priv fn Parser.conditional(mut p: Parser) -> u64 fails { BadSource } {
+    let at = p.tok().at
+    let a = p.binary(0)?
+    if !p.eat("?") { return a }
+    let no_in = p.no_in
+    p.no_in = false
+    let b = p.assign()?
+    p.no_in = no_in
+    p.need(":")?
+    let c = p.assign()?
+    p.add(Node { kind: .Cond, a, b, c, at })
+}
+
+priv fn Parser.strength(p: Parser) -> u64 {
+    let t = p.tok()
+    if t.sort == .Word { return match p.texts.all[t.text].text { "instanceof" => 8, "in" => if p.no_in { 0 } else { 8 }, _ => 0 } }
+    if t.sort != .Sign { return 0 }
+    match p.texts.all[t.text].text {
+        "??" => 1, "||" => 2, "&&" => 3, "|" => 4, "^" => 5, "&" => 6, "==" | "!=" | "===" | "!==" => 7, "<" | ">" | "<=" | ">=" => 8,
+        "<<" | ">>" | ">>>" => 9, "+" | "-" => 10, "*" | "/" | "%" => 11, "**" => 12, _ => 0,
+    }
+}
+
+priv fn Parser.binary(mut p: Parser, least: u64) -> u64 fails { BadSource } {
+    let left = p.unary()?
+    loop {
+        let power = p.strength()
+        if power == 0 || power <= least { return left }
+        let t = p.tok()
+        let op = sum_of(p.text(t))
+        p.i += 1
+        let right = p.binary(if op == .Pow { power - 1 } else { power })?
+        let kind: Kind = match op { .And => .And, .Or => .Or, .Nullish => .Nullish, _ => .Binary }
+        left = p.add(Node { kind, op, a: left, b: right, at: t.at })
+    }
+}
+
+priv fn Parser.unary(mut p: Parser) -> u64 fails { BadSource } {
+    let t = p.tok()
+    if t.sort == .Sign || t.sort == .Word {
+        let op: Option<Sum> = match p.text(t) { "!" => .Some(.Not), "-" => .Some(.Neg), "+" => .Some(.Plus), "~" => .Some(.BitNot), "typeof" => .Some(.TypeOf), "void" => .Some(.Void), "delete" => .Some(.Delete), _ => .None }
+        if op is .Some(o) {
+            p.i += 1
+            let a = p.unary()?
+            if o == .Neg && p.nodes[a].kind == .Num { p.nodes[a].num = -p.nodes[a].num; return a }
+            return p.add(Node { kind: .Unary, op: o, a, at: t.at })
+        }
+        if p.is_sign("++") || p.is_sign("--") {
+            let op: Sum = if p.is_sign("++") { .Add } else { .Sub }
+            p.i += 1
+            let a = p.unary()?
+            return p.add(Node { kind: .Update, op, a, flag: true, at: t.at })
+        }
+    }
+    let a = p.postfix()?
+    if (p.is_sign("++") || p.is_sign("--")) && !p.tok().fresh {
+        let op: Sum = if p.is_sign("++") { .Add } else { .Sub }
+        p.i += 1
+        return p.add(Node { kind: .Update, op, a, at: t.at })
+    }
+    a
+}
+
+priv fn Parser.arguments(mut p: Parser) -> Vec<u64> fails { BadSource } {
+    let list: Vec<u64> = []
+    let no_in = p.no_in
+    p.no_in = false
+    while !p.eat(")") {
+        let at = p.tok().at
+        if p.eat("...") { let a = p.assign()?; list.push(p.add(Node { kind: .Spread, a, at })) } else { list.push(p.assign()?) }
+        if !p.eat(",") { p.need(")")?; break }
+    }
+    p.no_in = no_in
+    list
+}
+
+/// What follows a value: members, calls and templates. `flag` marks an optional link, and a `Chain` node ends what one skips.
+priv fn Parser.postfix(mut p: Parser) -> u64 fails { BadSource } {
+    let n = NONE
+    let t = p.tok()
+    if p.is_word("new") {
+        p.i += 1
+        let a = p.primary()?
+        while p.eat(".") { let b = p.tok().text; p.i += 1; a = p.add(Node { kind: .Member, a, b, at: t.at }) }
+        let list: Vec<u64> = []
+        if p.eat("(") { list = p.arguments()? }
+        n = p.add(Node { kind: .New, a, list, at: t.at })
+    } else { n = p.primary()? }
+    let optional = false
+    loop {
+        let at = p.tok().at
+        if p.eat(".") {
+            if p.tok().sort != .Word { fail p.unexpected() }
+            let b = p.tok().text
+            p.i += 1
+            n = p.add(Node { kind: .Member, a: n, b, at })
+        } else if p.eat("?.") {
+            optional = true
+            if p.eat("(") { let list = p.arguments()?; n = p.add(Node { kind: .Call, a: n, list, flag: true, at }) }
+            else if p.eat("[") { let b = p.expression()?; p.need("]")?; n = p.add(Node { kind: .Index, a: n, b, flag: true, at }) }
+            else {
+                if p.tok().sort != .Word { fail p.unexpected() }
+                let b = p.tok().text
+                p.i += 1
+                n = p.add(Node { kind: .Member, a: n, b, flag: true, at })
+            }
+        } else if p.eat("[") {
+            let no_in = p.no_in
+            p.no_in = false
+            let b = p.expression()?
+            p.no_in = no_in
+            p.need("]")?
+            n = p.add(Node { kind: .Index, a: n, b, at })
+        } else if p.eat("(") {
+            let list = p.arguments()?
+            n = p.add(Node { kind: .Call, a: n, list, at })
+        } else if p.tok().sort == .Tick { fail p.bad("Tagged templates are not supported here") }
+        else { break }
+    }
+    if optional { p.add(Node { kind: .Chain, a: n }) } else { n }
+}
+
+priv fn Parser.primary(mut p: Parser) -> u64 fails { BadSource } {
+    let t = p.tok()
+    let at = t.at
+    match t.sort {
+        .Num => { p.i += 1; return p.add(Node { kind: .Num, num: t.num, at }) }
+        .Str => { p.i += 1; return p.add(Node { kind: .Str, a: t.text, at }) }
+        .Regex => { p.i += 1; return p.add(Node { kind: .Regex, a: t.text, b: t.more, at }) }
+        .Tick => {
+            p.i += 1
+            let list: Vec<u64> = []
+            loop {
+                let c = p.tok()
+                if c.sort != .Chunk { fail p.unexpected() }
+                p.i += 1
+                list.push(p.add(Node { kind: .Str, a: c.text, at: c.at }))
+                if p.tok().sort == .Tock { p.i += 1; break }
+                list.push(p.expression()?)
+            }
+            return p.add(Node { kind: .Tpl, list, at })
+        }
+        .Word => {
+            let word = p.text(t)
+            if word == "function" { p.i += 1; return p.function(false, at)? }
+            if word == "class" || word == "import" || word == "super" { fail p.bad("unsupported plugin syntax \"$word\"") }
+            if reserved(word) && word != "null" && word != "true" && word != "false" && word != "this" { fail p.unexpected() }
+            p.i += 1
+            return p.add(Node { kind: .Name, a: t.text, at })
+        }
+        .Sign => {}
+        _ => fail p.unexpected(),
+    }
+    let no_in = p.no_in
+    p.no_in = false
+    if p.eat("(") {
+        let n = p.expression()?
+        p.need(")")?
+        p.no_in = no_in
+        return n
+    }
+    let list: Vec<u64> = []
+    if p.eat("[") {
+        while !p.eat("]") {
+            let here = p.tok().at
+            if p.is_sign(",") { p.i += 1; list.push(p.add(Node { kind: .Hole })); continue }
+            if p.eat("...") { let a = p.assign()?; list.push(p.add(Node { kind: .Spread, a, at: here })) } else { list.push(p.assign()?) }
+            if !p.eat(",") { p.need("]")?; break }
+        }
+        p.no_in = no_in
+        return p.add(Node { kind: .Array, list, at })
+    }
+    if !p.eat("{") { fail p.unexpected() }
+    while !p.eat("}") {
+        let k = p.tok()
+        if p.eat("...") { let a = p.assign()?; list.push(p.add(Node { kind: .Spread, a, at: k.at })) } else {
+            // `a` is the name, or `c` the expression that gives it; `b` is the value.
+            let a = NONE
+            let c = NONE
+            if p.eat("[") { c = p.assign()?; p.need("]")? }
+            else if k.sort == .Word || k.sort == .Str { a = k.text; p.i += 1 }
+            else if k.sort == .Num { let text = number_text(k.num); a = p.texts.atom(text); p.i += 1 }
+            else { fail p.unexpected() }
+            if k.sort == .Word && (p.tok().sort == .Word || p.tok().sort == .Str) { fail p.bad("Getters, setters and async methods are not supported here") }
+            let b = NONE
+            if p.is_sign("(") { b = p.rest_of_function(a, k.at)? }
+            else if p.eat(":") { b = p.assign()? }
+            else {
+                if k.sort != .Word || (reserved(p.text(k)) && p.text(k) != "this") { fail p.unexpected() }
+                b = p.add(Node { kind: .Name, a, at: k.at })
+                if p.eat("=") { let v = p.assign()?; b = p.add(Node { kind: .Set, a: b, b: v, at: k.at }) }
+            }
+            list.push(p.add(Node { kind: .Prop, a, b, c, at: k.at }))
+        }
+        if !p.eat(",") { p.need("}")?; break }
+    }
+    p.no_in = no_in
+    p.add(Node { kind: .Object, list, at })
+}
+
+/// A number the way JavaScript writes it.
+pub fn number_text(x: f64) -> str {
+    if x.is_nan() { return "NaN" }
+    if x == 0.0 { return "0" }
+    if x < 0.0 { return "-${number_text(-x)}" }
+    if !x.is_finite() { return "Infinity" }
+    if x < 9_007_199_254_740_992.0 && x.floor() == x { return "${x.to_u64()}" }
+    // The shortest digits that give the same number, and where their point stands.
+    let shown = std.json.encode<f64>(x)
+    let digits = ""
+    let point: i64 = 0
+    let past = false
+    let i: u64 = 0
+    while i < shown.len() {
+        let b = shown.byte(i)
+        if b == '.' { past = true } else if b == 'e' || b == 'E' {
+            let rest = shown[i + 1..shown.len()].clone().replace("+", "")
+            point += std.num.parse_i64(rest) ?? 0
+            break
+        } else {
+            if !past { point += 1 }
+            if b == '0' && digits.is_empty() { point -= 1 } else { std.text.push_scalar(mut digits, b.to_u32()) }
+        }
+        i += 1
+    }
+    while digits.ends_with("0") { digits = digits[0..digits.len() - 1].clone() }
+    let n = digits.len().to_i64()
+    if point > 21 || point < -5 {
+        let e = point - 1
+        let sign = if e < 0 { "-${-e}" } else { "+$e" }
+        if n == 1 { return "${digits}e$sign" }
+        return "${digits[0..1]}.${digits[1..digits.len()]}e$sign"
+    }
+    if point <= 0 { return "0.${zeros(-point)}$digits" }
+    if point >= n { return "$digits${zeros(point - n)}" }
+    "${digits[0..point.to_u64()]}.${digits[point.to_u64()..digits.len()]}"
+}
+
+pub fn zeros(n: i64) -> str { let out = ""; for i in 0..n { out.push("0") }; out }
+
+test "numbers as text" {
+    assert number_text(0.1 + 0.2) == "0.30000000000000004"
+    assert number_text(1e21) == "1e+21"
+    assert number_text(123456789012345680000.0) == "123456789012345680000"
+    assert number_text(0.000001) == "0.000001"
+    assert number_text(1.5e-7) == "1.5e-7"
+    assert number_text(-12.5) == "-12.5"
+    assert number_text(100.0) == "100"
+}
+
+priv fn parse_problem(source: str) -> str { match try read(source) { .Ok(_) => "", .Err(e) => "${e.line}:${e.column} ${e.message}" } }
+
+test "sources are read or refused" {
+    assert parse_problem("const a = {b: 1, 'c': [1,,2], [d]: `x$${1 + `y$${2}`}z`, e, f() { return 1 }};\nexport function g({a = 1, ...r}, [x] = [], ...s) { return a / 2 / x }\nlet h = (a, b = {}) => ({...a}), i = x => x?.y?.[1]?.(2)") == ""
+    assert parse_problem("if (a) { b }\nelse /x/.test(c) ? 1 : 2") == ""
+    assert parse_problem("let a = ;") == "1:9 Unexpected token ';'"
+    assert parse_problem("const a = 1\nasync function f() {}") == "2:1 unsupported plugin syntax \"async\""
+    assert parse_problem("function f( {") == "1:14 Unexpected end of input"
+    assert parse_problem("a b") == "1:3 Unexpected token 'b'"
+}

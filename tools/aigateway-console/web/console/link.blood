@@ -1,0 +1,473 @@
+/// The chat presets: the list in the sidebar and beside a key, the page of a preset, and the CC Switch dialog.
+namespace console
+
+priv fn draw_side_chat(s: State, item: NavItem, mut v: web.View<Msg>) {
+    v.li { v =>
+        v.class("group/menu-item relative group/collapsible")
+        v.attr("data-slot", "collapsible")
+        v.attr("data-sidebar", "menu-item")
+        if s.side_chat { v.attr("data-open", "") }
+        let small = s.collapsed && !s.mobile
+        let shown = s.side_chat && !small
+        v.button { v =>
+            v.class(SIDE_CHAT)
+            v.attr("type", "button")
+            v.attr("id", "menu-side-chat")
+            v.attr("data-slot", "collapsible-trigger")
+            v.attr("data-sidebar", "menu-button")
+            v.attr("data-size", "default")
+            v.attr("aria-expanded", if shown { "true" } else { "false" })
+            if shown { v.attr("data-panel-open", "") }
+            v.on_click(if small { Msg.OpenMenu(.SideChat) } else { Msg.ToggleSideChat })
+            icon(mut v, item.icon, "24", "shrink-0")
+            leaf(mut v, "span", "min-w-0 flex-1 truncate", item.label)
+            icon(mut v, "chevron-right", "24", "ms-auto size-4 shrink-0 transition-transform duration-200 group-data-[panel-open]/collapsible-trigger:rotate-90")
+        }
+        if shown {
+            v.div { v =>
+                v.class("CollapsibleContent")
+                v.attr("data-open", "")
+                v.attr("data-slot", "collapsible-content")
+                v.ul { v =>
+                    v.class(SIDE_SUB)
+                    v.attr("data-slot", "sidebar-menu-sub")
+                    v.attr("data-sidebar", "menu-sub")
+                    for n in 0..s.site.chat_presets.len() {
+                        let i = n.to_u32()
+                        if s.preset(i) is .Some(p) {
+                            if link_kind(p.url) == LinkKind.Web {
+                                let on = s.route == Route.Chat(i)
+                                v.li { v =>
+                                    v.class("group/menu-sub-item relative")
+                                    v.attr("data-slot", "sidebar-menu-sub-item")
+                                    v.attr("data-sidebar", "menu-sub-item")
+                                    v.a("/chat/$i") { v =>
+                                        v.class(SIDE_SUB_ITEM)
+                                        v.attr("data-slot", "sidebar-menu-sub-button")
+                                        v.attr("data-sidebar", "menu-sub-button")
+                                        v.attr("data-size", "md")
+                                        if on { v.attr("data-active", "") }
+                                        v.on_click(.Go(.Chat(i)))
+                                        if on {
+                                            v.attr("aria-current", "page")
+                                        }
+                                        v.span { v =>
+                                            v.class("min-w-0 flex-1 truncate whitespace-nowrap")
+                                            v.attr("translate", "no")
+                                            v.text(p.name)
+                                        }
+                                    }
+                                }
+                            } else if link_kind(p.url) == LinkKind.App {
+                                v.li { v =>
+                                    v.class("group/menu-sub-item relative")
+                                    v.attr("data-slot", "sidebar-menu-sub-item")
+                                    v.attr("data-sidebar", "menu-sub-item")
+                                    v.button { v =>
+                                        v.class(SIDE_SUB_APP)
+                                        v.attr("type", "button")
+                                        v.attr("data-slot", "sidebar-menu-sub-button")
+                                        v.attr("data-sidebar", "menu-sub-button")
+                                        v.attr("data-size", "md")
+                                        v.attr("style", "width: 100%; text-align: left;")
+                                        v.on_click(.SideChat(i))
+                                        v.span { v =>
+                                            v.class("min-w-0 flex-1 truncate whitespace-nowrap")
+                                            v.attr("translate", "no")
+                                            v.text(p.name)
+                                        }
+                                        if s.chat_wait == i {
+                                            icon(mut v, "loader-circle", "24", "h-4 w-4 shrink-0 animate-spin")
+                                        } else {
+                                            icon(mut v, "external-link", "24", "h-4 w-4 shrink-0")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The same list as a menu, while the sidebar is narrow.
+priv fn draw_side_chats(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("isolate z-50 outline-none")
+        v.attr("style", s.popup_style(false, false))
+        v.div { v =>
+            v.class(MENU_SMALL)
+            v.attr("role", "menu")
+            if true { v.attr("data-open", "") }
+            v.attr("data-side", "bottom")
+            v.attr("data-slot", "dropdown-menu-content")
+            for n in 0..s.site.chat_presets.len() {
+                let i = n.to_u32()
+                if s.preset(i) is .Some(p) {
+                    if link_kind(p.url) == LinkKind.Web {
+                        v.a("/chat/$i") { v =>
+                            v.class(MENU_ITEM)
+                            v.attr("role", "menuitem")
+                            v.attr("data-slot", "dropdown-menu-item")
+                            v.attr("data-variant", "default")
+                            v.on_click(.Go(.Chat(i)))
+                            v.text(p.name)
+                        }
+                    } else if link_kind(p.url) == LinkKind.App {
+                        v.div { v =>
+                            v.class(MENU_ITEM)
+                            v.attr("role", "menuitem")
+                            v.attr("tabindex", "-1")
+                            v.attr("data-slot", "dropdown-menu-item")
+                            v.attr("data-variant", "default")
+                            v.on_click(.SideChat(i))
+                            v.text(p.name)
+                            icon(mut v, "external-link", "24", "ml-auto h-4 w-4 opacity-70")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// All presets, left of the "Chat" line of a key's menu.
+pub fn draw_key_chats(s: State, id: i64, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(KEY_CHATS)
+        v.attr("role", "menu")
+        if true { v.attr("data-open", "") }
+        v.attr("data-side", "left")
+        v.attr("data-slot", "dropdown-menu-sub-content")
+        v.attr("style", "position: absolute; right: calc(100% - 5px); top: 122px; --available-height: 480px; width: max-content;")
+        for n in 0..s.site.chat_presets.len() {
+            let i = n.to_u32()
+            if s.preset(i) is .Some(p) {
+                v.div { v =>
+                    v.class(MENU_ITEM)
+                    v.attr("role", "menuitem")
+                    v.attr("tabindex", "-1")
+                    v.attr("data-slot", "dropdown-menu-item")
+                    v.attr("data-variant", "default")
+                    v.on_click(.KeyFor(id, .Preset(i)))
+                    v.text(p.name)
+                    if link_kind(p.url) != LinkKind.Web {
+                        v.span { v =>
+                            v.class(MENU_ICON)
+                            v.attr("data-slot", "dropdown-menu-shortcut")
+                            icon(mut v, "external-link", "16", "")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_chat_page(s: State, mut v: web.View<Msg>) {
+    if s.site.version.is_empty() {
+        chat_waiting("Preparing your chat link…", "gap-4", mut v)
+    } else if s.route == Route.ChatJump {
+        chat_waiting("Redirecting to chat page...", "gap-3", mut v)
+    } else if s.open_preset() is .Some(p) {
+        if link_kind(p.url) != LinkKind.Web {
+            chat_notice("Use sidebar shortcut", p.name, "opens in an external client. Trigger it from the sidebar or API key actions to launch the configured application.", mut v)
+        } else if !s.chat_src.is_empty() {
+            v.el("iframe") { v =>
+                v.class("h-full w-full border-0")
+                v.key(s.chat_src)
+                v.attr("src", s.chat_src)
+                v.attr("allow", "camera; microphone")
+                v.attr("title", "Chat preset: ${p.name}")
+            }
+        } else if s.chat_why.is_empty() {
+            chat_waiting("Preparing your chat link…", "gap-4", mut v)
+        } else {
+            box(mut v, "flex h-full flex-col items-center justify-center p-6") { v =>
+                v.div { v =>
+                    v.class(CHAT_ALERT)
+                    v.attr("data-slot", "alert")
+                    v.attr("role", "alert")
+                    v.div { v =>
+                        v.class(ALERT_TITLE)
+                        v.attr("data-slot", "alert-title")
+                        v.text("Unable to open chat")
+                    }
+                    v.div { v =>
+                        v.class(CHAT_ALERT_TEXT)
+                        v.attr("data-slot", "alert-description")
+                        v.text(s.chat_why)
+                    }
+                }
+            }
+        }
+    } else {
+        chat_notice("Chat preset not found", "", "The requested chat preset does not exist or has been removed.", mut v)
+    }
+}
+
+pub fn chat_waiting(text: str, gap: str, mut v: web.View<Msg>) {
+    box(mut v, "flex h-full flex-col items-center justify-center $gap") { v =>
+        icon(mut v, "loader-circle", "24", "text-muted-foreground h-8 w-8 animate-spin")
+        leaf(mut v, "p", "text-muted-foreground text-sm", text)
+    }
+}
+
+pub fn chat_notice(title: str, name: str, text: str, mut v: web.View<Msg>) {
+    box(mut v, "flex h-full flex-col items-center justify-center gap-4 p-6 text-center") { v =>
+        icon(mut v, "message-circle-warning", "24", "text-muted-foreground h-12 w-12")
+        box(mut v, "space-y-1") { v =>
+            leaf(mut v, "h2", "text-lg font-semibold", title)
+            v.p { v =>
+                v.class("text-muted-foreground")
+                if !name.is_empty() {
+                    v.text(name)
+                    v.text(" ")
+                }
+                v.text(text)
+            }
+        }
+        v.a("/dashboard") { v =>
+            v.class(BTN_OUTLINE)
+            v.attr("role", "button")
+            v.attr("data-slot", "button")
+            v.on_click(.Go(.Overview))
+            v.text("Return to dashboard")
+        }
+    }
+}
+
+pub fn draw_cc_switch(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.form { v =>
+        v.class(DIALOG_FORM)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Import to CC Switch")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--dialog-content-height: auto;")
+        v.on_submit(.CcOpen)
+        v.div { v =>
+            v.class("flex flex-col gap-2 flex-shrink-0 text-start")
+            v.attr("data-slot", "dialog-header")
+            v.h2 { v =>
+                v.class("text-base leading-none font-medium")
+                v.attr("data-slot", "dialog-title")
+                v.text("Import to CC Switch")
+            }
+        }
+        box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+            v.div { v =>
+                v.class(DIALOG_BODY_WIDE)
+                v.attr("style", "padding-bottom: 12px;")
+                box(mut v, "space-y-4") { v =>
+                    box(mut v, "space-y-2") { v =>
+                        v.label { v =>
+                            v.class(LABEL_LINE)
+                            v.attr("data-slot", "label")
+                            v.text("Application")
+                        }
+                        v.div { v =>
+                            v.class("w-full flex gap-4")
+                            v.attr("role", "radiogroup")
+                            v.attr("data-slot", "radio-group")
+                            for n in 0..CC_APPS.len() {
+                                let on = s.cc.app.to_u64() == n
+                                box(mut v, "flex items-center gap-2") { v =>
+                                    v.button { v =>
+                                        v.class(RADIO_DOT)
+                                        v.attr("type", "button")
+                                        v.attr("id", "app-${CC_APPS[n].0}")
+                                        v.attr("role", "radio")
+                                        v.attr("aria-checked", if on { "true" } else { "false" })
+                                        v.attr("aria-label", CC_APPS[n].1)
+                                        v.attr("data-slot", "radio-group-item")
+                                        if on { v.attr("data-checked", "") }
+                                        if !on { v.attr("data-unchecked", "") }
+                                        v.on_click(.CcApp(n.to_u32()))
+                                        if on {
+                                            v.span { v =>
+                                                v.class("flex size-4 items-center justify-center")
+                                                v.attr("data-slot", "radio-group-indicator")
+                                                leaf(mut v, "span", "bg-primary-foreground absolute top-1/2 left-1/2 size-2 -translate-x-1/2 -translate-y-1/2 rounded-full", "")
+                                            }
+                                        }
+                                    }
+                                    v.label { v =>
+                                        v.class(LABEL_CLICK)
+                                        v.attr("data-slot", "label")
+                                        v.attr("for", "app-${CC_APPS[n].0}")
+                                        v.text(CC_APPS[n].1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    box(mut v, "space-y-2") { v =>
+                        v.label { v =>
+                            v.class(LABEL_LINE)
+                            v.attr("data-slot", "label")
+                            v.attr("for", "cc-switch-name")
+                            v.text("Name")
+                        }
+                        v.input { v =>
+                            v.class(INPUT)
+                            v.attr("id", "cc-switch-name")
+                            v.attr("data-slot", "input")
+                            v.attr("placeholder", "My ${CC_APPS[s.cc.app.to_u64()].1}")
+                            v.prop_str("value", s.cc.name)
+                            v.on_input(.Type(.CcName))
+                        }
+                    }
+                    for i in 0..s.cc.fields() {
+                        box(mut v, "space-y-2") { v =>
+                            v.label { v =>
+                                v.class(LABEL_LINE)
+                                v.attr("data-slot", "label")
+                                v.attr("for", "cc-switch-${CC_FIELDS[i].0}")
+                                if i == 0 {
+                                    span(mut v, "") { v =>
+                                        v.text({CC_FIELDS[i].1})
+                                        v.text(" ")
+                                        v.span { v =>
+                                            v.class("text-destructive")
+                                            v.attr("data-slot", "required-indicator")
+                                            v.text("*")
+                                        }
+                                    }
+                                } else {
+                                    v.text({CC_FIELDS[i].1})
+                                }
+                            }
+                            box(mut v, "min-w-0") { v =>
+                                v.div { v =>
+                                    v.class(PICK_BOX)
+                                    v.attr("id", "menu-cc-$i")
+                                    v.attr("data-slot", "input-group")
+                                    v.attr("role", "group")
+                                    v.input { v =>
+                                        v.class(PICK_INPUT)
+                                        v.attr("id", "cc-switch-${CC_FIELDS[i].0}")
+                                        v.attr("data-slot", "input-group-control")
+                                        v.attr("autocomplete", "off")
+                                        v.attr("autocorrect", "off")
+                                        v.attr("autocapitalize", "none")
+                                        v.attr("role", "combobox")
+                                        v.attr("aria-autocomplete", "list")
+                                        v.attr("aria-expanded", if s.menu == Menu.CcModel(i) { "true" } else { "false" })
+                                        v.attr("aria-label", CC_FIELDS[i].1)
+                                        v.attr("placeholder", "Select or enter model name")
+                                        v.prop_str("value", s.cc.model(i))
+                                        v.on_input(.Type(.CcModel(i)))
+                                        v.on_click(.OpenMenu(.CcModel(i)))
+                                    }
+                                    v.div { v =>
+                                        v.class(PICK_END)
+                                        v.attr("role", "group")
+                                        v.attr("data-slot", "input-group-addon")
+                                        v.attr("data-align", "inline-end")
+                                        v.button { v =>
+                                            v.class(PICK_BUTTON)
+                                            v.attr("type", "button")
+                                            v.attr("tabindex", "-1")
+                                            v.attr("data-slot", "input-group-button")
+                                            v.attr("aria-label", CC_FIELDS[i].1)
+                                            v.attr("data-size", "icon-xs")
+                                            v.on_click(.OpenMenu(.CcModel(i)))
+                                            icon(mut v, "svg-1687", "24", "text-muted-foreground pointer-events-none size-4")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        v.div { v =>
+            v.class(DIALOG_BAR)
+            v.attr("data-slot", "dialog-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.on_click(.CloseDialog)
+                v.text("Cancel")
+            }
+            v.button { v =>
+                v.class(BTN_PRIMARY)
+                v.attr("type", "submit")
+                v.attr("data-slot", "button")
+                v.text("Open CC Switch")
+            }
+        }
+        v.button { v =>
+            v.class(DIALOG_X)
+            v.attr("type", "button")
+            v.attr("data-slot", "dialog-close")
+            v.on_click(.CloseDialog)
+            icon(mut v, "close", "24", "")
+            leaf(mut v, "span", "sr-only", "Close")
+        }
+    }
+}
+
+pub fn draw_cc_models(s: State, field: u64, mut v: web.View<Msg>) {
+    let word = s.cc.model(field).lower()
+    let all = s.link_models.contains(s.cc.model(field))
+    let found: u64 = 0
+    v.div { v =>
+        v.class("isolate z-50")
+        v.attr("style", "${s.popup_style(false, false)} margin-top: 2px;")
+        v.div { v =>
+            v.class(COMBO_POPUP)
+            if true { v.attr("data-open", "") }
+            v.attr("data-side", "bottom")
+            v.attr("data-align", "start")
+            v.attr("role", "presentation")
+            v.attr("data-slot", "combobox-content")
+            v.attr("data-chips", "true")
+            v.div { v =>
+                v.class(COMBO_LIST)
+                v.attr("role", "listbox")
+                v.attr("data-slot", "combobox-list")
+                for at in 0..s.link_models.len() {
+                    if all || word.is_empty() || s.link_models[at].lower().contains(word) {
+                        found += 1
+                        v.div { v =>
+                            v.class(COMBO_ITEM)
+                            v.attr("role", "option")
+                            v.attr("aria-selected", if s.link_models[at] == s.cc.model(field) { "true" } else { "false" })
+                            v.attr("data-slot", "combobox-item")
+                            v.on_click(.CcModel(field, at))
+                            v.span { v =>
+                                v.class("min-w-0 break-words")
+                                v.attr("translate", "no")
+                                v.text(s.link_models[at])
+                            }
+                        }
+                    }
+                }
+            }
+            if found == 0 {
+                v.div { v =>
+                    v.class(COMBO_EMPTY)
+                    v.attr("role", "status")
+                    v.attr("data-slot", "combobox-empty")
+                    v.attr("style", "display: flex;")
+                    v.text("No models found")
+                }
+            }
+        }
+    }
+}

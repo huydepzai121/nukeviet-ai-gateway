@@ -1,0 +1,501 @@
+/// Regular expressions of JavaScript: compiled to steps, matched by going back over the choices.
+namespace js
+
+@derive(Copy, Eq)
+priv enum Op { Char, Any, Set, Split, Jump, Save, Start, End, Edge, Inside, Look, Back, Mark, Moved, Done }
+
+@derive(Copy)
+priv struct Step { op: Op, a: i64 = 0, b: i64 = 0 }
+
+priv struct Range { from: u32, to: u32 }
+
+priv struct Set1 { not: bool, ranges: Vec<Range> }
+
+pub struct Pattern {
+    steps: Vec<Step>, sets: Vec<Set1>, pub groups: u64, slots: u64, pub names: Vec<(str, u64)>,
+    fold: bool, lines: bool, all: bool, pub global: bool, pub sticky: bool,
+}
+
+pub struct BadPattern { pub message: str }
+
+/// A match took too many steps.
+pub struct TooSlow {}
+
+priv struct Reader { text: Vec<u32>, at: u64, out: Pattern, marks: u64, back: Vec<(u64, str)> }
+
+priv fn Reader.peek(r: Reader) -> u32 { if r.at < r.text.len() { r.text[r.at] } else { 0 } }
+priv fn Reader.ahead(r: Reader, n: u64) -> u32 { if r.at + n < r.text.len() { r.text[r.at + n] } else { 0 } }
+priv fn Reader.more(r: Reader) -> bool { r.at < r.text.len() }
+priv fn Reader.skip(mut r: Reader, c: u32) -> bool { if r.more() && r.peek() == c { r.at += 1; true } else { false } }
+
+pub fn Pattern.read(source: str, flags: str) -> Pattern fails { BadPattern } {
+    let text: Vec<u32> = []
+    for c in source.chars() { text.push(c + 0) }
+    let out = Pattern { steps: [], sets: [], groups: 0, slots: 0, names: [], fold: flags.contains("i"), lines: flags.contains("m"), all: flags.contains("s"), global: flags.contains("g"), sticky: flags.contains("y") }
+    for f in flags.chars() { let c: u32 = f + 0; if !"dgimsuy".contains(char_text(c)) { fail BadPattern { message: "Invalid flags supplied to RegExp constructor '$flags'" } } }
+    let r = Reader { text, at: 0, out, marks: 0, back: [] }
+    let body = r.choice()?
+    if r.more() { fail BadPattern { message: "Invalid regular expression: /$source/: Unmatched ')'" } }
+    for (step, name) in r.back {
+        let group: i64 = -1
+        for (n, g) in r.out.names { if n == name { group = g.to_i64() } }
+        if group < 0 { fail BadPattern { message: "Invalid named reference" } }
+        body[step] = Step { op: .Back, a: group }
+    }
+    body.push(Step { op: .Done })
+    r.out.steps = body
+    r.out.slots = (r.out.groups + 1) * 2 + r.marks
+    r.out.clone_away()
+}
+
+priv fn Pattern.clone_away(mut p: Pattern) -> Pattern {
+    Pattern { steps: std.mem.take(mut p.steps), sets: std.mem.take(mut p.sets), names: std.mem.take(mut p.names), groups: p.groups, slots: p.slots, fold: p.fold, lines: p.lines, all: p.all, global: p.global, sticky: p.sticky }
+}
+
+priv fn Reader.choice(mut r: Reader) -> Vec<Step> fails { BadPattern } {
+    let left = r.sequence()?
+    if !r.skip('|') { return left }
+    let right = r.choice()?
+    let out: Vec<Step> = [Step { op: .Split, a: 1, b: left.len().to_i64() + 2 }]
+    for s in left { out.push(s) }
+    out.push(Step { op: .Jump, a: right.len().to_i64() + 1 })
+    for s in right { out.push(s) }
+    out
+}
+
+priv fn Reader.sequence(mut r: Reader) -> Vec<Step> fails { BadPattern } {
+    let out: Vec<Step> = []
+    while r.more() && r.peek() != '|' && r.peek() != ')' {
+        let one = r.atom()?
+        let one = r.repeated(move one)?
+        for s in one { out.push(s) }
+    }
+    out
+}
+
+priv fn Reader.number(mut r: Reader) -> Option<u64> {
+    let n: u64 = 0
+    let any = false
+    while r.peek() >= '0' && r.peek() <= '9' && n < 100_000 { n = n * 10 + (r.peek() - '0').to_u64(); r.at += 1; any = true }
+    if any { .Some(n) } else { .None }
+}
+
+priv fn Reader.repeated(mut r: Reader, move one: Vec<Step>) -> Vec<Step> fails { BadPattern } {
+    let least: u64 = 1
+    let most: Option<u64> = .Some(1)
+    let c = r.peek()
+    if !r.more() { return one }
+    if c == '*' { r.at += 1; least = 0; most = .None }
+    else if c == '+' { r.at += 1; most = .None }
+    else if c == '?' { r.at += 1; least = 0 }
+    else if c == '{' {
+        let back = r.at
+        r.at += 1
+        let .Some(from) = r.number() else { r.at = back; return one }
+        least = from
+        most = .Some(from)
+        if r.skip(',') { most = r.number() }
+        if !r.skip('}') { r.at = back; return one }
+    } else { return one }
+    let lazy = r.skip('?')
+    let size = one.len().to_i64()
+    let copies = least + (most ?? 0)
+    if copies * one.len() > 20_000 { fail BadPattern { message: "Invalid regular expression: too large" } }
+    let out: Vec<Step> = []
+    for i in 0..least { for s in one { out.push(s) } }
+    match most {
+        .None => {
+            let mark = r.marks.to_i64()
+            r.marks += 1
+            out.push(if lazy { Step { op: .Split, a: size + 4, b: 1 } } else { Step { op: .Split, a: 1, b: size + 4 } })
+            out.push(Step { op: .Mark, a: mark })
+            for s in one { out.push(s) }
+            out.push(Step { op: .Moved, a: mark })
+            out.push(Step { op: .Jump, a: -(size + 3) })
+        }
+        .Some(top) => {
+            let left = if top > least { (top - least).to_i64() } else { 0 }
+            while left > 0 {
+                let past = left * (size + 1)
+                out.push(if lazy { Step { op: .Split, a: past, b: 1 } } else { Step { op: .Split, a: 1, b: past } })
+                for s in one { out.push(s) }
+                left -= 1
+            }
+        }
+    }
+    out
+}
+
+priv fn Reader.set_step(mut r: Reader, not: bool, move ranges: Vec<Range>) -> Vec<Step> {
+    r.out.sets.push(Set1 { not, ranges })
+    [Step { op: .Set, a: (r.out.sets.len() - 1).to_i64() }]
+}
+
+priv fn Reader.atom(mut r: Reader) -> Vec<Step> fails { BadPattern } {
+    let c = r.peek()
+    r.at += 1
+    if c == '^' { return [Step { op: .Start }] }
+    if c == '$' { return [Step { op: .End }] }
+    if c == '.' { return [Step { op: .Any }] }
+    if c == '[' { return r.brackets()? }
+    if c == '(' { return r.group()? }
+    if c == '*' || c == '+' || c == '?' { fail BadPattern { message: "Invalid regular expression: Nothing to repeat" } }
+    if c == '\\' { return r.escape()? }
+    [Step { op: .Char, a: c.to_i64() }]
+}
+
+priv fn Reader.group(mut r: Reader) -> Vec<Step> fails { BadPattern } {
+    let kind: u64 = 0 // 0 kept, 1 not kept, 2 looks around
+    let look: i64 = 0
+    let slot: u64 = 0
+    if r.skip('?') {
+        let c = r.peek()
+        r.at += 1
+        if c == ':' { kind = 1 }
+        else if c == '=' { kind = 2; look = 0 }
+        else if c == '!' { kind = 2; look = 1 }
+        else if c == '<' && (r.peek() == '=' || r.peek() == '!') { kind = 2; look = if r.peek() == '=' { 2 } else { 3 }; r.at += 1 }
+        else if c == '<' {
+            let name = ""
+            while r.more() && r.peek() != '>' { name.push(char_text(r.peek())); r.at += 1 }
+            r.at += 1
+            r.out.names.push((name, r.out.groups + 1))
+        } else { fail BadPattern { message: "Invalid regular expression: Invalid group" } }
+    }
+    if kind == 0 { r.out.groups += 1; slot = r.out.groups }
+    let body = r.choice()?
+    if !r.skip(')') { fail BadPattern { message: "Invalid regular expression: Unterminated group" } }
+    if kind == 1 { return body }
+    let out: Vec<Step> = []
+    if kind == 2 { out.push(Step { op: .Look, a: look, b: body.len().to_i64() + 2 }) } else { out.push(Step { op: .Save, a: (slot * 2).to_i64() }) }
+    for s in body { out.push(s) }
+    out.push(if kind == 2 { Step { op: .Done } } else { Step { op: .Save, a: (slot * 2 + 1).to_i64() } })
+    out
+}
+
+priv fn known_set(c: u32) -> Option<Vec<Range>> {
+    if c == 'd' || c == 'D' { return .Some([Range { from: '0', to: '9' }]) }
+    if c == 'w' || c == 'W' { return .Some([Range { from: '0', to: '9' }, Range { from: 'A', to: 'Z' }, Range { from: '_', to: '_' }, Range { from: 'a', to: 'z' }]) }
+    if c == 's' || c == 'S' {
+        return .Some([Range { from: 9, to: 13 }, Range { from: 32, to: 32 }, Range { from: 0xa0, to: 0xa0 }, Range { from: 0x1680, to: 0x1680 }, Range { from: 0x2000, to: 0x200a }, Range { from: 0x2028, to: 0x2029 }, Range { from: 0x202f, to: 0x202f }, Range { from: 0x205f, to: 0x205f }, Range { from: 0x3000, to: 0x3000 }, Range { from: 0xfeff, to: 0xfeff }])
+    }
+    .None
+}
+
+/// Everything but the given ranges, which come in order.
+priv fn others(ranges: Vec<Range>) -> Vec<Range> {
+    let out: Vec<Range> = []
+    let next: u32 = 0
+    for r in ranges {
+        if r.from > next { out.push(Range { from: next, to: r.from - 1 }) }
+        next = r.to + 1
+    }
+    out.push(Range { from: next, to: 0x10ffff })
+    out
+}
+
+priv fn hex_of(c: u32) -> u32 {
+    if c >= '0' && c <= '9' { return c - '0' }
+    if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+    if c >= 'A' && c <= 'F' { return c - 'A' + 10 }
+    99
+}
+
+priv fn Reader.hex(mut r: Reader, n: u64) -> Option<u32> {
+    let v: u32 = 0
+    for i in 0..n {
+        let d = hex_of(r.ahead(i))
+        if d == 99 { return .None }
+        v = v * 16 + d
+    }
+    r.at += n
+    .Some(v)
+}
+
+/// The character that an escape stands for, after its backslash and letter were read.
+priv fn Reader.escaped(mut r: Reader, c: u32) -> u32 {
+    if c == 'n' { return 10 }
+    if c == 't' { return 9 }
+    if c == 'r' { return 13 }
+    if c == 'f' { return 12 }
+    if c == 'v' { return 11 }
+    if c == '0' { return 0 }
+    if c == 'x' { return r.hex(2) ?? c }
+    if c == 'u' {
+        if r.peek() == '{' {
+            let v: u32 = 0
+            r.at += 1
+            while r.more() && r.peek() != '}' { v = (v * 16 + hex_of(r.peek()) % 16) % 0x110000; r.at += 1 }
+            r.at += 1
+            return v
+        }
+        let high = r.hex(4) ?? return c
+        if high >= 0xd800 && high < 0xdc00 && r.peek() == '\\' && r.ahead(1) == 'u' {
+            r.at += 2
+            let low = r.hex(4) ?? return high
+            return 0x10000 + (high - 0xd800) * 0x400 + (low % 0x400)
+        }
+        return high
+    }
+    c
+}
+
+priv fn Reader.escape(mut r: Reader) -> Vec<Step> fails { BadPattern } {
+    if !r.more() { fail BadPattern { message: "Invalid regular expression: \\ at end of pattern" } }
+    let c = r.peek()
+    r.at += 1
+    if c == 'b' { return [Step { op: .Edge }] }
+    if c == 'B' { return [Step { op: .Inside }] }
+    if known_set(c) is .Some(ranges) { return r.set_step(c < 'a', move ranges) }
+    if c >= '1' && c <= '9' {
+        r.at -= 1
+        return [Step { op: .Back, a: (r.number() ?? 0).to_i64() }]
+    }
+    if c == 'k' && r.skip('<') {
+        let name = ""
+        while r.more() && r.peek() != '>' { name.push(char_text(r.peek())); r.at += 1 }
+        r.at += 1
+        for (n, g) in r.out.names { if n == name { return [Step { op: .Back, a: g.to_i64() }] } }
+        fail BadPattern { message: "Invalid named reference" }
+    }
+    if (c == 'p' || c == 'P') && r.peek() == '{' { fail BadPattern { message: "Unicode property escapes are not supported" } }
+    let one = r.escaped(c)
+    [Step { op: .Char, a: one.to_i64() }]
+}
+
+priv fn Reader.brackets(mut r: Reader) -> Vec<Step> fails { BadPattern } {
+    let not = r.skip('^')
+    let ranges: Vec<Range> = []
+    loop {
+        if !r.more() { fail BadPattern { message: "Invalid regular expression: Unterminated character class" } }
+        if r.skip(']') { break }
+        let from = r.peek()
+        r.at += 1
+        if from == '\\' {
+            let c = r.peek()
+            r.at += 1
+            if known_set(c) is .Some(set) {
+                let set = if c < 'a' { others(set) } else { set }
+                for x in set { ranges.push(Range { from: x.from, to: x.to }) }
+                continue
+            }
+            from = if c == 'b' { 8 } else { r.escaped(c) }
+        }
+        let to = from
+        if r.peek() == '-' && r.ahead(1) != ']' && r.ahead(1) != 0 {
+            r.at += 1
+            to = r.peek()
+            r.at += 1
+            if to == '\\' {
+                let c = r.peek()
+                r.at += 1
+                if known_set(c) is .Some(set) {
+                    for x in set { ranges.push(Range { from: x.from, to: x.to }) }
+                    ranges.push(Range { from: '-', to: '-' })
+                    to = from
+                } else { to = r.escaped(c) }
+            }
+            if to < from { fail BadPattern { message: "Invalid regular expression: Range out of order in character class" } }
+        }
+        ranges.push(Range { from, to })
+    }
+    r.set_step(not, move ranges)
+}
+
+pub fn char_text(c: u32) -> str {
+    std.text.from_scalar(if (c >= 0xd800 && c < 0xe000) || c > 0x10ffff { 0xfffd } else { c })
+}
+
+priv fn folded(c: u32) -> u32 { if c >= 'A' && c <= 'Z' { c + 32 } else if c >= 0xc0 && c <= 0xde && c != 0xd7 { c + 32 } else if c >= 0x391 && c <= 0x3a9 || c >= 0x410 && c <= 0x42f { c + 32 } else { c } }
+
+priv fn Set1.has(s: Set1, c: u32) -> bool {
+    for r in s.ranges { if c >= r.from && c <= r.to { return true } }
+    false
+}
+
+priv fn Pattern.in_set(p: Pattern, i: u64, c: u32) -> bool {
+    let s: view Set1 = p.sets[i]
+    let found = s.has(c)
+    if !found && p.fold {
+        let low = folded(c)
+        found = s.has(low) || (low >= 'a' && low <= 'z' && s.has(low - 32)) || (low > 0xe0 && s.has(low - 32))
+    }
+    found != s.not
+}
+
+/// The character that begins at a place in UTF-8 text, and its length.
+pub fn char_at(t: [u8], at: u64) -> (u32, u64) {
+    let b = t[at].to_u32()
+    if b < 0x80 { return (b, 1) }
+    if b < 0xe0 && at + 1 < t.len() { return ((b % 32) * 64 + t[at + 1].to_u32() % 64, 2) }
+    if b < 0xf0 && at + 2 < t.len() { return ((b % 16) * 4096 + (t[at + 1].to_u32() % 64) * 64 + t[at + 2].to_u32() % 64, 3) }
+    if at + 3 < t.len() { return ((b % 8) * 262144 + (t[at + 1].to_u32() % 64) * 4096 + (t[at + 2].to_u32() % 64) * 64 + t[at + 3].to_u32() % 64, 4) }
+    (0xfffd, 1)
+}
+
+priv fn is_word(b: u8) -> bool { b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '_' }
+
+priv fn at_edge(t: [u8], at: u64) -> bool { (at > 0 && is_word(t[at - 1])) != (at < t.len() && is_word(t[at])) }
+
+/// A choice to come back to, or a slot to put back.
+@derive(Copy)
+priv struct Choice { step: i64, at: i64, slot: i64 }
+
+const NO_END: u64 = 0xffff_ffff_ffff
+
+priv fn Pattern.run(p: Pattern, t: [u8], first: u64, start: u64, end: u64, mut slots: Vec<i64>, mut budget: u64) -> bool fails { TooSlow } {
+    let choices: Vec<Choice> = []
+    let pc = first
+    let at = start
+    let marks = (p.groups + 1) * 2
+    loop {
+        if budget == 0 { fail TooSlow {} }
+        budget -= 1
+        let s = p.steps[pc]
+        let good = true
+        match s.op {
+            .Char => {
+                good = false
+                if at < t.len() {
+                    let (c, n) = char_at(t, at)
+                    if c.to_i64() == s.a || (p.fold && folded(c) == folded(s.a.to_u32())) { good = true; at += n; pc += 1 }
+                }
+            }
+            .Any => {
+                good = false
+                if at < t.len() {
+                    let (c, n) = char_at(t, at)
+                    if p.all || (c != 10 && c != 13 && c != 0x2028 && c != 0x2029) { good = true; at += n; pc += 1 }
+                }
+            }
+            .Set => {
+                good = false
+                if at < t.len() {
+                    let (c, n) = char_at(t, at)
+                    if p.in_set(s.a.to_u64(), c) { good = true; at += n; pc += 1 }
+                }
+            }
+            .Split => {
+                choices.push(Choice { step: pc.to_i64() + s.b, at: at.to_i64(), slot: -1 })
+                pc = (pc.to_i64() + s.a).to_u64()
+            }
+            .Jump => { pc = (pc.to_i64() + s.a).to_u64() }
+            .Save => {
+                let i = s.a.to_u64()
+                choices.push(Choice { step: 0, at: slots[i], slot: s.a })
+                slots[i] = at.to_i64()
+                pc += 1
+            }
+            .Mark => {
+                let i = marks + s.a.to_u64()
+                choices.push(Choice { step: 0, at: slots[i], slot: i.to_i64() })
+                slots[i] = at.to_i64()
+                pc += 1
+            }
+            .Moved => { if slots[marks + s.a.to_u64()] == at.to_i64() { good = false } else { pc += 1 } }
+            .Start => { if at == 0 || (p.lines && t[at - 1] == '\n') { pc += 1 } else { good = false } }
+            .End => { if at == t.len() || (p.lines && t[at] == '\n') { pc += 1 } else { good = false } }
+            .Edge => { if at_edge(t, at) { pc += 1 } else { good = false } }
+            .Inside => { if at_edge(t, at) { good = false } else { pc += 1 } }
+            .Back => {
+                let g = s.a.to_u64()
+                if g <= p.groups && slots[g * 2] >= 0 && slots[g * 2 + 1] >= 0 {
+                    let from = slots[g * 2].to_u64()
+                    let size = slots[g * 2 + 1].to_u64() - from
+                    if at + size > t.len() { good = false } else { for i in 0..size { if t[at + i] != t[from + i] { good = false } } }
+                    if good { at += size }
+                }
+                if good { pc += 1 }
+            }
+            .Look => {
+                let found = false
+                if s.a < 2 { found = p.run(t, pc + 1, at, NO_END, mut slots, mut budget)? } else {
+                    let from = at.to_i64()
+                    while from >= 0 && !found {
+                        let f = from.to_u64()
+                        if f == t.len() || t[f] < 0x80 || t[f] >= 0xc0 { found = p.run(t, pc + 1, f, at, mut slots, mut budget)? }
+                        from -= 1
+                    }
+                }
+                if found == (s.a % 2 == 0) { pc = (pc.to_i64() + s.b).to_u64() } else { good = false }
+            }
+            .Done => {
+                if end == NO_END || at == end {
+                    if first == 0 { slots[1] = at.to_i64() }
+                    return true
+                }
+                good = false
+            }
+        }
+        if good { continue }
+        let found = false
+        while (try choices.pop()).ok() is .Some(c) {
+            if c.slot >= 0 { slots[c.slot.to_u64()] = c.at } else {
+                pc = c.step.to_u64()
+                at = c.at.to_u64()
+                found = true
+                break
+            }
+        }
+        if !found { return false }
+    }
+}
+
+/// The places of a match and its groups, from `from` on: pairs of first and last, -1 for a group that took no part.
+pub fn Pattern.find(p: Pattern, t: [u8], from: u64, mut budget: u64) -> Option<Vec<i64>> fails { TooSlow } {
+    let at = from
+    let head = p.steps[0]
+    while at <= t.len() {
+        // Most places can't begin a match when the pattern starts with a plain character.
+        if head.op == .Char && !p.fold && head.a < 128 && !p.sticky {
+            let c = head.a.to_u8()
+            while at < t.len() && t[at] != c { at += 1 }
+            if at == t.len() { return .None }
+        }
+        if at == t.len() || t[at] < 0x80 || t[at] >= 0xc0 {
+            let slots: Vec<i64> = Vec.filled<i64>(p.slots, -1)
+            slots[0] = at.to_i64()
+            if p.run(t, 0, at, NO_END, mut slots, mut budget)? {
+                slots.truncate((p.groups + 1) * 2)
+                return .Some(slots)
+            }
+        }
+        if p.sticky { return .None }
+        at += 1
+    }
+    .None
+}
+
+priv fn found(pattern: str, flags: str, text: str) -> str {
+    let p = Pattern.read(pattern, flags) ?? return "bad"
+    let budget: u64 = 100_000
+    match try p.find(std.bytes.of_str(text), 0, mut budget) {
+        .Ok(.Some(slots)) => {
+            let out: Vec<str> = []
+            for i in 0..slots.len() / 2 {
+                if slots[i * 2] < 0 || slots[i * 2 + 1] < 0 { out.push("-") } else { out.push(text[slots[i * 2].to_u64()..slots[i * 2 + 1].to_u64()].clone()) }
+            }
+            std.text.join(out, "|")
+        }
+        .Ok(.None) => "none",
+        .Err(_) => "slow",
+    }
+}
+
+test "patterns" {
+    assert found("^(\\d+)\\s*[xX×*]\\s*(\\d+)$$", "", "1280 × 720") == "1280 × 720|1280|720"
+    assert found("a|bc", "", "xbc") == "bc"
+    assert found("(a+)+b", "", "aaac") == "none"
+    assert found("(a+)+$$", "", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab") == "slow"
+    assert found("\\.(?:png|jpe?g)$$", "i", "A.JPG") == ".JPG"
+    assert found("(?<![A-Za-z0-9_.])(?:(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(?![A-Za-z0-9_]|\\.\\d)", "", "v1.2.3.4 at 192.168.10.254.") == "192.168.10.254"
+    assert found("^data:[^;,]*;base64,(.*)$$", "s", "data:a/b;base64,AB\nC") == "data:a/b;base64,AB\nC|AB\nC"
+    assert found("(\\w)\\1", "", "abccd") == "cc|c"
+    assert found("(?:a|(b))*c", "", "abac") == "abac|b"
+    assert found("a{2,3}?", "", "aaaa") == "aa"
+    assert found("[^\\s\\d]+", "", "12 ab") == "ab"
+    assert found("\\bis\\b", "", "this is") == "is"
+    assert found("(?:)*x", "", "x") == "x"
+    assert found("[", "", "x") == "bad"
+    assert found("x{,3}", "", "x{,3}") == "x{,3}"
+}

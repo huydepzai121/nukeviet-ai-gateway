@@ -1,0 +1,556 @@
+/// Bars, areas and rings drawn with plain elements and SVG, laid out like the original's charts.
+namespace console
+
+/// One coloured line, area or stack of bars.
+pub struct Series { pub name: str, pub color: str, pub values: Vec<f64>, pub total: f64 }
+
+/// Points in time along the bottom, and what each name used at every one of them.
+pub struct Plot { pub times: Vec<str>, pub series: Vec<Series> }
+
+priv const COLORS: [str; 10] = ["#1664FF", "#1AC6FF", "#FF8A00", "#3CC780", "#7442D4", "#FFC400", "#304D77", "#B48DEB", "#009488", "#FF7DDA"]
+/// Used when there are more than ten names.
+priv const MORE_COLORS: [str; 20] = [
+    "#1664FF", "#B2CFFF", "#1AC6FF", "#94EFFF", "#FF8A00", "#FFCE7A", "#3CC780", "#B9EDCD", "#7442D4", "#DDC5FA",
+    "#FFC400", "#FAE878", "#304D77", "#8B959E", "#B48DEB", "#EFE3FF", "#009488", "#59BAA8", "#FF7DDA", "#FFCFEE",
+]
+priv const USER_COLORS: [str; 10] = ["#5B8FF9", "#5AD8A6", "#F6BD16", "#E8684A", "#6DC8EC", "#9270CA", "#FF9D4D", "#269A99", "#FF99C3", "#5D7092"]
+
+/// A point in time as the bottom axis shows it.
+priv fn time_label(s: State, at: i64, step: u32) -> str {
+    match step {
+        0 => clock_text(s, at, "%m-%d %H:00"),
+        1 => clock_text(s, at, "%m-%d"),
+        _ => "${clock_text(s, at, "%m-%d")} - ${clock_text(s, at + 6 * 86_400, "%m-%d")}",
+    }
+}
+
+/// Labels of the times with usage. With `pad`, fewer than seven become the seven up to the last one.
+priv fn chart_times(s: State, step: u32, pad: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let last: i64 = 0
+    for row in s.usage {
+        let label = time_label(s, row.created_at, step)
+        if out.is_empty() || out[out.len() - 1] != label { out.push(label) }
+        last = std.num.max(last, row.created_at)
+    }
+    if !pad || out.is_empty() || out.len() >= 7 { return out }
+    let width = match step {
+        0 => 3600,
+        1 => 86_400,
+        _ => 604_800,
+    }
+    let full: Vec<str> = []
+    for i in 0i64..7i64 { full.push(time_label(s, last - (6 - i) * width, step)) }
+    full
+}
+
+/// The model's place among all models by name, which fixes its colour in every chart.
+priv fn sorted_models(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in s.usage { if !out.contains(row.model_name) { out.push(row.model_name.clone()) } }
+    out.sort()
+    out
+}
+
+priv fn color_at(place: u64, names: u64) -> str {
+    // One more name than models: "Other" always has a colour of its own.
+    if names + 1 <= 10 { COLORS[place % 10].clone() } else { MORE_COLORS[place % 20].clone() }
+}
+
+/// Usage over time by model, or by user. `calls` counts requests instead of quota.
+/// Names past the first `most` are added up as "Other".
+priv fn plot_of(s: State, by_user: bool, calls: bool, step: u32, pad: bool, most: u64) -> Plot {
+    let times = chart_times(s, step, pad)
+    let models = sorted_models(s)
+    let all: Vec<Series> = []
+    for row in s.usage {
+        let name = if by_user { row.username.clone() } else { row.model_name.clone() }
+        let at = all.len()
+        for i in 0..all.len() { if all[i].name == name { at = i } }
+        if at == all.len() {
+            let place = models.len()
+            for i in 0..models.len() { if models[i] == name { place = i } }
+            let values: Vec<f64> = []
+            for _ in 0..times.len() { values.push(0.0) }
+            all.push(Series { name, color: color_at(place, models.len()), values, total: 0.0 })
+        }
+        let n = if calls { row.count.to_f64() } else { row.quota.to_f64() }
+        all[at].total += n
+        let label = time_label(s, row.created_at, step)
+        for i in 0..times.len() { if times[i] == label { all[at].values[i] += n } }
+    }
+    // Biggest first, keeping the order of equal ones.
+    for i in 1..all.len() {
+        let j = i
+        while j > 0 && all[j - 1].total < all[j].total {
+            all.swap(j - 1, j)
+            j -= 1
+        }
+    }
+    let series: Vec<Series> = []
+    let rest = Series { name: "Other", color: color_at(models.len(), models.len()), values: [], total: 0.0 }
+    for i in 0..all.len() {
+        let one = Series { name: all[i].name.clone(), color: all[i].color.clone(), values: all[i].values.clone(), total: all[i].total }
+        if i < most {
+            if by_user { one.color = USER_COLORS[i % 10].clone() }
+            series.push(one)
+        } else {
+            rest.total += one.total
+            if rest.values.is_empty() {
+                rest.values = one.values.clone()
+            } else {
+                for k in 0..rest.values.len() { rest.values[k] += one.values[k] }
+            }
+        }
+    }
+    if !by_user && !rest.values.is_empty() { series.push(rest) }
+    Plot { times, series }
+}
+
+/// Quota as dollars with the four decimals the charts plot.
+pub fn Plot.to_dollars(mut p: Plot) {
+    for i in 0..p.series.len() {
+        for k in 0..p.series[i].values.len() {
+            p.series[i].values[k] = std.f64.round(p.series[i].values[k] / QUOTA_PER_UNIT.to_f64() * 10000.0) / 10000.0
+        }
+    }
+}
+
+/// The round distance between two lines of a scale from 0 to `top`, about five of them.
+priv fn tick_step(top: f64) -> f64 {
+    if top <= 0.0 { return 1.0 }
+    let raw = top / 5.0
+    let unit = 1.0
+    while unit > raw { unit /= 10.0 }
+    while unit * 10.0 <= raw { unit *= 10.0 }
+    let over = raw / unit
+    if over >= 7.071 { unit * 10.0 } else if over >= 3.162 { unit * 5.0 } else if over >= 1.414 { unit * 2.0 } else { unit }
+}
+
+/// Lines of the scale from 0 up to the first one that is not below `top`.
+priv fn ticks(top: f64) -> Vec<f64> {
+    let step = tick_step(top)
+    let count = std.f64.ceil(top / step - 0.0001).to_i64()
+    let out: Vec<f64> = []
+    for i in 0..std.num.max(count, 1) + 1 { out.push(i.to_f64() * step) }
+    out
+}
+
+priv fn pct(x: f64) -> str { "${trim_decimal(x, 3)}%" }
+
+/// Middle of band `i` of `n`, from 0 to 100.
+priv fn band_at(i: u64, n: u64) -> f64 { (i.to_f64() + 0.75) / (n.to_f64() + 0.5) * 100.0 }
+
+/// An SVG path through the points that never swings past them.
+priv fn smooth_path(xs: [f64], ys: [f64]) -> str {
+    let n = xs.len()
+    if n == 0 { return "" }
+    let out = "M ${trim_decimal(xs[0], 3)} ${trim_decimal(ys[0], 3)}"
+    let slopes: Vec<f64> = []
+    for i in 1..n { slopes.push((ys[i] - ys[i - 1]) / (xs[i] - xs[i - 1])) }
+    let tilt: Vec<f64> = []
+    for i in 0..n {
+        if n == 1 {
+            tilt.push(0.0)
+        } else if i == 0 || i == n - 1 {
+            tilt.push(0.0)
+        } else {
+            let a = slopes[i - 1]
+            let b = slopes[i]
+            tilt.push(if a * b <= 0.0 { 0.0 } else { std.f64.signum(a) * std.f64.min(std.f64.min(std.f64.abs(a), std.f64.abs(b)) * 2.0, std.f64.abs(a + b) / 2.0) })
+        }
+    }
+    if n > 2 {
+        tilt[0] = (3.0 * slopes[0] - tilt[1]) / 2.0
+        tilt[n - 1] = (3.0 * slopes[n - 2] - tilt[n - 2]) / 2.0
+    } else if n == 2 {
+        tilt[0] = slopes[0]
+        tilt[1] = slopes[0]
+    }
+    for i in 1..n {
+        let third = (xs[i] - xs[i - 1]) / 3.0
+        for (x, y) in [
+            (xs[i - 1] + third, ys[i - 1] + third * tilt[i - 1]), (xs[i] - third, ys[i] - third * tilt[i]), (xs[i], ys[i]),
+        ] {
+            out.push(if x == xs[i - 1] + third { " C" } else { "," })
+            out.push(" ${trim_decimal(x, 3)} ${trim_decimal(y, 3)}")
+        }
+    }
+    out
+}
+
+/// Pixels left of the plot for scale labels this long.
+priv fn axis_room(labels: [str]) -> f64 {
+    let most: u64 = 1
+    for l in labels { most = std.num.max(most, l.len()) }
+    20.0 + most.to_f64() * 6.8 + 12.0
+}
+
+/// Every how many labels one is written, so that they do not run into each other.
+priv fn label_gap(s: State, times: [str]) -> u64 {
+    if times.is_empty() { return 1 }
+    let room: u64 = if s.mobile { 260 } else { 1040 }
+    let fit = std.num.max(room / (times[0].len() * 6 + 10), 1)
+    (times.len() + fit - 1) / fit
+}
+
+priv fn chart_title(title: str, sub: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.attr("style", "position: absolute; left: 20px; top: 25px; font-size: 16px; line-height: 20px; font-weight: 700; color: #21252C;")
+        v.text(title)
+    }
+    if !sub.is_empty() {
+        v.div { v =>
+            v.attr("style", "position: absolute; left: 20px; top: 48px; font-size: 14px; line-height: 18px; color: #89909D;")
+            v.text(sub)
+        }
+    }
+}
+
+priv fn chart_legend(plot: Plot, column: bool, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.attr("style", if column { "position: absolute; left: 21px; top: 68px; bottom: 20px; display: flex; flex-direction: column; justify-content: center; gap: 7px; max-width: 40%; overflow: hidden;" } else { "position: absolute; left: 20px; right: 20px; bottom: 21px; height: 18px; display: flex; flex-wrap: wrap; justify-content: center; gap: 0 14px; overflow: hidden;" })
+        for one in plot.series {
+            v.span { v =>
+                v.attr("style", "display: inline-flex; align-items: center; gap: 6px; font-size: 12px; line-height: 18px; color: #6F6F6F; white-space: nowrap;")
+                v.span { v =>
+                    v.attr("style", "width: 10px; height: 10px; flex: none; background: ${one.color};${if column { " border-radius: 50%;" } else { "" }}")
+                }
+                v.text(one.name)
+            }
+        }
+    }
+}
+
+/// Lines and labels of the scale, the bottom line, and the plot itself in `body`.
+priv fn chart_frame(s: State, labels: [str], below: [str], top_px: i64, gap: u64, mut v: web.View<Msg>, body: (mut web.View<Msg>) -> ()) {
+    let left = axis_room(labels)
+    v.div { v =>
+        v.attr("style", "position: absolute; left: ${trim_decimal(left, 1)}px; right: 20px; top: ${top_px}px; bottom: 80px;")
+        let last = std.num.max(labels.len(), 2) - 1
+        for i in 0..labels.len() {
+            let y = pct(100.0 - i.to_f64() / last.to_f64() * 100.0)
+            let line = if i == 0 { "#E8EAEE" } else { "#F8F8FA" }
+            v.div { v => v.attr("style", "position: absolute; left: 0; right: 0; top: calc($y - 1px); height: 2px; background: $line;") }
+            v.div { v =>
+                v.attr("style", "position: absolute; right: calc(100% + 11px); top: calc($y - 8px); font-size: 12px; line-height: 16px; color: #89909D; white-space: nowrap;")
+                v.text(labels[i])
+            }
+        }
+        for i in 0..below.len() {
+            if i % gap == 0 {
+                let x = pct(band_at(i, below.len()))
+                v.div { v => v.attr("style", "position: absolute; left: $x; top: 100%; width: 1px; height: 5px; background: #E8EAEE;") }
+                v.div { v =>
+                    v.attr("style", "position: absolute; left: $x; top: calc(100% + 11px); transform: translateX(-50%); font-size: 12px; line-height: 16px; color: #89909D; white-space: nowrap;")
+                    v.text(below[i])
+                }
+            }
+        }
+        body(mut v)
+    }
+}
+
+priv fn plain_labels(marks: [f64]) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in marks { out.push(trim_decimal(m, 6)) }
+    out
+}
+
+/// Bars of every model on top of each other, one stack per point in time.
+pub fn stacked_bars(s: State, plot: Plot, mut v: web.View<Msg>) {
+    let top = 0.0
+    for i in 0..plot.times.len() {
+        let sum = 0.0
+        for one in plot.series {
+            sum += one.values[i]
+        }
+        top = std.f64.max(top, sum)
+    }
+    let marks = ticks(top)
+    let full = marks[marks.len() - 1]
+    chart_frame(s, plain_labels(marks), plot.times, 26, label_gap(s, plot.times), mut v) { v =>
+        for i in 0..plot.times.len() {
+            let wide = 90.0 / (plot.times.len().to_f64() + 0.5)
+            let base = 0.0
+            for one in plot.series {
+                let tall = one.values[i] / full * 100.0
+                if tall > 0.0 {
+                    v.div { v =>
+                        v.attr("title", "${plot.times[i]}\n${one.name}: ${s.chart_quota(one.values[i] * QUOTA_PER_UNIT.to_f64())}")
+                        v.attr("style", "position: absolute; left: ${pct(band_at(i, plot.times.len()) - wide / 2.0)}; width: ${pct(wide)}; bottom: ${pct(base)}; height: ${pct(tall)}; background: ${one.color};")
+                    }
+                }
+                base += tall
+            }
+        }
+    }
+    chart_legend(plot, false, mut v)
+}
+
+/// One smooth line per name with a faint fill under it.
+pub fn area_lines(s: State, plot: Plot, top_px: i64, money: bool, mut v: web.View<Msg>) {
+    let top = 0.0
+    for one in plot.series {
+        for x in one.values {
+            top = std.f64.max(top, x)
+        }
+    }
+    let marks = ticks(top)
+    let full = marks[marks.len() - 1]
+    let labels = plain_labels(marks)
+    if money {
+        labels = []
+        for m in marks {
+            labels.push(s.chart_quota(m))
+        }
+    }
+    chart_frame(s, labels, plot.times, top_px, label_gap(s, plot.times), mut v) { v =>
+        v.svg_el("svg") { v =>
+            v.attr("viewBox", "0 0 100 100")
+            v.attr("preserveAspectRatio", "none")
+            v.attr("aria-hidden", "true")
+            v.attr("style", "position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible;")
+            for one in plot.series {
+                let xs: Vec<f64> = []
+                let ys: Vec<f64> = []
+                for i in 0..one.values.len() {
+                    xs.push(band_at(i, one.values.len()))
+                    ys.push(100.0 - one.values[i] / full * 100.0)
+                }
+                if xs.len() > 1 {
+                    let path = smooth_path(xs, ys)
+                    v.svg_el("path") { v =>
+                        v.attr("d", "$path L ${trim_decimal(xs[xs.len() - 1], 3)} 100 L ${trim_decimal(xs[0], 3)} 100 Z")
+                        v.attr("fill", one.color)
+                        v.attr("fill-opacity", "0.08")
+                    }
+                    v.svg_el("path") { v =>
+                        v.attr("d", path)
+                        v.attr("fill", "none")
+                        v.attr("stroke", one.color)
+                        v.attr("stroke-width", "2")
+                        v.attr("vector-effect", "non-scaling-stroke")
+                    }
+                }
+            }
+        }
+    }
+    chart_legend(plot, false, mut v)
+}
+
+/// One bar per name, biggest first.
+pub fn rank_bars(s: State, plot: Plot, mut v: web.View<Msg>) {
+    let marks = ticks(if plot.series.is_empty() { 0.0 } else { plot.series[0].total })
+    let full = marks[marks.len() - 1]
+    let names: Vec<str> = []
+    for one in plot.series {
+        names.push(one.name.clone())
+    }
+    chart_frame(s, plain_labels(marks), names, 75, label_gap(s, names), mut v) { v =>
+        let wide = 90.0 / (names.len().to_f64() + 0.5)
+        for i in 0..names.len() {
+            let one = plot.series[i]
+            v.div { v =>
+                v.attr("title", "${one.name}: ${trim_decimal(one.total, 0)}")
+                v.attr("style", "position: absolute; left: ${pct(band_at(i, names.len()) - wide / 2.0)}; width: ${pct(wide)}; bottom: 0; height: ${pct(one.total / full * 100.0)}; background: ${one.color};")
+            }
+        }
+    }
+    chart_legend(plot, false, mut v)
+}
+
+/// One bar per user lying on its side, with the amount at its end.
+pub fn user_bars(s: State, plot: Plot, mut v: web.View<Msg>) {
+    let marks = ticks(if plot.series.is_empty() { 0.0 } else { plot.series[0].total })
+    let full = marks[marks.len() - 1]
+    let names: Vec<str> = []
+    for one in plot.series {
+        names.push(one.name.clone())
+    }
+    let left = trim_decimal(axis_room(names) + 6.0, 1)
+    let n = plot.series.len().to_f64()
+    v.div { v =>
+        v.attr("style", "position: absolute; left: ${left}px; right: 20px; top: 91px; bottom: 20px; border-left: 1px solid #E8EAEE;")
+        for i in 0..plot.series.len() {
+            let one = plot.series[i]
+            let mid = (i.to_f64() + 0.8) / (n + 0.6) * 100.0
+            let tall = 90.0 / (n + 0.6)
+            let wide = pct(one.total / full * 100.0)
+            v.div { v =>
+                v.attr("title", "${one.name}: ${s.chart_quota(one.total)}")
+                v.attr("style", "position: absolute; left: 0; width: $wide; top: ${pct(mid - tall / 2.0)}; height: ${pct(tall)}; background: ${one.color};")
+            }
+            v.div { v =>
+                v.attr("style", "position: absolute; right: calc(100% + 16px); top: calc(${pct(mid)} - 8px); font-size: 12px; line-height: 16px; color: #89909D; white-space: nowrap;")
+                v.text(one.name)
+            }
+            v.div { v =>
+                v.attr("style", "position: absolute; left: calc($wide + 6px); top: calc(${pct(mid)} - 8px); font-size: 11px; line-height: 16px; color: ${one.color}; white-space: nowrap;")
+                v.text(s.chart_quota(one.total))
+            }
+        }
+    }
+}
+
+/// The point at `angle` from the top, clockwise, `r` from the middle of the ring.
+priv fn spot(angle: f64, r: f64) -> str {
+    "${trim_decimal(140.0 + std.f64.sin(angle) * r, 3)} ${trim_decimal(140.0 - std.f64.cos(angle) * r, 3)}"
+}
+
+/// The outline of one ring part, pulled in by `inset` so that a wide round stroke fills it out again.
+priv fn ring_part(from: f64, to: f64, outer: f64, inner: f64, inset: f64) -> str {
+    let ro = outer - inset
+    let ri = inner + inset
+    let ao = std.f64.asin(inset / ro)
+    let ai = std.f64.asin(inset / ri)
+    let big = if to - from > std.f64.PI { "1" } else { "0" }
+    let outer_r = trim_decimal(ro, 3)
+    let inner_r = trim_decimal(ri, 3)
+    "M ${spot(from + ao, ro)} A $outer_r $outer_r 0 $big 1 ${spot(to - ao, ro)} L ${spot(to - ai, ri)} A $inner_r $inner_r 0 $big 0 ${spot(from + ai, ri)} Z"
+}
+
+/// Share of every model in the calls.
+pub fn ring(s: State, plot: Plot, mut v: web.View<Msg>) {
+    let sum = 0.0
+    for one in plot.series {
+        sum += one.total
+    }
+    v.div { v =>
+        v.attr("style", "position: absolute; left: 132px; right: 20px; top: 68px; bottom: 20px;")
+        v.svg_el("svg") { v =>
+            v.attr("viewBox", "0 0 280 280")
+            v.attr("role", "img")
+            v.attr("aria-label", "Call Count Distribution")
+            v.attr("style", "width: 100%; height: 100%; overflow: visible;")
+            if plot.series.len() == 1 && sum > 0.0 {
+                v.svg_el("circle") { v =>
+                    v.attr("cx", "140")
+                    v.attr("cy", "140")
+                    v.attr("r", "91")
+                    v.attr("fill", "none")
+                    v.attr("stroke-width", "42")
+                    v.attr("stroke", plot.series[0].color)
+                }
+            }
+            let from = 0.0
+            for one in plot.series {
+                let to = from + one.total / std.f64.max(sum, 1.0) * std.f64.TAU
+                let mid = (from + to) / 2.0
+                if one.total > 0.0 {
+                    if plot.series.len() > 1 {
+                        let round = if to - from > 0.35 { 8.0 } else { 0.5 }
+                        v.svg_el("path") { v =>
+                            v.attr("d", ring_part(from + 0.005, to - 0.005, 112.0, 70.0, round))
+                            v.attr("fill", one.color)
+                            v.attr("stroke", one.color)
+                            v.attr("stroke-width", trim_decimal(round * 2.0, 1))
+                            v.attr("stroke-linejoin", "round")
+                            v.svg_el("title") { v =>
+                                v.text("${one.name}: ${trim_decimal(one.total, 0)}")
+                            }
+                        }
+                    }
+                    let right = std.f64.sin(mid) >= 0.0
+                    let side = if right { 1.0 } else { 0.0 - 1.0 }
+                    let x = 140.0 + std.f64.sin(mid) * 132.0
+                    let y = trim_decimal(140.0 - std.f64.cos(mid) * 132.0, 2)
+                    if to - from > 0.12 && !s.mobile {
+                        v.svg_el("path") { v =>
+                            v.attr("d", "M ${trim_decimal(140.0 + std.f64.sin(mid) * 112.0, 2)} ${trim_decimal(140.0 - std.f64.cos(mid) * 112.0, 2)} L ${trim_decimal(x, 2)} $y L ${trim_decimal(x + side * 10.0, 2)} $y")
+                            v.attr("fill", "none")
+                            v.attr("stroke", one.color)
+                        }
+                        v.svg_el("text") { v =>
+                            v.attr("x", trim_decimal(x + side * 16.0, 2))
+                            v.attr("y", y)
+                            v.attr("dominant-baseline", "central")
+                            v.attr("text-anchor", if right { "start" } else { "end" })
+                            v.attr("font-size", "14")
+                            v.attr("fill", one.color)
+                            v.text(one.name)
+                        }
+                    }
+                }
+                from = to
+            }
+        }
+    }
+    chart_legend(plot, true, mut v)
+}
+
+test "scales end on a round number" {
+    assert plain_labels(ticks(2.0)).len() == 5
+    let small = plain_labels(ticks(0.0007))
+    assert small.len() == 8 && small[7] == "0.0007"
+}
+
+/// A small line over time with round marks, one per value, coloured by `inks`.
+pub fn trend(s: State, times: [str], values: [f64], inks: [str], line: str, low: f64, unit: str, mut v: web.View<Msg>) {
+    let high = if low > 0.0 || unit == "%" { 100.0 } else { 0.0 }
+    for x in values { high = std.f64.max(high, x) }
+    let step: f64 = 1.0
+    while step * 7.0 < high - low { step *= 10.0 }
+    // The roundest distance that leaves at most six lines.
+    for part in [10.0f64, 5.0, 4.0, 2.5, 2.0] { if (high - low) / (step / part) <= 5.0 { step /= part; break } }
+    let top = if unit == "%" { 100.0 } else { std.f64.ceil(high / step - 0.0001) * step }
+    if top <= low { top = low + 1.0 }
+    let labels: Vec<str> = []
+    let mark = low
+    while mark <= top + step / 1000.0 {
+        labels.push("${trim_decimal(mark, 3)}$unit")
+        mark += step
+    }
+    let room = 0
+    for l in labels { room = std.num.max(room, l.len()) }
+    let left = room * 6 + 32
+    let ink = "color-mix(in oklab, var(--foreground) 58%, transparent)"
+    box(mut v, "relative size-full") { v =>
+        v.div { v =>
+            v.attr("style", "position: absolute; left: ${left}px; right: 21px; top: 25px; bottom: 38px;")
+            for i in 0..labels.len() {
+                let y = pct(100.0 - i.to_f64() * step / (top - low) * 100.0)
+                v.div { v => v.attr("style", "position: absolute; left: 0; right: 0; top: $y; border-top: 1px ${if i == 0 { "solid" } else { "dashed" }} color-mix(in oklab, var(--foreground) 14%, transparent);") }
+                v.div { v =>
+                    v.attr("style", "position: absolute; right: calc(100% + 12px); top: calc($y - 6px); font-size: 10px; line-height: 12px; color: $ink; white-space: nowrap;")
+                    v.text(labels[i])
+                }
+            }
+            let gap = label_gap(s, times)
+            let xs: Vec<f64> = []
+            let ys: Vec<f64> = []
+            for i in 0..values.len() {
+                let x = (i.to_f64() + 0.5) / values.len().to_f64() * 100.0
+                xs.push(x)
+                ys.push(100.0 - (values[i] - low) / (top - low) * 100.0)
+                if i % gap == 0 {
+                    v.div { v =>
+                        v.attr("style", "position: absolute; left: ${pct(x)}; top: calc(100% + 7px); transform: translateX(-50%); font-size: 10px; line-height: 12px; color: $ink; white-space: nowrap;")
+                        v.text(times[i])
+                    }
+                }
+            }
+            if xs.len() > 1 {
+                v.svg_el("svg") { v =>
+                    v.attr("viewBox", "0 0 100 100")
+                    v.attr("preserveAspectRatio", "none")
+                    v.attr("aria-hidden", "true")
+                    v.attr("style", "position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible;")
+                    v.svg_el("path") { v =>
+                        v.attr("d", smooth_path(xs, ys))
+                        v.attr("fill", "none")
+                        v.attr("stroke", line)
+                        v.attr("stroke-width", "2")
+                        v.attr("vector-effect", "non-scaling-stroke")
+                    }
+                }
+            }
+            for i in 0..xs.len() {
+                v.div { v =>
+                    v.attr("style", "position: absolute; left: ${pct(xs[i])}; top: ${pct(ys[i])}; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; border: 1.5px solid #fff; background: ${inks[i]};")
+                    v.attr("title", "${times[i]}: ${trim_decimal(values[i], 2)}$unit")
+                }
+            }
+        }
+    }
+}

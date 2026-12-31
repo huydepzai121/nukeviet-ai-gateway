@@ -1,0 +1,2043 @@
+/// The model square: the public price list with filters, and the details of one model.
+namespace console
+
+priv const GLOW: str = "background: radial-gradient(60% 50% at 20% 20%, oklch(0.72 0.18 250 / 0.8) 0%, transparent 70%), radial-gradient(50% 40% at 80% 15%, oklch(0.65 0.15 200 / 0.6) 0%, transparent 70%), radial-gradient(40% 35% at 50% 70%, oklch(0.7 0.12 280 / 0.4) 0%, transparent 70%); mask-image: linear-gradient(black 40%, transparent 100%);"
+priv const INK_BADGE: str = "inline-flex w-fit max-w-full min-w-0 shrink items-center font-medium tracking-normal whitespace-nowrap transition-colors rounded-4xl h-5 gap-1 px-1.5 text-sm leading-none"
+priv const NOTE_ON: str = "rounded-md px-1.5 py-0.5 text-[12px] bg-background text-foreground"
+priv const NOTE_OFF: str = "rounded-md px-1.5 py-0.5 text-[12px] bg-muted text-muted-foreground"
+priv const TITLE_SMALL: str = "text-muted-foreground mb-3 text-xs font-semibold tracking-wider uppercase"
+priv const SQ_CELL: str = "p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0 max-w-full min-w-0 overflow-hidden py-2.5"
+priv const PARAM_CELL: str = "p-2 whitespace-nowrap [&:has([role=checkbox])]:pr-0 max-w-full min-w-0 overflow-hidden py-2 align-top"
+priv const CODE_SMALL: str = "bg-muted rounded px-1 py-0.5 font-mono text-[11px]"
+priv const WHY_RATE: str = "Success rate excludes business rejections and includes the current partial hour."
+
+// ── The public frame ─────────────────────────────────────────────────────────
+
+pub fn draw_square_page(s: State, mut v: web.View<Msg>) {
+    box(mut v, "bg-background text-foreground relative min-h-svh overflow-x-clip") { v =>
+        public_header(s, mut v)
+        if s.route == Route.SquareModel {
+            draw_square_model(s, mut v)
+        } else {
+            draw_square(s, mut v)
+        }
+    }
+    draw_layers(s, mut v)
+}
+
+/// The agreement, the policy, and the about page of someone who isn't signed in.
+pub fn draw_text_page(s: State, mut v: web.View<Msg>) {
+    let title = route_title(s.route)
+    box(mut v, "bg-background text-foreground relative min-h-svh overflow-x-clip") { v =>
+        public_header(s, mut v)
+        v.main_el { v =>
+            v.class("container px-4 py-6 pt-20 md:px-4")
+            if s.route == Route.About {
+                draw_about(s, mut v)
+            } else if !s.page_ready {
+                v.div { v =>
+                    v.class("flex min-h-60 items-center justify-center")
+                    v.attr("role", "status")
+                    icon(mut v, "loader-circle", "24", "text-muted-foreground size-5 animate-spin")
+                }
+            } else if s.page_text.is_empty() {
+                box(mut v, "mx-auto max-w-2xl py-12") { v =>
+                    v.div { v =>
+                        v.class(PANEL_GAP)
+                        v.attr("data-slot", "card")
+                        v.attr("data-size", "default")
+                        v.div { v =>
+                            v.class(PANEL_GAP_HEAD)
+                            v.attr("data-slot", "card-header")
+                            box(mut v, "flex flex-row items-center gap-4") { v =>
+                                box(mut v, "bg-muted rounded-lg p-2") { v =>
+                                    icon(mut v, "file-warning", "24", "text-muted-foreground h-5 w-5")
+                                }
+                                box(mut v, "space-y-1") { v =>
+                                    v.div { v =>
+                                        v.class("text-lg font-semibold")
+                                        v.attr("data-slot", "card-title")
+                                        v.text(title)
+                                    }
+                                    leaf(mut v, "p", "text-muted-foreground text-sm", if s.route == Route.Agreement { "The administrator has not configured a user agreement yet." } else { "The administrator has not configured a privacy policy yet." })
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if is_web_address(s.page_text) {
+                box(mut v, "mx-auto max-w-2xl py-12") { v =>
+                    v.div { v =>
+                        v.class(PANEL_GAP)
+                        v.attr("data-slot", "card")
+                        v.attr("data-size", "default")
+                        v.div { v =>
+                            v.class(PANEL_GAP_HEAD)
+                            v.attr("data-slot", "card-header")
+                            v.div { v =>
+                                v.class("text-base leading-snug font-medium group-data-[size=sm]/card:text-sm")
+                                v.attr("data-slot", "card-title")
+                                v.text(title)
+                            }
+                        }
+                        v.div { v =>
+                            v.class("px-4 group-data-[size=sm]/card:px-3 space-y-4")
+                            v.attr("data-slot", "card-content")
+                            leaf(mut v, "p", "text-muted-foreground text-sm", "The administrator configured an external link for this document.")
+                            v.a(s.page_text) { v =>
+                                v.class(BTN_PRIMARY)
+                                v.attr("target", "_blank")
+                                v.attr("rel", "noopener noreferrer")
+                                v.attr("data-slot", "button")
+                                v.text("View document")
+                            }
+                        }
+                    }
+                }
+            } else if s.page_text.starts_with("<") {
+                own_html(s.page_text, title, mut v)
+            } else {
+                box(mut v, "mx-auto max-w-4xl space-y-6 py-12") { v =>
+                    box(mut v, "space-y-2") { v =>
+                        leaf(mut v, "h1", "text-3xl font-semibold tracking-tight", title)
+                    }
+                    v.div { v =>
+                        v.class(LEGAL_PROSE)
+                        v.attr("translate", "no")
+                        draw_rich(s.page_text, false, mut v)
+                    }
+                }
+            }
+        }
+    }
+    draw_layers(s, mut v)
+}
+
+/// Someone's own HTML, shut in a frame that can run nothing and reach nothing. The framework refuses
+/// `srcdoc`, so a hook in stream.js sets it, and only on a frame that is sandboxed without scripts.
+pub fn own_html(text: str, title: str, mut v: web.View<Msg>) {
+    v.el("iframe") { v =>
+        v.class("h-[75vh] w-full border-0 bg-white")
+        v.attr("sandbox", "allow-popups")
+        v.attr("title", title)
+        v.attr("data-bw-hook", "page")
+        v.attr("data-page", text)
+    }
+}
+
+pub fn is_web_address(text: str) -> bool {
+    (text.starts_with("https://") || text.starts_with("http://")) && !text.contains(" ") && !text.contains("\n")
+}
+
+priv fn public_header(s: State, mut v: web.View<Msg>) {
+    v.header { v =>
+        v.class("pointer-events-none fixed inset-x-0 top-0 z-50")
+        box(mut v, PUB_WRAP) { v =>
+            v.nav { v =>
+                v.class(PUB_BAR)
+                box(mut v, "@container/system-brand flex min-w-0 flex-1 items-center gap-1 lg:min-w-36") { v =>
+                    v.a("/") { v =>
+                        v.class("group flex min-w-0 items-center gap-2.5")
+                        v.on_click(.Go(.Home))
+                        box(mut v, "flex size-7 shrink-0 items-center justify-center transition-all duration-300 group-hover:scale-105") { v =>
+                            site_logo(s, mut v)
+                        }
+                        v.span { v =>
+                            v.class("max-w-48 truncate text-sm font-semibold tracking-tight")
+                            v.attr("title", s.site.system_name)
+                            v.text(s.site.system_name)
+                        }
+                    }
+                    if s.auth == Auth.In {
+                        v.button { v =>
+                            v.class(VERSION_BUTTON)
+                            v.attr("type", "button")
+                            v.attr("data-slot", "dialog-trigger")
+                            v.attr("aria-label", "System updates, current version: v0.1.0-blood")
+                            v.attr("title", "System updates, current version: v0.1.0-blood")
+                            v.on_click(.Unavailable)
+                            icon(mut v, "info", "24", "@min-[22rem]/system-brand:hidden")
+                            leaf(mut v, "span", VERSION_TEXT, "v0.1.0-blood")
+                        }
+                    }
+                }
+                box(mut v, "hidden min-w-0 items-center gap-0.5 lg:flex") { v =>
+                    if !s.hides("nav.home") {
+                        v.a("/") { v =>
+                            v.class(if s.route == Route.Home { PUB_LINK_ON } else { PUB_LINK })
+                            v.attr("title", "Home")
+                            v.on_click(.Go(.Home))
+                            v.text("Home")
+                        }
+                    }
+                    if !s.hides("nav.console") {
+                        v.a("/dashboard") { v =>
+                            v.class(PUB_LINK)
+                            v.attr("title", "Console")
+                            v.on_click(.Go(s.home()))
+                            v.text("Console")
+                        }
+                    }
+                    if !s.hides("nav.pricing") {
+                        v.a("/pricing") { v =>
+                            v.class(if is_square(s.route) { PUB_LINK_ON } else { PUB_LINK })
+                            v.attr("title", "Model Square")
+                            v.on_click(.Go(.Square))
+                            v.text("Model Square")
+                        }
+                    }
+                    if !s.hides("nav.rankings") {
+                        v.a("/rankings") { v =>
+                            v.class(if s.route == Route.Rankings { PUB_LINK_ON } else { PUB_LINK })
+                            v.attr("title", "Rankings")
+                            v.on_click(.Go(.Rankings))
+                            v.text("Rankings")
+                        }
+                    }
+                    if !s.hides("nav.docs") {
+                        v.a(s.site.docs_link) { v =>
+                            v.class(PUB_LINK_OUT)
+                            v.attr("title", "Docs")
+                            v.attr("target", "_blank")
+                            v.attr("rel", "noopener noreferrer")
+                            v.text("Docs")
+                        }
+                    }
+                    if !s.hides("nav.about") {
+                        v.a("/about") { v =>
+                            v.class(if s.route == Route.About { PUB_LINK_ON } else { PUB_LINK })
+                            v.attr("title", "About")
+                            v.on_click(.Go(.About))
+                            v.text("About")
+                        }
+                    }
+                    leaf(mut v, "div", "bg-border/40 mx-2 h-4 w-px", "")
+                    v.button { v =>
+                        v.class(LANG_BUTTON)
+                        v.attr("type", "button")
+                        v.attr("id", "menu-lang")
+                        v.attr("data-slot", "dropdown-menu-trigger")
+                        v.attr("aria-haspopup", "menu")
+                        v.on_click(.OpenMenu(.Lang))
+                        icon(mut v, "languages", "24", "size-[1.2rem]")
+                        leaf(mut v, "span", "sr-only", "Change language")
+                    }
+                    theme_button("menu-theme", .Theme, mut v)
+                    v.button { v =>
+                        v.class(BELL_BUTTON)
+                        v.attr("type", "button")
+                        v.attr("id", "menu-bell")
+                        v.attr("data-slot", "popover-trigger")
+                        v.attr("aria-label", "Notifications")
+                        v.on_click(.OpenMenu(.Bell))
+                        icon(mut v, "bell", "24", "size-[1.2rem]")
+                        if s.unread() > 0 {
+                            v.span { v =>
+                                v.class(BELL_COUNT)
+                                v.attr("data-slot", "badge")
+                                v.attr("data-variant", "destructive")
+                                v.text(if s.unread() > 99 { "99+" } else { "${s.unread()}" })
+                            }
+                        }
+                    }
+                    leaf(mut v, "div", "bg-border/40 mx-1 h-4 w-px", "")
+                    public_account(s, "menu-account", .Account, mut v)
+                }
+                box(mut v, "flex shrink-0 items-center gap-2 lg:hidden") { v =>
+                    theme_button("menu-theme-phone", .ThemePhone, mut v)
+                    if s.auth == Auth.In {
+                        public_account(s, "menu-account-phone", .AccountPhone, mut v)
+                    }
+                    v.button { v =>
+                        v.class(PUB_BURGER)
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.attr("aria-label", "Toggle navigation menu")
+                        v.attr("aria-expanded", if s.nav_open { "true" } else { "false" })
+                        v.on_click(.TogglePublicNav)
+                        box(mut v, "relative size-4") { v =>
+                            if s.nav_open {
+                                leaf(mut v, "span", BURGER_TOP_X, "")
+                                leaf(mut v, "span", BURGER_MID_X, "")
+                                leaf(mut v, "span", BURGER_LOW_X, "")
+                            } else {
+                                leaf(mut v, "span", BURGER_TOP, "")
+                                leaf(mut v, "span", "absolute inset-x-0 top-[7px] block h-[1.5px] rounded-full bg-current transition-all duration-300 opacity-100", "")
+                                leaf(mut v, "span", BURGER_LOW, "")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    public_nav(s, mut v)
+}
+
+priv fn theme_button(id: str, menu: Menu, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(LANG_BUTTON)
+        v.attr("type", "button")
+        v.attr("id", id)
+        v.attr("data-slot", "dropdown-menu-trigger")
+        v.attr("aria-haspopup", "menu")
+        v.on_click(.OpenMenu(menu))
+        icon(mut v, "sun", "24", "size-[1.2rem] scale-100 rotate-0 transition-all dark:scale-0 dark:-rotate-90")
+        icon(mut v, "moon", "24", "absolute size-[1.2rem] scale-0 rotate-90 transition-all dark:scale-100 dark:rotate-0")
+        leaf(mut v, "span", "sr-only", "Toggle theme")
+    }
+}
+
+priv fn public_account(s: State, id: str, menu: Menu, mut v: web.View<Msg>) {
+    if s.auth == Auth.In {
+        v.button { v =>
+            v.class(AVATAR_BUTTON)
+            v.attr("type", "button")
+            v.attr("id", id)
+            v.attr("data-slot", "dropdown-menu-trigger")
+            v.attr("aria-label", "Account")
+            v.attr("aria-haspopup", "menu")
+            v.on_click(.OpenMenu(menu))
+            v.span { v =>
+                v.class(AVATAR)
+                v.attr("data-slot", "avatar")
+                v.attr("data-size", "default")
+                v.span { v =>
+                    v.class(AVATAR_TEXT)
+                    v.attr("data-slot", "avatar-fallback")
+                    v.attr("style", avatar_style(s.user.username))
+                    v.text(initial(s.user.username))
+                }
+            }
+        }
+    } else {
+        v.a("/sign-in") { v =>
+            v.class(PUB_SIGN_IN)
+            v.attr("role", "button")
+            v.attr("data-slot", "button")
+            v.on_click(.Go(.SignIn))
+            v.text("Sign in")
+        }
+    }
+}
+
+/// The full-screen menu of the phone.
+priv fn public_nav(s: State, mut v: web.View<Msg>) {
+    let up = s.nav_open
+    let slot: i64 = 0
+    v.div { v =>
+        v.class(if up { PUB_NAV_OPEN } else { PUB_NAV })
+        if !up { v.attr("inert", "") }
+        box(mut v, "flex h-full flex-col justify-between px-8 pt-20 pb-10") { v =>
+            v.nav { v =>
+                v.class("flex flex-col gap-1")
+                for link in public_links(s) {
+                    slot += 1
+                    let wait = "transition-delay: ${if up { slot * 50 + 50 } else { 0 }}ms;"
+                    if link.on {
+                        v.a(link.path) { v =>
+                            v.class(if up { PUB_NAV_LINK_ON_UP } else { PUB_NAV_LINK_ON })
+                            v.attr("style", wait)
+                            v.attr("aria-current", "page")
+                            v.on_click(link.msg)
+                            v.text(link.label)
+                        }
+                    } else if link.out {
+                        v.a(link.path) { v =>
+                            v.class(if up { PUB_NAV_LINK_UP } else { PUB_NAV_LINK })
+                            v.attr("style", wait)
+                            v.attr("target", "_blank")
+                            v.attr("rel", "noopener noreferrer")
+                            v.text(link.label)
+                        }
+                    } else {
+                        v.a(link.path) { v =>
+                            v.class(if up { PUB_NAV_LINK_UP } else { PUB_NAV_LINK })
+                            v.attr("style", wait)
+                            v.on_click(link.msg)
+                            v.text(link.label)
+                        }
+                    }
+                }
+            }
+            v.div { v =>
+                v.class("flex flex-col gap-3 transition-all duration-500 ${if up { "translate-y-0 opacity-100" } else { "translate-y-4 opacity-0" }}")
+                v.attr("style", if up { "transition-delay: 250ms;" } else { "transition-delay: 0ms;" })
+                if s.auth == Auth.In {
+                    v.a("/dashboard") { v =>
+                        v.class(PUB_NAV_GO)
+                        v.on_click(.Go(s.home()))
+                        v.text("Go to Dashboard")
+                    }
+                } else {
+                    v.a("/sign-in") { v =>
+                        v.class(PUB_NAV_GO)
+                        v.on_click(.Go(.SignIn))
+                        v.text("Sign in")
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv struct PublicLink { path: str, label: str, on: bool, out: bool, msg: Msg }
+
+priv fn public_links(s: State) -> Vec<PublicLink> {
+    let out: Vec<PublicLink> = []
+    for (name, path, label, msg) in [
+        ("home", "/", "Home", Msg.Go(.Home)), ("console", "/dashboard", "Console", Msg.Go(s.home())),
+        ("pricing", "/pricing", "Model Square", Msg.Go(.Square)), ("rankings", "/rankings", "Rankings", Msg.Go(.Rankings)),
+        ("docs", "", "Docs", Msg.Unavailable), ("about", "/about", "About", Msg.Go(.About)),
+    ] {
+        if s.hides("nav.$name") { continue }
+        let to = if name == "docs" { s.site.docs_link.clone() } else { path.clone() }
+        out.push(PublicLink { path: to, label: label.clone(), on: (name == "pricing" && is_square(s.route)) || (name == "rankings" && s.route == Route.Rankings) || (name == "home" && s.route == Route.Home) || (name == "about" && s.route == Route.About), out: name == "docs", msg })
+    }
+    out
+}
+
+pub fn draw_theme_menu(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("isolate z-50 outline-none")
+        v.attr("style", s.popup_style(true, false))
+        v.div { v =>
+            v.class(MENU_SMALL)
+            v.attr("role", "menu")
+            if true { v.attr("data-open", "") }
+            v.attr("data-side", "bottom")
+            v.attr("data-align", "end")
+            v.attr("data-slot", "dropdown-menu-content")
+            v.div { v =>
+                v.attr("role", "group")
+                v.attr("data-slot", "dropdown-menu-radio-group")
+                for i in 0..THEMES.len() {
+                    let on = THEMES[i].0 == s.theme
+                    v.div { v =>
+                        v.class(RADIO_ITEM)
+                        v.attr("role", "menuitemradio")
+                        v.attr("tabindex", "-1")
+                        v.attr("aria-checked", if on { "true" } else { "false" })
+                        if on { v.attr("data-checked", "") }
+                        v.attr("data-slot", "dropdown-menu-radio-item")
+                        v.on_click(.UseTheme(i))
+                        v.span { v =>
+                            v.class("pointer-events-none absolute right-2 flex items-center justify-center")
+                            v.attr("data-slot", "dropdown-menu-radio-item-indicator")
+                            if on {
+                                icon(mut v, "check", "24", "")
+                            }
+                        }
+                        v.text(THEMES[i].1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── The list ─────────────────────────────────────────────────────────────────
+
+priv fn draw_square(s: State, mut v: web.View<Msg>) {
+    let q = s.square
+    let all = q.all.data.len()
+    let shown = q.listed()
+    box(mut v, "relative") { v =>
+        v.div { v =>
+            v.class("pointer-events-none absolute inset-x-0 top-0 h-[600px] opacity-20 dark:opacity-[0.10]")
+            v.attr("aria-hidden", "true")
+            v.attr("style", GLOW)
+        }
+        box(mut v, "relative mx-auto w-full max-w-[1800px] px-3 pt-16 pb-8 sm:px-6 sm:pt-20 sm:pb-10 xl:px-8") { v =>
+            v.header { v =>
+                v.class("mx-auto mb-5 max-w-3xl pt-5 text-center sm:mb-10 sm:pt-10")
+                leaf(mut v, "h1", "text-[clamp(2rem,5.5vw,3.5rem)] leading-[1.15] font-bold tracking-tight", "Model Square")
+                leaf(mut v, "p", "text-muted-foreground/80 mt-3 text-sm sm:mt-4 sm:text-base", "This site currently has $all models enabled")
+                leaf(mut v, "p", "text-muted-foreground/60 mx-auto mt-2 max-w-2xl text-xs leading-relaxed sm:text-sm", "Discover curated AI models, compare pricing and capabilities, and choose the right model for every scenario.")
+                box(mut v, "relative mx-auto mt-4 max-w-2xl sm:mt-6") { v =>
+                    icon(mut v, "search", "24", "text-muted-foreground/60 pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2")
+                    v.input { v =>
+                        v.class(SQ_SEARCH)
+                        v.attr("id", "square-search")
+                        v.attr("placeholder", "Search model name, provider, endpoint, or tag...")
+                        v.attr("aria-label", "Search models")
+                        v.prop_str("value", q.word)
+                        v.on_input(.Type(.SquareWord))
+                    }
+                    box(mut v, "absolute top-1/2 right-2.5 flex -translate-y-1/2 items-center gap-1") { v =>
+                        if !q.word.is_empty() {
+                            v.button { v =>
+                                v.class(SQ_CLEAR)
+                                v.attr("type", "button")
+                                v.attr("aria-label", "Clear search")
+                                v.on_click(.SquareClearWord)
+                                icon(mut v, "x", "24", "size-4")
+                            }
+                        } else {
+                            leaf(mut v, "kbd", SQ_KBD, "⌘K")
+                        }
+                    }
+                }
+            }
+            if !q.ready {
+                v.div { v =>
+                    v.class("flex min-h-60 items-center justify-center")
+                    v.attr("role", "status")
+                    icon(mut v, "loader-circle", "24", "text-muted-foreground size-5 animate-spin")
+                }
+            } else {
+                box(mut v, "grid gap-4 xl:grid-cols-[280px_minmax(0,1fr)]") { v =>
+                    v.aside { v =>
+                        v.class(SQ_ASIDE)
+                        filter_panel(s, mut v)
+                    }
+                    v.main_el { v =>
+                        v.class("min-w-0 space-y-4")
+                        square_tools(s, shown.len(), all, mut v)
+                        if shown.is_empty() {
+                            box(mut v, SQ_EMPTY) { v =>
+                                icon(mut v, "search", "24", "text-muted-foreground/40 mb-3 size-10")
+                                leaf(mut v, "h3", "text-foreground mb-1 text-base font-semibold", "No models found")
+                                leaf(mut v, "p", "text-muted-foreground mb-5 max-w-xs text-sm", if q.word.trim().is_empty() { "No models match your current filters." } else { s.tr("No results for \"{{query}}\". Try adjusting your search or filters.").replace("{{query}}", q.word) })
+                                if q.has_filters() || !q.word.trim().is_empty() {
+                                    v.button { v =>
+                                        v.class(BTN_SMALL)
+                                        v.attr("type", "button")
+                                        v.attr("data-slot", "button")
+                                        v.on_click(.SquareReset(true))
+                                        v.text("Clear all filters")
+                                    }
+                                }
+                            }
+                        } else if q.table {
+                            square_table(s, shown, mut v)
+                        } else {
+                            square_cards(s, shown, mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn filter_panel(s: State, mut v: web.View<Msg>) {
+    let q = s.square
+    let any = q.has_filters()
+    box(mut v, "mb-2.5 flex items-center justify-between gap-2") { v =>
+        box(mut v, "") { v =>
+            leaf(mut v, "h2", "text-foreground text-sm font-bold", "Filter")
+            leaf(mut v, "p", "text-muted-foreground mt-1 text-xs", "Refine models by provider, group, type, and tags.")
+        }
+        v.button { v =>
+            v.class(SQ_RESET)
+            v.attr("type", "button")
+            v.attr("data-slot", "button")
+            if !any { v.attr("data-disabled", "") }
+            v.disabled(!any)
+            v.on_click(.SquareReset(false))
+            icon(mut v, "rotate-ccw", "24", "size-3.5")
+            v.text("Reset")
+        }
+    }
+    if any {
+        v.span { v =>
+            v.class(SQ_ACTIVE)
+            v.attr("data-slot", "badge")
+            v.attr("data-variant", "secondary")
+            v.text("Filters active")
+        }
+    }
+    box(mut v, "space-y-1") { v =>
+        for part in 0..FILTER_TITLES.len() {
+            let open = !q.folded.contains(part.to_u32())
+            let chips = q.chips(part)
+            v.div { v =>
+                v.class("border-border/70 border-b pb-3 last:border-b-0")
+                if open { v.attr("data-open", "") }
+                v.attr("data-slot", "collapsible")
+                v.button { v =>
+                    v.class("group flex w-full items-center justify-between py-2.5 text-left")
+                    v.attr("type", "button")
+                    if open { v.attr("data-panel-open", "") }
+                    v.attr("aria-expanded", if open { "true" } else { "false" })
+                    v.attr("data-slot", "collapsible-trigger")
+                    v.on_click(.SquareFold(part.to_u32()))
+                    leaf(mut v, "span", "text-foreground text-sm font-semibold", FILTER_TITLES[part])
+                    icon(mut v, "chevron-down", "24", "text-muted-foreground size-4 transition-transform group-data-[panel-open]:rotate-180")
+                }
+                if open {
+                    box(mut v, "flex flex-wrap gap-1.5") { v =>
+                        for i in 0..chips.len() {
+                            let on = chips[i].value == q.pick[part]
+                            v.button { v =>
+                                v.class(if on { CHIP_ON } else { CHIP_OFF })
+                                v.attr("type", "button")
+                                v.attr("data-slot", "button")
+                                v.attr("aria-pressed", if on { "true" } else { "false" })
+                                v.attr("title", chips[i].label)
+                                v.on_click(.SquarePick(part, i))
+                                if !chips[i].icon.is_empty() {
+                                    span(mut v, "shrink-0") { v =>
+                                        icon(mut v, chips[i].icon, "14", "")
+                                    }
+                                }
+                                leaf(mut v, "span", "truncate", chips[i].label)
+                                if !chips[i].note.is_empty() {
+                                    leaf(mut v, "span", if on { NOTE_ON } else { NOTE_OFF }, chips[i].note)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_square_filters(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(OVERLAY_SHEET)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "sheet-overlay")
+        v.on_click(.CloseSheet)
+    }
+    v.div { v =>
+        v.class(SQ_SHEET)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Filter")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "sheet-content")
+        v.attr("data-side", "left")
+        v.div { v =>
+            v.class(SHEET_HEAD)
+            v.attr("data-slot", "sheet-header")
+            v.h2 { v =>
+                v.class("text-foreground text-base font-medium")
+                v.attr("data-slot", "sheet-title")
+                v.text("Filter")
+            }
+            v.p { v =>
+                v.class("text-muted-foreground text-sm")
+                v.attr("data-slot", "sheet-description")
+                v.text("Filter models by provider, group, type, endpoint, and tags.")
+            }
+        }
+        box(mut v, "flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5 gap-0") { v =>
+            v.aside { v =>
+                v.class("rounded-xl border-0 bg-transparent p-0 shadow-none")
+                filter_panel(s, mut v)
+            }
+        }
+        v.button { v =>
+            v.class(SHEET_X)
+            v.attr("type", "button")
+            v.attr("data-slot", "sheet-close")
+            v.on_click(.CloseSheet)
+            icon(mut v, "close", "24", "")
+            leaf(mut v, "span", "sr-only", "Close")
+        }
+    }
+}
+
+priv fn pick_toggle(on: bool, label: str, msg: Msg, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(TOGGLE_ITEM)
+        v.attr("type", "button")
+        if on { v.attr("data-pressed", "") }
+        v.attr("aria-pressed", if on { "true" } else { "false" })
+        v.attr("data-slot", "toggle-group-item")
+        v.attr("data-variant", "outline")
+        v.attr("data-size", "sm")
+        v.attr("data-spacing", "0")
+        v.on_click(msg)
+        v.text(label)
+    }
+}
+
+priv fn square_tools(s: State, shown: u64, all: u64, mut v: web.View<Msg>) {
+    let q = s.square
+    box(mut v, "bg-card rounded-xl border p-3") { v =>
+        box(mut v, "flex flex-wrap items-center justify-between gap-3") { v =>
+            box(mut v, "flex items-center gap-2") { v =>
+                v.button { v =>
+                    v.class(SQ_FILTER)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.on_click(.OpenSheet(.SquareFilters))
+                    icon(mut v, "funnel", "24", "size-4")
+                    v.text("Filter")
+                    if q.has_filters() {
+                        v.span { v =>
+                            v.class(SQ_COUNT)
+                            v.attr("data-slot", "badge")
+                            v.attr("data-variant", "default")
+                            v.text("${q.filter_count()}")
+                        }
+                    }
+                }
+                box(mut v, "text-muted-foreground flex items-baseline gap-1 text-sm") { v =>
+                    leaf(mut v, "span", "text-foreground font-semibold tabular-nums", "$shown")
+                    leaf(mut v, "span", "", if shown == 1 { "model" } else { "models" })
+                    if shown != all {
+                        leaf(mut v, "span", "text-muted-foreground/60 text-xs", "/ $all")
+                    }
+                }
+            }
+            box(mut v, "flex min-w-0 flex-wrap items-center gap-2") { v =>
+                v.div { v =>
+                    v.class(TOGGLES)
+                    v.attr("data-orientation", "horizontal")
+                    v.attr("role", "group")
+                    v.attr("data-slot", "toggle-group")
+                    v.attr("data-variant", "outline")
+                    v.attr("data-size", "sm")
+                    v.attr("data-spacing", "0")
+                    v.attr("aria-label", "Price display mode")
+                    v.attr("style", "--gap: 0;")
+                    pick_toggle(!q.recharge, "Standard", .SquareRecharge(false), mut v)
+                    pick_toggle(q.recharge, "Recharge", .SquareRecharge(true), mut v)
+                }
+                v.div { v =>
+                    v.class(TOGGLES)
+                    v.attr("data-orientation", "horizontal")
+                    v.attr("role", "group")
+                    v.attr("data-slot", "toggle-group")
+                    v.attr("data-variant", "outline")
+                    v.attr("data-size", "sm")
+                    v.attr("data-spacing", "0")
+                    v.attr("aria-label", "Token unit")
+                    v.attr("style", "--gap: 0;")
+                    pick_toggle(!q.per_k, "/1M", .SquarePerK(false), mut v)
+                    pick_toggle(q.per_k, "/1K", .SquarePerK(true), mut v)
+                }
+                v.button { v =>
+                    v.class(SQ_SORT)
+                    v.attr("type", "button")
+                    v.attr("id", "menu-square-sort")
+                    v.attr("data-slot", "dropdown-menu-trigger")
+                    v.attr("aria-haspopup", "menu")
+                    v.on_click(.OpenMenu(.SquareSort))
+                    icon(mut v, "arrow-up-down", "24", "size-3.5")
+                    leaf(mut v, "span", "", SQUARE_SORTS[if q.sort < 10 { q.sort.to_u64() } else { SORT_BY_NAME.to_u64() }])
+                }
+                v.div { v =>
+                    v.class(LAYOUT_GROUP)
+                    v.attr("role", "group")
+                    v.attr("aria-label", "View mode")
+                    v.button { v =>
+                        v.class(if q.table { LAYOUT_OFF } else { LAYOUT_ON })
+                        v.attr("type", "button")
+                        v.attr("aria-label", "Card view")
+                        v.attr("aria-pressed", if q.table { "false" } else { "true" })
+                        v.on_click(.SquareTable(false))
+                        icon(mut v, "grid2x2", "24", "size-3.5")
+                    }
+                    v.button { v =>
+                        v.class(if q.table { LAYOUT_ON } else { LAYOUT_OFF })
+                        v.attr("type", "button")
+                        v.attr("aria-label", "Table view")
+                        v.attr("aria-pressed", if q.table { "true" } else { "false" })
+                        v.on_click(.SquareTable(true))
+                        icon(mut v, "table2", "24", "size-3.5")
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn sort_choice(s: State, n: u32, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(SQ_SORT_ITEM)
+        v.attr("role", "menuitem")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dropdown-menu-item")
+        v.attr("data-variant", "default")
+        v.on_click(.SquareSort(n))
+        icon(mut v, "check", "24", if s.square.sort == n { "size-4 shrink-0 opacity-100" } else { "size-4 shrink-0 opacity-0" })
+        v.text(SQUARE_SORTS[n.to_u64()])
+    }
+}
+
+pub fn draw_square_sorts(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("isolate z-50 outline-none")
+        v.attr("style", s.popup_style(!s.mobile, false))
+        v.div { v =>
+            v.class(SAY_MENU)
+            v.attr("role", "menu")
+            if true { v.attr("data-open", "") }
+            v.attr("data-side", "bottom")
+            v.attr("data-align", "end")
+            v.attr("data-slot", "dropdown-menu-content")
+            v.div { v =>
+                v.attr("role", "group")
+                v.attr("data-slot", "dropdown-menu-group")
+                for n in 0u32..3u32 {
+                    sort_choice(s, n, mut v)
+                }
+            }
+            menu_line(mut v)
+            v.div { v =>
+                v.attr("role", "group")
+                v.attr("data-slot", "dropdown-menu-group")
+                for n in 3u32..10u32 {
+                    sort_choice(s, n, mut v)
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_square_head(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("isolate z-50 outline-none")
+        v.attr("style", s.popup_style(false, false))
+        v.div { v =>
+            v.class(MENU_SMALL)
+            v.attr("role", "menu")
+            if true { v.attr("data-open", "") }
+            v.attr("data-side", "bottom")
+            v.attr("data-align", "start")
+            v.attr("data-slot", "dropdown-menu-content")
+            sort_line(.SquareSort(SORT_BY_NAME), "arrow-up", "Asc", mut v)
+            sort_line(.SquareSort(SORT_BY_NAME_DOWN), "arrow-down", "Desc", mut v)
+        }
+    }
+}
+
+priv fn square_cards(s: State, shown: Vec<u64>, mut v: web.View<Msg>) {
+    let count = shown.len().to_i64()
+    let last = std.num.max((count + CARDS_A_PAGE - 1) / CARDS_A_PAGE, 1)
+    let page = std.num.min(s.square.card_page, last)
+    let from = ((page - 1) * CARDS_A_PAGE).to_u64()
+    box(mut v, "flex flex-col gap-4 sm:gap-5") { v =>
+        box(mut v, "grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-2 xl:grid-cols-3") { v =>
+            for k in from..std.num.min(from + CARDS_A_PAGE.to_u64(), shown.len()) {
+                square_card(s, shown[k], mut v)
+            }
+        }
+        if last > 1 {
+            box(mut v, "text-muted-foreground flex flex-col items-center justify-between gap-3 border-t px-4 py-3 text-sm sm:flex-row") { v =>
+                leaf(mut v, "p", "text-muted-foreground", "Page $page of $last")
+                box(mut v, "flex items-center gap-2") { v =>
+                    v.button { v =>
+                        v.class("$BTN_SMALL gap-1.5")
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.disabled(page <= 1)
+                        if page <= 1 { v.attr("data-disabled", "") }
+                        v.on_click(.SquareCards(page - 1))
+                        icon(mut v, "chevron-left", "24", "size-4")
+                        v.text("Previous page")
+                    }
+                    v.button { v =>
+                        v.class("$BTN_SMALL gap-1.5")
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.disabled(page >= last)
+                        if page >= last { v.attr("data-disabled", "") }
+                        v.on_click(.SquareCards(page + 1))
+                        v.text("Next page")
+                        icon(mut v, "chevron-right", "24", "size-4")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The first `most` names, then how many more there are.
+priv fn names_short(names: [str], most: u64, more: str, mut v: web.View<Msg>) {
+    let few = names[0..std.num.min(most, names.len())]
+    v.span { v =>
+        v.class("truncate")
+        v.attr("title", joined(names, ", "))
+        v.text(joined(few, ", "))
+    }
+    if names.len() > most {
+        v.span { v =>
+            v.class(more)
+            v.attr("title", joined(names[most..names.len()], ", "))
+            v.text("+${names.len() - most}")
+        }
+    }
+}
+
+priv fn card_price(s: State, o: Offer, kind: u32, label: str, mut v: web.View<Msg>) {
+    box(mut v, "flex min-w-0 flex-col gap-1") { v =>
+        leaf(mut v, "span", "text-muted-foreground text-xs", label)
+        span(mut v, "font-mono text-sm font-semibold tabular-nums") { v =>
+            v.text("${s.price_shown(o, kind)}")
+            leaf(mut v, "span", "text-muted-foreground text-xs font-normal", " / ${s.unit()}")
+        }
+    }
+}
+
+priv fn model_mark(q: Square, o: Offer, size: u32, mut v: web.View<Msg>) {
+    let mark = q.icon(o)
+    if !mark.is_empty() {
+        icon(mut v, mark, "$size", "")
+    }
+}
+
+priv fn square_card(s: State, at: u64, mut v: web.View<Msg>) {
+    let q = s.square
+    let o = q.all.data[at]
+    let maker = q.maker(o)
+    let tags = tags_of(o.tags)
+    let groups = o.enable_groups
+    let ends = o.supported_endpoint_types
+    v.div { v =>
+        v.class(SQ_CARD)
+        v.key(o.model_name)
+        v.attr("data-slot", "card")
+        v.attr("data-size", "default")
+        v.div { v =>
+            v.class(SQ_CARD_HEAD)
+            v.attr("data-slot", "card-header")
+            v.div { v =>
+                v.class("bg-muted/50 flex size-10 shrink-0 items-center justify-center rounded-lg")
+                v.attr("aria-hidden", "true")
+                if q.icon(o).is_empty() {
+                    leaf(mut v, "span", "text-muted-foreground text-sm font-bold", initial(o.model_name))
+                } else {
+                    model_mark(q, o, 28u32, mut v)
+                }
+            }
+            box(mut v, "min-w-0 flex-1") { v =>
+                v.h3 { v =>
+                    v.class("line-clamp-2 font-mono text-[15px] leading-snug font-semibold [overflow-wrap:anywhere]")
+                    v.attr("title", o.model_name)
+                    v.attr("translate", "no")
+                    v.text(o.model_name)
+                }
+                if !maker.name.is_empty() {
+                    v.p { v =>
+                        v.class("text-muted-foreground mt-1 truncate text-xs")
+                        v.attr("title", maker.name)
+                        v.text(maker.name)
+                    }
+                }
+            }
+            v.button { v =>
+                v.class(COPY_CODE)
+                v.attr("type", "button")
+                v.attr("aria-label", "Copy model name")
+                v.attr("title", "Copy model name")
+                v.on_click(.SquareCopy(at))
+                icon(mut v, "copy", "24", "size-3.5")
+            }
+        }
+        v.div { v =>
+            v.class("px-4 group-data-[size=sm]/card:px-3 flex flex-1 flex-col gap-3")
+            v.attr("data-slot", "card-content")
+            box(mut v, "flex min-w-0 flex-col gap-1.5") { v =>
+                leaf(mut v, "p", "text-muted-foreground line-clamp-2 text-[13px] leading-5 break-words", if o.description.is_empty() { "No description available." } else { o.description.clone() })
+                if !tags.is_empty() {
+                    v.div { v =>
+                        v.class("text-muted-foreground flex min-w-0 items-baseline gap-1.5 text-xs")
+                        v.attr("role", "group")
+                        v.attr("aria-label", "Tags")
+                        leaf(mut v, "span", "shrink-0", "Tags")
+                        names_short(tags, 2, "shrink-0", mut v)
+                    }
+                }
+            }
+            v.div { v =>
+                v.class("mt-auto flex min-w-0 flex-col gap-1.5")
+                v.attr("role", "group")
+                v.attr("aria-label", "Pricing")
+                if o.by_token() {
+                    badge(SQ_KIND, "Token-based", mut v)
+                } else {
+                    badge(SQ_KIND, "Per Request", mut v)
+                }
+                box(mut v, "grid grid-cols-[repeat(auto-fit,minmax(88px,1fr))] gap-x-3 gap-y-2") { v =>
+                    if o.by_token() {
+                        card_price(s, o, 0, "Input", mut v)
+                        card_price(s, o, 1, "Output", mut v)
+                        if o.cache_ratio is .Some(_) {
+                            card_price(s, o, 2, "Cached", mut v)
+                        }
+                    } else {
+                        box(mut v, "col-span-full flex min-w-0 flex-col gap-1") { v =>
+                            span(mut v, "font-mono text-sm font-semibold tabular-nums") { v =>
+                                v.text("${s.price_shown(o, 3)}")
+                                span(mut v, "text-muted-foreground text-xs font-normal") { v =>
+                                    v.text(" / ")
+                                    v.text("request")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !groups.is_empty() || !ends.is_empty() {
+                v.el("dl") { v =>
+                    v.class(if groups.is_empty() || ends.is_empty() { "grid min-w-0 gap-3 text-xs grid-cols-1" } else { "grid min-w-0 grid-cols-2 gap-3 text-xs" })
+                    if !groups.is_empty() {
+                        box(mut v, "flex min-w-0 items-baseline gap-1.5") { v =>
+                            leaf(mut v, "dt", "text-muted-foreground shrink-0", "Groups")
+                            v.el("dd") { v =>
+                                v.class("flex min-w-0 items-baseline gap-1")
+                                names_short(groups, 1, "text-muted-foreground shrink-0", mut v)
+                            }
+                        }
+                    }
+                    if !ends.is_empty() {
+                        box(mut v, "flex min-w-0 items-baseline gap-1.5") { v =>
+                            leaf(mut v, "dt", "text-muted-foreground shrink-0", "Endpoints")
+                            v.el("dd") { v =>
+                                v.class("flex min-w-0 items-baseline gap-1")
+                                names_short(ends, 2, "text-muted-foreground shrink-0", mut v)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        card_health(q.health_of(o.model_name), at, mut v)
+    }
+}
+
+priv fn card_health(found: Option<Health>, at: u64, mut v: web.View<Msg>) {
+    let has = found is .Some(_)
+    let h = found ?? Health {}
+    let samples = h.recent_success_series
+    let label = if samples.is_empty() { "No performance data available" } else { "Success rate" }
+    v.div { v =>
+        v.class("flex items-center rounded-b-xl p-4 group-data-[size=sm]/card:p-3 mt-auto border-0 bg-transparent pt-0")
+        v.attr("data-slot", "card-footer")
+        v.div { v =>
+            v.class("flex w-full min-w-0 items-center justify-between gap-3 border-border/60 border-t pt-2")
+            v.attr("aria-label", "Performance metrics for the last 24 hours")
+            v.el("dl") { v =>
+                v.class("flex min-w-0 items-start gap-5 text-xs tabular-nums")
+                box(mut v, "w-24 shrink-0") { v =>
+                    v.el("dt") { v =>
+                        v.class("text-muted-foreground flex items-center justify-between gap-1 text-[11px] leading-4")
+                        v.attr("title", WHY_RATE)
+                        leaf(mut v, "span", "", "Status")
+                        leaf(mut v, "span", "font-mono", if has { rate_text(h.success_rate) } else { "—" })
+                    }
+                    v.el("dd") { v =>
+                        v.class("mt-1 flex h-3 w-24 items-center gap-px")
+                        v.attr("role", "img")
+                        v.attr("aria-label", label)
+                        v.attr("title", label)
+                        if samples.is_empty() {
+                            leaf(mut v, "span", "text-muted-foreground", "—")
+                        }
+                        for p in samples[(if samples.len() > 24 { samples.len() - 24 } else { 0 })..samples.len()] {
+                            v.span { v =>
+                                v.class("h-full w-[3px] shrink-0 rounded-xs ${rate_fill(p.success_rate)}")
+                                v.attr("aria-hidden", "true")
+                            }
+                        }
+                    }
+                }
+                v.div { v =>
+                    v.class("shrink-0")
+                    v.attr("title", "Average latency")
+                    leaf(mut v, "dt", "text-muted-foreground text-[11px] leading-4", "Lat.")
+                    leaf(mut v, "dd", "mt-1 font-mono whitespace-nowrap", if h.avg_latency_ms > 0.0 { delay_text(h.avg_latency_ms) } else { "—s" })
+                }
+                v.div { v =>
+                    v.class("shrink-0")
+                    v.attr("title", "Throughput")
+                    leaf(mut v, "dt", "text-muted-foreground text-[11px] leading-4", "TPS")
+                    leaf(mut v, "dd", "mt-1 font-mono whitespace-nowrap", if h.avg_tps > 0.0 { speed_text(h.avg_tps).replace(" ", "") } else { "—t/s" })
+                }
+            }
+            v.button { v =>
+                v.class(BTN_SMALL_GHOST)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.on_click(.SquareOpen(at))
+                v.text("Details")
+                icon(mut v, "chevron-right", "24", "size-3.5")
+            }
+        }
+    }
+}
+
+// ── The table ────────────────────────────────────────────────────────────────
+
+priv const SQUARE_COLUMNS: [(str, str); 8] = [
+    ("Model", "17.6991"), ("Type", "9.73451"), ("Price", "15.9292"), ("Cached", "9.73451"),
+    ("Vendor", "11.5044"), ("Tags", "12.3894"), ("Endpoints", "11.5044"), ("Groups", "11.5044"),
+]
+
+priv fn square_table(s: State, shown: Vec<u64>, mut v: web.View<Msg>) {
+    let from = ((s.paging.page - 1) * s.paging.size).to_u64()
+    box(mut v, "space-y-4") { v =>
+        box(mut v, "overflow-hidden rounded-lg border") { v =>
+            v.div { v =>
+                v.class("relative w-full overflow-x-auto overflow-y-hidden")
+                v.attr("data-slot", "table-container")
+                v.table { v =>
+                    v.class(TABLE)
+                    v.attr("data-slot", "table")
+                    v.attr("style", "min-width: max(100%, 1130px); table-layout: auto; width: 100%;")
+                    v.el("colgroup") { v =>
+                        for c in SQUARE_COLUMNS {
+                            v.el("col") { v =>
+                                v.attr("style", "width: ${c.1}%;")
+                            }
+                        }
+                    }
+                    v.thead { v =>
+                        v.class("[&_tr]:border-b")
+                        v.attr("data-slot", "table-header")
+                        v.tr { v =>
+                            v.class(HEAD_ROW)
+                            v.attr("data-slot", "table-row")
+                            for c in SQUARE_COLUMNS {
+                                v.th { v =>
+                                    v.class(SQ_TH)
+                                    v.attr("data-slot", "table-head")
+                                    v.attr("colspan", "1")
+                                    if c.0 == "Model" {
+                                        box(mut v, "flex items-center space-x-2") { v =>
+                                            v.button { v =>
+                                                v.class(SORT_HEAD)
+                                                v.attr("type", "button")
+                                                v.attr("id", "menu-square-head")
+                                                v.attr("data-slot", "dropdown-menu-trigger")
+                                                v.on_click(.OpenMenu(.SquareHead))
+                                                leaf(mut v, "span", "", "Model")
+                                                icon(mut v, if s.square.sort == SORT_BY_NAME { "arrow-up" } else if s.square.sort == SORT_BY_NAME_DOWN { "arrow-down" } else { "chevrons-up-down" }, "24", "ms-2 h-4 w-4")
+                                            }
+                                        }
+                                    } else {
+                                        leaf(mut v, "div", "", c.0)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    v.tbody { v =>
+                        v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+                        v.attr("data-slot", "table-body")
+                        for k in from..std.num.min(from + s.paging.size.to_u64(), shown.len()) {
+                            square_row(s, shown[k], mut v)
+                        }
+                    }
+                }
+            }
+        }
+        pager_bar(s, mut v)
+    }
+}
+
+priv fn row_price(s: State, o: Offer, kind: u32, label: str, mut v: web.View<Msg>) {
+    span(mut v, "flex min-w-0 flex-col items-start gap-y-0.5 sm:flex-row sm:flex-wrap sm:items-baseline sm:gap-x-1.5") { v =>
+        v.span { v =>
+            v.class("text-muted-foreground min-w-0 truncate text-xs font-normal")
+            v.attr("title", label)
+            v.text(label)
+        }
+        leaf(mut v, "span", "min-w-0 font-mono text-sm break-words whitespace-normal tabular-nums", s.price_shown(o, kind))
+    }
+}
+
+priv fn ink_badges(names: [str], plain: bool, mut v: web.View<Msg>) {
+    if names.is_empty() {
+        leaf(mut v, "span", "text-muted-foreground text-xs", "-")
+    } else {
+        v.div { v =>
+            v.class("-ml-1.5 max-w-full")
+            v.attr("title", joined(names, ", "))
+            box(mut v, "flex max-w-full min-w-0 items-center gap-1 overflow-hidden") { v =>
+                for i in 0..std.num.min(names.len(), 2) {
+                    badge("$INK_BADGE ${if plain { "text-info" } else { name_ink(names[i]) }}", names[i], mut v)
+                }
+                if names.len() > 2 {
+                    leaf(mut v, "span", "text-muted-foreground text-xs", "+${names.len() - 2}")
+                }
+            }
+        }
+    }
+}
+
+priv fn square_row(s: State, at: u64, mut v: web.View<Msg>) {
+    let q = s.square
+    let o = q.all.data[at]
+    let maker = q.maker(o)
+    v.tr { v =>
+        v.class(SQ_ROW)
+        v.key(o.model_name)
+        v.attr("data-slot", "table-row")
+        v.on_click(.SquareOpen(at))
+        v.td { v =>
+            v.class(TD)
+            v.attr("data-slot", "table-cell")
+            box(mut v, "flex max-w-full min-w-0 items-center gap-2") { v =>
+                model_mark(q, o, 14u32, mut v)
+                v.span { v =>
+                    v.class("truncate font-mono text-sm font-medium")
+                    v.attr("translate", "no")
+                    v.text(o.model_name)
+                }
+            }
+        }
+        v.td { v =>
+            v.class(TD)
+            v.attr("data-slot", "table-cell")
+            badge(SQ_KIND_CELL, if o.by_token() { "Token-based" } else { "Per Request" }, mut v)
+        }
+        v.td { v =>
+            v.class(TD)
+            v.attr("data-slot", "table-cell")
+            span(mut v, "block w-full max-w-full min-w-0 space-y-1.5") { v =>
+                span(mut v, "grid grid-cols-2 gap-x-4") { v =>
+                    if o.by_token() {
+                        row_price(s, o, 0, "Input", mut v)
+                        row_price(s, o, 1, "Output", mut v)
+                    } else {
+                        row_price(s, o, 3, "Per-request", mut v)
+                    }
+                }
+                leaf(mut v, "span", "text-muted-foreground block text-xs font-normal break-words whitespace-normal sm:truncate", if o.by_token() { "${s.price_coin()} / ${s.unit()} ${s.tr("tokens")}" } else { "${s.price_coin()} / ${s.tr("request")}" })
+            }
+        }
+        v.td { v =>
+            v.class(TD)
+            v.attr("data-slot", "table-cell")
+            if o.by_token() && o.cache_ratio is .Some(_) {
+                box(mut v, "max-w-full min-w-0") { v =>
+                    leaf(mut v, "span", "font-mono text-sm tabular-nums", "${s.price_shown(o, 2)}")
+                    leaf(mut v, "div", "text-muted-foreground/50 text-[10px]", "/ ${s.unit()}")
+                }
+            } else {
+                leaf(mut v, "span", "text-muted-foreground/30 text-xs", "—")
+            }
+        }
+        v.td { v =>
+            v.class(TD)
+            v.attr("data-slot", "table-cell")
+            if maker.name.is_empty() {
+                leaf(mut v, "span", "text-muted-foreground text-xs", "-")
+            } else {
+                v.div { v =>
+                    v.class(SQ_BADGES)
+                    v.attr("data-slot", "badge-cell")
+                    if !icon_of(maker.icon).is_empty() {
+                        icon(mut v, icon_of(maker.icon), "12", "")
+                    }
+                    badge("$INK_BADGE ${name_ink(maker.name)}", maker.name, mut v)
+                }
+            }
+        }
+        v.td { v =>
+            v.class(TD)
+            v.attr("data-slot", "table-cell")
+            ink_badges(tags_of(o.tags), false, mut v)
+        }
+        v.td { v =>
+            v.class(TD)
+            v.attr("data-slot", "table-cell")
+            ink_badges(o.supported_endpoint_types, true, mut v)
+        }
+        v.td { v =>
+            v.class(TD)
+            v.attr("data-slot", "table-cell")
+            box(mut v, "-ml-1.5 max-w-full") { v =>
+                box(mut v, "flex max-w-full min-w-0 items-center gap-1 overflow-hidden") { v =>
+                    for g in o.enable_groups {
+                        badge(group_ink(GROUP_BADGE, g), group_label(g), mut v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── One model ────────────────────────────────────────────────────────────────
+
+priv fn draw_square_model(s: State, mut v: web.View<Msg>) {
+    v.main_el { v =>
+        v.class("container px-4 py-6 pt-20 md:px-4")
+        box(mut v, "mx-auto max-w-5xl px-4 sm:px-6") { v =>
+            if s.square.find(s.square.open) is .Some(o) {
+                v.button { v =>
+                    v.class(SQ_BACK)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.on_click(.Go(.Square))
+                    icon(mut v, "arrow-left", "24", "size-3.5")
+                    v.text("Back")
+                }
+                model_details(s, o, mut v)
+            } else if !s.square.ready {
+                v.div { v =>
+                    v.class("flex min-h-60 items-center justify-center")
+                    v.attr("role", "status")
+                    icon(mut v, "loader-circle", "24", "text-muted-foreground size-5 animate-spin")
+                }
+            } else {
+                box(mut v, "flex min-h-[50vh] flex-col items-center justify-center text-center") { v =>
+                    leaf(mut v, "h2", "mb-2 text-xl font-semibold", "Model not found")
+                    leaf(mut v, "p", "text-muted-foreground mb-4 text-sm", "The model you're looking for doesn't exist.")
+                    v.button { v =>
+                        v.class(BTN_SMALL)
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.on_click(.Go(.Square))
+                        v.text("Back to Models")
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_square_drawer(s: State, mut v: web.View<Msg>) {
+    if s.square.find(s.square.open) is .Some(o) {
+        v.div { v =>
+            v.class(OVERLAY_SHEET)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "presentation")
+            v.attr("data-slot", "sheet-overlay")
+            v.on_click(.CloseSheet)
+        }
+        v.div { v =>
+            v.class(SQ_DRAWER)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "dialog")
+            v.attr("aria-modal", "true")
+            v.attr("aria-label", o.model_name)
+            v.attr("tabindex", "-1")
+            v.attr("data-slot", "sheet-content")
+            v.attr("data-side", "right")
+            box(mut v, "flex-1 overflow-y-auto px-4 pt-11 pb-5 sm:px-6 sm:pt-12 sm:pb-6") { v =>
+                model_details(s, o, mut v)
+            }
+            v.button { v =>
+                v.class(SHEET_X)
+                v.attr("type", "button")
+                v.attr("data-slot", "sheet-close")
+                v.on_click(.CloseSheet)
+                icon(mut v, "close", "24", "")
+                leaf(mut v, "span", "sr-only", "Close")
+            }
+        }
+    }
+}
+
+priv fn kind_badge(o: Offer, mut v: web.View<Msg>) {
+    badge(BADGE_INFO, if o.by_token() { "Token-based" } else { "Per Request" }, mut v)
+}
+
+priv fn model_details(s: State, o: Offer, mut v: web.View<Msg>) {
+    let q = s.square
+    let maker = q.maker(o)
+    box(mut v, "@container/details space-y-4") { v =>
+        v.header { v =>
+            v.class("pb-4")
+            box(mut v, "flex items-center gap-2.5") { v =>
+                model_mark(q, o, 20u32, mut v)
+                v.h1 { v =>
+                    v.class("font-mono text-xl font-bold tracking-tight sm:text-2xl")
+                    v.attr("translate", "no")
+                    v.text(o.model_name)
+                }
+                v.button { v =>
+                    v.class(SQ_COPY)
+                    v.attr("type", "button")
+                    v.attr("aria-label", "Copy model name")
+                    v.attr("title", "Copy model name")
+                    v.on_click(.SquareCopyOpen)
+                    icon(mut v, "copy", "24", "size-3")
+                }
+            }
+            box(mut v, "mt-1 flex flex-wrap items-center gap-1.5 text-xs") { v =>
+                if !maker.name.is_empty() {
+                    leaf(mut v, "span", "text-muted-foreground", maker.name)
+                    leaf(mut v, "span", "text-muted-foreground/30", "·")
+                }
+                kind_badge(o, mut v)
+            }
+            if !o.description.is_empty() {
+                leaf(mut v, "p", "text-muted-foreground mt-2 text-sm leading-relaxed", o.description)
+            }
+        }
+        v.div { v =>
+            v.class("group/tabs flex data-horizontal:flex-col gap-4")
+            if true { v.attr("data-horizontal", "") }
+            v.attr("data-orientation", "horizontal")
+            v.attr("data-slot", "tabs")
+            v.div { v =>
+                v.class(SQ_TABS)
+                v.attr("data-orientation", "horizontal")
+                v.attr("role", "tablist")
+                v.attr("data-slot", "tabs-list")
+                v.attr("data-variant", "default")
+                model_tab(q.tab, 0, "info", "Overview", mut v)
+                model_tab(q.tab, 1, "heart-pulse", "Performance", mut v)
+                model_tab(q.tab, 2, "code-xml", "API", mut v)
+            }
+            match q.tab {
+                0 => model_overview(s, o, mut v),
+                1 => model_health(s, mut v),
+                _ => model_api(s, o, mut v),
+            }
+        }
+    }
+}
+
+priv fn model_tab(now: u32, n: u32, icon_name: str, label: str, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(SQ_TAB)
+        v.attr("type", "button")
+        if now == n { v.attr("data-active", "") }
+        v.attr("data-orientation", "horizontal")
+        v.attr("role", "tab")
+        v.attr("aria-selected", if now == n { "true" } else { "false" })
+        v.attr("data-slot", "tabs-trigger")
+        v.on_click(.SquareTab(n))
+        icon(mut v, icon_name, "24", "size-3.5")
+        leaf(mut v, "span", "truncate", label)
+    }
+}
+
+priv fn tile(icon_name: str, label: str, ink: str, text: str, mut v: web.View<Msg>) {
+    box(mut v, "flex min-w-0 items-center gap-2 px-3 py-2") { v =>
+        icon(mut v, icon_name, "24", "text-muted-foreground/70 size-3.5 shrink-0")
+        box(mut v, "min-w-0 flex-1") { v =>
+            leaf(mut v, "div", "text-muted-foreground truncate text-[10px] font-medium tracking-wider uppercase", label)
+            leaf(mut v, "div", "truncate font-mono text-sm font-semibold tabular-nums $ink", text)
+        }
+    }
+}
+
+priv fn unit_note(s: State, mut v: web.View<Msg>) {
+    leaf(mut v, "span", "text-muted-foreground/40 ml-1 text-xs font-normal", "/ ${s.unit()}")
+}
+
+priv fn base_box(s: State, o: Offer, kind: u32, label: str, mut v: web.View<Msg>) {
+    box(mut v, "bg-muted/20 rounded-lg border p-3") { v =>
+        leaf(mut v, "div", "text-muted-foreground text-xs", label)
+        box(mut v, "text-foreground mt-1 font-mono text-base font-semibold tabular-nums") { v =>
+            v.text("${s.price_at(o, kind, 1.0)}")
+            unit_note(s, mut v)
+        }
+    }
+}
+
+priv fn model_overview(s: State, o: Offer, mut v: web.View<Msg>) {
+    let h = s.square.detail.summary
+    let known = !s.square.detail.groups.is_empty()
+    let maker = s.square.maker(o)
+    v.div { v =>
+        v.class("flex-1 text-sm space-y-6 outline-none")
+        v.attr("role", "tabpanel")
+        v.attr("data-slot", "tabs-content")
+        box(mut v, "bg-muted/20 grid overflow-hidden rounded-lg border sm:grid-cols-3 sm:divide-x") { v =>
+            tile("timer", "TPS", "text-foreground", speed_text(h.avg_tps), mut v)
+            tile("timer", "Average latency", "text-foreground", delay_text(h.avg_latency_ms), mut v)
+            tile("heart-pulse", "Success rate", if known { rate_ink(h.success_rate) } else { "text-muted-foreground" }, if known { rate_text(h.success_rate) } else { "—" }, mut v)
+        }
+        v.section { v =>
+            v.class("bg-card/60 space-y-5 rounded-xl border p-4 shadow-sm")
+            leaf(mut v, "h2", TITLE_SMALL, "Pricing")
+            v.section { v =>
+                leaf(mut v, "h2", TITLE_SMALL, "Base Price")
+                if o.by_token() {
+                    box(mut v, "grid grid-cols-2 gap-2") { v =>
+                        base_box(s, o, 0, "Input", mut v)
+                        base_box(s, o, 1, "Output", mut v)
+                    }
+                    if o.cache_ratio is .Some(_) || o.create_cache_ratio is .Some(_) {
+                        box(mut v, "bg-muted/20 mt-3 rounded-lg border px-3 py-2.5") { v =>
+                            box(mut v, "space-y-1.5") { v =>
+                                if o.cache_ratio is .Some(_) {
+                                    cache_line(s, o, 2, "Cached input", mut v)
+                                }
+                                if o.create_cache_ratio is .Some(_) {
+                                    cache_line(s, o, 4, "Cache write", mut v)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    box(mut v, "flex items-baseline justify-between") { v =>
+                        leaf(mut v, "span", "text-muted-foreground text-sm", "Per request")
+                        leaf(mut v, "span", "text-foreground font-mono text-sm font-semibold tabular-nums", "${s.price_at(o, 3, 1.0)}")
+                    }
+                }
+            }
+            group_prices(s, o, mut v)
+        }
+        v.section { v =>
+            leaf(mut v, "h2", TITLE_SMALL, "Model")
+            box(mut v, "border-border/60 bg-border/60 grid grid-cols-1 gap-px overflow-hidden rounded-lg border sm:grid-cols-2") { v =>
+                if !maker.name.is_empty() {
+                    box(mut v, "bg-card flex min-w-0 flex-col gap-1 px-3 py-2.5") { v =>
+                        leaf(mut v, "span", "text-muted-foreground text-[10px] font-medium tracking-wider uppercase", "Provider")
+                        leaf(mut v, "span", "text-foreground min-w-0 truncate text-sm font-semibold", maker.name)
+                    }
+                }
+                box(mut v, "bg-card flex min-w-0 flex-col gap-1 px-3 py-2.5") { v =>
+                    leaf(mut v, "span", "text-muted-foreground text-[10px] font-medium tracking-wider uppercase", "Type")
+                    kind_badge(o, mut v)
+                }
+                fact_list("Groups", o.enable_groups, mut v)
+                fact_list("Endpoints", o.supported_endpoint_types, mut v)
+                fact_list("Tags", tags_of(o.tags), mut v)
+            }
+        }
+    }
+}
+
+priv fn fact_list(label: str, names: [str], mut v: web.View<Msg>) {
+    if !names.is_empty() {
+        box(mut v, "bg-card flex min-w-0 flex-col gap-1 px-3 py-2.5") { v =>
+            leaf(mut v, "span", "text-muted-foreground text-[10px] font-medium tracking-wider uppercase", label)
+            box(mut v, "flex min-w-0 flex-wrap gap-1.5") { v =>
+                for n in names {
+                    leaf(mut v, "span", "bg-muted text-muted-foreground rounded-md px-2 py-1 text-xs font-medium", n)
+                }
+            }
+        }
+    }
+}
+
+priv fn num_cell(class: str, text: str, mut v: web.View<Msg>) {
+    v.td { v =>
+        v.class(class)
+        v.attr("data-slot", "table-cell")
+        box(mut v, "block max-w-full min-w-0 truncate") { v =>
+            leaf(mut v, "div", "truncate", text)
+        }
+    }
+}
+
+priv fn cache_line(s: State, o: Offer, kind: u32, label: str, mut v: web.View<Msg>) {
+    box(mut v, "flex items-baseline justify-between gap-4") { v =>
+        leaf(mut v, "span", "text-muted-foreground/70 text-sm", label)
+        span(mut v, "text-muted-foreground font-mono text-sm tabular-nums") { v =>
+            v.text("${s.price_at(o, kind, 1.0)}")
+            unit_note(s, mut v)
+        }
+    }
+}
+
+priv fn group_prices(s: State, o: Offer, mut v: web.View<Msg>) {
+    let q = s.square
+    let chain: Vec<str> = []
+    for g in q.all.auto_groups {
+        if o.enable_groups.contains(g) {
+            chain.push(g.clone())
+        }
+    }
+    let kinds: Vec<u32> = if o.by_token() { [0u32, 1u32] } else { [3u32] }
+    if o.by_token() && o.cache_ratio is .Some(_) {
+        kinds.push(2u32)
+    }
+    if o.by_token() && o.create_cache_ratio is .Some(_) {
+        kinds.push(4u32)
+    }
+    v.section { v =>
+        leaf(mut v, "h2", TITLE_SMALL, "Pricing by Group")
+        if !chain.is_empty() {
+            box(mut v, "text-muted-foreground mb-3 flex flex-wrap items-center gap-1 text-xs") { v =>
+                leaf(mut v, "span", "font-medium", "Auto Group Chain")
+                for g in chain {
+                    leaf(mut v, "span", "text-muted-foreground/40", "→")
+                    span(mut v, "flex items-center gap-1") { v =>
+                        badge(group_ink(GROUP_BADGE, g), group_label(g), mut v)
+                    }
+                }
+            }
+        }
+        box(mut v, "overflow-hidden -mx-4 rounded-none border-0 sm:mx-0") { v =>
+            v.div { v =>
+                v.class("relative w-full overflow-x-auto overflow-y-hidden")
+                v.attr("data-slot", "table-container")
+                v.table { v =>
+                    v.class(PLAIN_TABLE)
+                    v.attr("data-slot", "table")
+                    v.thead { v =>
+                        v.class("[&_tr]:border-b")
+                        v.attr("data-slot", "table-header")
+                        v.tr { v =>
+                            v.class(PLAIN_HEAD)
+                            v.attr("data-slot", "table-row")
+                            v.th { v =>
+                                v.class(PLAIN_TH)
+                                v.attr("data-slot", "table-head")
+                                v.text("Group")
+                            }
+                            v.th { v =>
+                                v.class(PLAIN_TH)
+                                v.attr("data-slot", "table-head")
+                                v.text("Ratio")
+                            }
+                            for k in kinds {
+                                v.th { v =>
+                                    v.class(PLAIN_TH_END)
+                                    v.attr("data-slot", "table-head")
+                                    v.text(match k { 0 => "Input", 1 => "Output", 2 => "Cache", 4 => "Cache Write", _ => "Price" })
+                                }
+                            }
+                        }
+                    }
+                    v.tbody { v =>
+                        v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+                        v.attr("data-slot", "table-body")
+                        for g in o.enable_groups {
+                            v.tr { v =>
+                                v.class(HEAD_ROW)
+                                v.attr("data-slot", "table-row")
+                                v.td { v =>
+                                    v.class(SQ_CELL)
+                                    v.attr("data-slot", "table-cell")
+                                    badge(group_ink(GROUP_BADGE, g), group_label(g), mut v)
+                                }
+                                num_cell(PLAIN_TD_DIM, "${trim_decimal(q.ratio(g), 4)}x", mut v)
+                                for k in kinds {
+                                    num_cell(PLAIN_TD_END, "${s.price_at(o, k, q.ratio(g))}", mut v)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if o.by_token() {
+            box(mut v, "-mx-4 sm:mx-0") { v =>
+                leaf(mut v, "p", "text-muted-foreground/40 mt-1.5 px-4 text-[10px] sm:px-0", s.tr("Prices shown per {{unit}} tokens").replace("{{unit}}", s.unit()))
+            }
+        }
+    }
+}
+
+// ── Performance ──────────────────────────────────────────────────────────────
+
+priv fn health_card(icon_name: str, label: str, ink: str, text: str, hint: str, mut v: web.View<Msg>) {
+    box(mut v, "bg-background flex flex-col gap-1 rounded-lg border p-3") { v =>
+        span(mut v, "text-muted-foreground inline-flex items-center gap-1.5 text-[10px] font-medium tracking-wider uppercase") { v =>
+            icon(mut v, icon_name, "24", "size-3")
+            v.text(label)
+        }
+        leaf(mut v, "span", "font-mono text-lg font-semibold tabular-nums $ink", text)
+        if !hint.is_empty() {
+            leaf(mut v, "span", "text-muted-foreground/70 text-[11px]", hint)
+        }
+    }
+}
+
+priv fn part_title(icon_name: str, title: str, text: str, incidents: u64, mut v: web.View<Msg>) {
+    box(mut v, "mb-2 flex flex-wrap items-center justify-between gap-2") { v =>
+        box(mut v, "flex min-w-0 items-center gap-2") { v =>
+            icon(mut v, icon_name, "24", "text-muted-foreground/70 size-3.5 shrink-0")
+            box(mut v, "min-w-0") { v =>
+                leaf(mut v, "div", "text-foreground text-sm font-semibold", title)
+                leaf(mut v, "p", "text-muted-foreground/80 text-xs", text)
+            }
+        }
+        if incidents > 0 {
+            box(mut v, "shrink-0 text-xs font-medium") { v =>
+                span(mut v, "inline-flex items-center gap-1 text-amber-600 dark:text-amber-400") { v =>
+                    icon(mut v, "triangle-alert", "24", "size-3.5")
+                    v.text("$incidents incidents")
+                }
+            }
+        }
+    }
+}
+
+priv fn model_health(s: State, mut v: web.View<Msg>) {
+    let d = s.square.detail
+    let bad: u64 = 0
+    for p in d.series {
+        if p.success_rate < 100.0 {
+            bad += 1
+        }
+    }
+    v.div { v =>
+        v.class("flex-1 text-sm outline-none")
+        v.attr("role", "tabpanel")
+        v.attr("data-slot", "tabs-content")
+        if d.groups.is_empty() {
+            leaf(mut v, "div", "text-muted-foreground rounded-lg border p-6 text-center text-sm", "Performance data is not yet available for this model.")
+        } else {
+            box(mut v, "flex flex-col gap-4") { v =>
+                box(mut v, "grid grid-cols-1 gap-2 sm:grid-cols-3") { v =>
+                    health_card("timer", "TPS", "text-foreground", speed_text(d.summary.avg_tps), "Sustained tokens per second", mut v)
+                    health_card("timer", "Average latency", "text-foreground", delay_text(d.summary.avg_latency_ms), "", mut v)
+                    health_card("heart-pulse", "Success rate", rate_ink(d.summary.success_rate), rate_text(d.summary.success_rate), if bad > 0 { "$bad incidents in the last 24 hours" } else { "No incidents in the last 24 hours" }, mut v)
+                }
+                v.section { v =>
+                    part_title("heart-pulse", "Per-group performance", "Average latency, TTFT, TPS, and success rate", 0, mut v)
+                    box(mut v, "overflow-hidden border rounded-lg") { v =>
+                        v.div { v =>
+                            v.class("relative w-full overflow-x-auto overflow-y-hidden")
+                            v.attr("data-slot", "table-container")
+                            v.table { v =>
+                                v.class(PLAIN_TABLE)
+                                v.attr("data-slot", "table")
+                                v.thead { v =>
+                                    v.class("[&_tr]:border-b")
+                                    v.attr("data-slot", "table-header")
+                                    v.tr { v =>
+                                        v.class(PLAIN_HEAD)
+                                        v.attr("data-slot", "table-row")
+                                        v.th { v =>
+                                            v.class(SMALL_TH)
+                                            v.attr("data-slot", "table-head")
+                                            v.text("Group")
+                                        }
+                                        v.th { v =>
+                                            v.class(SMALL_TH_END)
+                                            v.attr("data-slot", "table-head")
+                                            v.text("TPS")
+                                        }
+                                        v.th { v =>
+                                            v.class(SMALL_TH_END)
+                                            v.attr("data-slot", "table-head")
+                                            v.text("Average TTFT")
+                                        }
+                                        v.th { v =>
+                                            v.class(SMALL_TH_END)
+                                            v.attr("data-slot", "table-head")
+                                            v.text("Average latency")
+                                        }
+                                        v.th { v =>
+                                            v.class(SMALL_TH_WIDE)
+                                            v.attr("data-slot", "table-head")
+                                            v.text("Success rate")
+                                        }
+                                    }
+                                }
+                                v.tbody { v =>
+                                    v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+                                    v.attr("data-slot", "table-body")
+                                    for g in d.groups {
+                                        v.tr { v =>
+                                            v.class(HEAD_ROW)
+                                            v.attr("data-slot", "table-row")
+                                            v.td { v =>
+                                                v.class(SQ_CELL)
+                                                v.attr("data-slot", "table-cell")
+                                                badge(group_ink(GROUP_BADGE, g.group), group_label(g.group), mut v)
+                                            }
+                                            num_cell(PLAIN_TD_END, speed_text(g.avg_tps), mut v)
+                                            num_cell(PLAIN_TD_END, delay_text(g.avg_ttft_ms), mut v)
+                                            num_cell(PLAIN_TD_DIM_END, delay_text(g.avg_latency_ms), mut v)
+                                            v.td { v =>
+                                                v.class(SQ_CELL)
+                                                v.attr("data-slot", "table-cell")
+                                                box(mut v, "flex items-center gap-2") { v =>
+                                                    v.div { v =>
+                                                        v.class("flex items-end h-3.5 gap-px")
+                                                        v.attr("role", "img")
+                                                        v.attr("aria-label", "Success rate ${rate_text(g.success_rate)}")
+                                                        for p in g.series {
+                                                            v.div { v =>
+                                                                v.class("rounded-sm transition-opacity hover:opacity-80 w-[3px] h-3.5 flex items-end")
+                                                                v.attr("title", "${clock_text(s, p.ts, "%m-%d %H:00")} ${rate_text(p.success_rate)}")
+                                                                v.div { v =>
+                                                                    v.class("w-full rounded-sm ${rate_fill(p.success_rate)} ${rate_height(p.success_rate)}")
+                                                                    v.attr("aria-hidden", "true")
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    leaf(mut v, "span", "font-mono text-sm font-semibold tabular-nums ${rate_ink(g.success_rate)}", rate_text(g.success_rate))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                v.section { v =>
+                    part_title("timer", "Latency trend (last 24h)", "Average TTFT", 0, mut v)
+                    delay_chart(s, d.series, mut v)
+                }
+                v.section { v =>
+                    part_title("heart-pulse", "Availability (last 24h)", WHY_RATE, bad, mut v)
+                    rate_chart(s, d.series, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn delay_chart(s: State, all: [HealthPoint], mut v: web.View<Msg>) {
+    let times: Vec<str> = []
+    let values: Vec<f64> = []
+    let inks: Vec<str> = []
+    for p in all {
+        if p.avg_ttft_ms > 0.0 {
+            times.push(clock_text(s, p.ts, "%H:00"))
+            values.push(p.avg_ttft_ms)
+            inks.push("#1664FF")
+        }
+    }
+    if values.is_empty() {
+        leaf(mut v, "div", "text-muted-foreground flex h-48 items-center justify-center rounded-lg border text-xs", "No latency data available")
+    } else {
+        box(mut v, "h-64 sm:h-72") { v =>
+            trend(s, times, values, inks, "#1664FF", 0.0, " ms", mut v)
+        }
+    }
+}
+
+priv fn rate_chart(s: State, all: [HealthPoint], mut v: web.View<Msg>) {
+    let times: Vec<str> = []
+    let values: Vec<f64> = []
+    let inks: Vec<str> = []
+    let low = 100.0
+    let times_each: u64 = if all.len() == 1 { 2 } else { 1 }
+    for p in all {
+        for _ in 0..times_each {
+            times.push(clock_text(s, p.ts, "%b %-d, %I %p"))
+            values.push(p.success_rate)
+            inks.push(if p.success_rate >= 100.0 { "#10b981" } else if p.success_rate >= 90.0 { "#34d399" } else if p.success_rate >= 70.0 { "#f59e0b" } else { "#ef4444" })
+        }
+        low = std.f64.min(low, p.success_rate)
+    }
+    let bottom = if low >= 95.0 { 95.0 } else if low >= 90.0 { 90.0 } else { std.f64.max(std.f64.floor((low - 5.0) / 10.0) * 10.0, 0.0) }
+    box(mut v, "h-56 sm:h-64") { v =>
+        trend(s, times, values, inks, "#10b981", bottom, "%", mut v)
+    }
+}
+
+// ── Calling it ───────────────────────────────────────────────────────────────
+
+priv fn api_title(icon_name: str, text: str, mut v: web.View<Msg>) {
+    v.h3 { v =>
+        v.class("text-foreground mb-3 flex items-center gap-1.5 text-sm font-semibold")
+        icon(mut v, icon_name, "24", "text-muted-foreground/70 size-3.5")
+        v.text(text)
+    }
+}
+
+priv fn code_tabs(names: [str], now: u64, end: bool, class: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("group/tabs flex gap-2 data-horizontal:flex-col $class")
+        if true { v.attr("data-horizontal", "") }
+        v.attr("data-orientation", "horizontal")
+        v.attr("data-slot", "tabs")
+        v.div { v =>
+            v.class(LANG_TABS)
+            v.attr("data-orientation", "horizontal")
+            v.attr("role", "tablist")
+            v.attr("data-slot", "tabs-list")
+            v.attr("data-variant", "default")
+            for i in 0..names.len() {
+                v.button { v =>
+                    v.class(LANG_TAB)
+                    v.attr("type", "button")
+                    if i == now { v.attr("data-active", "") }
+                    v.attr("data-orientation", "horizontal")
+                    v.attr("role", "tab")
+                    v.attr("aria-selected", if i == now { "true" } else { "false" })
+                    v.attr("data-slot", "tabs-trigger")
+                    v.on_click(if end { .SquareEnd(i) } else { .SquareLang(i.to_u32()) })
+                    v.text(names[i])
+                }
+            }
+        }
+    }
+}
+
+priv fn model_api(s: State, o: Offer, mut v: web.View<Msg>) {
+    let q = s.square
+    let ends = o.supported_endpoint_types
+    let at = if q.end < ends.len() { q.end } else { 0 }
+    let code = s.sample_now(o)
+    v.div { v =>
+        v.class("flex-1 text-sm outline-none")
+        v.attr("role", "tabpanel")
+        v.attr("data-slot", "tabs-content")
+        box(mut v, "space-y-6") { v =>
+            if !code.is_empty() {
+                v.section { v =>
+                    api_title("scroll-text", "Code samples", mut v)
+                    box(mut v, "flex flex-wrap items-center gap-2") { v =>
+                        if ends.len() > 1 {
+                            code_tabs(ends, at, true, "", mut v)
+                        }
+                        code_tabs(SAMPLE_LANGS, q.lang.to_u64(), false, "ml-auto", mut v)
+                    }
+                    v.div { v =>
+                        v.class("mt-3")
+                        v.attr("translate", "no")
+                        box(mut v, CODE_BLOCK) { v =>
+                            box(mut v, "relative min-w-0") { v =>
+                                leaf(mut v, "pre", "code-block-scroll max-w-full overflow-auto py-4 font-mono text-[13px] leading-6", code)
+                                box(mut v, "absolute top-2 right-2 flex items-center gap-1") { v =>
+                                    v.button { v =>
+                                        v.class(CODE_TOOL)
+                                        v.attr("type", "button")
+                                        v.attr("aria-label", "Copy code")
+                                        v.attr("title", "Copy code")
+                                        v.on_click(.SquareCopyCode)
+                                        icon(mut v, "copy", "14", "")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    v.p { v =>
+                        v.class("text-muted-foreground mt-2 text-xs")
+                        v.text("Replace")
+                        v.text(" ")
+                        leaf(mut v, "code", CODE_SMALL, "<YOUR_API_KEY>")
+                        v.text(" ")
+                        v.text("with the API key from your token settings.")
+                    }
+                }
+            }
+            v.section { v =>
+                api_title("key-round", "Authentication", mut v)
+                box(mut v, "border-border/60 bg-muted/20 flex items-start gap-2 rounded-lg border p-3") { v =>
+                    icon(mut v, "chevron-right", "24", "text-muted-foreground mt-0.5 size-3.5 shrink-0")
+                    box(mut v, "space-y-1.5 text-xs leading-relaxed") { v =>
+                        v.p { v =>
+                            v.text("All requests must include")
+                            v.text(" ")
+                            leaf(mut v, "code", CODE_SMALL, "Authorization: Bearer <TOKEN>")
+                            v.text(" ")
+                            v.text("header. Anthropic-formatted endpoints accept the")
+                            v.text(" ")
+                            leaf(mut v, "code", CODE_SMALL, "x-api-key")
+                            v.text(" ")
+                            v.text("header instead.")
+                        }
+                        leaf(mut v, "p", "text-muted-foreground", "Generate tokens from the Tokens page; you can scope them to specific models, groups, IPs, and rate-limits.")
+                    }
+                }
+            }
+            v.section { v =>
+                api_title("sigma", "Supported parameters", mut v)
+                box(mut v, "overflow-hidden border border-border/60 rounded-lg") { v =>
+                    v.div { v =>
+                        v.class("relative w-full overflow-x-auto overflow-y-hidden")
+                        v.attr("data-slot", "table-container")
+                        v.table { v =>
+                            v.class(TABLE)
+                            v.attr("data-slot", "table")
+                            v.thead { v =>
+                                v.class("[&_tr]:border-b")
+                                v.attr("data-slot", "table-header")
+                                v.tr { v =>
+                                    v.class(TINT_HEAD)
+                                    v.attr("data-slot", "table-row")
+                                    v.th { v =>
+                                        v.class(PARAM_TH_NAME)
+                                        v.attr("data-slot", "table-head")
+                                        v.text("Parameter")
+                                    }
+                                    v.th { v =>
+                                        v.class(PARAM_TH_TYPE)
+                                        v.attr("data-slot", "table-head")
+                                        v.text("Type")
+                                    }
+                                    v.th { v =>
+                                        v.class(PARAM_TH_RANGE)
+                                        v.attr("data-slot", "table-head")
+                                        v.text("Default / range")
+                                    }
+                                    v.th { v =>
+                                        v.class("text-foreground px-2 text-left align-middle font-medium whitespace-nowrap [&:has([role=checkbox])]:pr-0 h-9")
+                                        v.attr("data-slot", "table-head")
+                                        v.text("Description")
+                                    }
+                                }
+                            }
+                            v.tbody { v =>
+                                v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+                                v.attr("data-slot", "table-body")
+                                for p in params_of(o.model_name) {
+                                    param_row(p, mut v)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn param_row(p: Param, mut v: web.View<Msg>) {
+    v.tr { v =>
+        v.class(PARAM_ROW)
+        v.attr("data-slot", "table-row")
+        v.td { v =>
+            v.class(PARAM_CELL)
+            v.attr("data-slot", "table-cell")
+            box(mut v, "flex items-center gap-1.5") { v =>
+                v.code { v =>
+                    v.class("font-mono text-sm font-medium")
+                    v.attr("translate", "no")
+                    v.text(p.name)
+                }
+                if p.range == "!" {
+                    v.span { v =>
+                        v.class("inline-flex shrink-0 items-center rounded-4xl border h-6 border-rose-500/40 px-2 text-sm text-rose-600 dark:text-rose-400")
+                        v.attr("data-slot", "badge")
+                        v.attr("data-variant", "outline")
+                        v.text("required")
+                    }
+                }
+            }
+        }
+        v.td { v =>
+            v.class(PARAM_CELL)
+            v.attr("data-slot", "table-cell")
+            box(mut v, "block max-w-full min-w-0 truncate") { v =>
+                box(mut v, "truncate") { v =>
+                    v.span { v =>
+                        v.class(PARAM_TYPE)
+                        v.attr("data-slot", "badge")
+                        v.attr("data-variant", "secondary")
+                        v.text(p.kind)
+                    }
+                }
+            }
+        }
+        v.td { v =>
+            v.class(PARAM_CELL)
+            v.attr("data-slot", "table-cell")
+            if p.range.contains("|") {
+                box(mut v, "flex flex-wrap gap-0.5") { v =>
+                    for one in p.range.split("|") {
+                        leaf(mut v, "code", "bg-muted text-muted-foreground rounded px-1.5 py-0.5 font-mono text-sm", one)
+                    }
+                }
+            } else if !p.usual.is_empty() {
+                box(mut v, "flex flex-wrap items-center gap-1") { v =>
+                    leaf(mut v, "span", "text-muted-foreground text-sm", "=")
+                    leaf(mut v, "code", "bg-muted rounded px-1.5 py-0.5 font-mono text-sm", p.usual)
+                    if !p.range.is_empty() {
+                        leaf(mut v, "span", "text-muted-foreground text-sm", p.range)
+                    }
+                }
+            } else if p.range.is_empty() || p.range == "!" {
+                leaf(mut v, "span", "text-muted-foreground/60 text-sm", "—")
+            } else {
+                leaf(mut v, "span", "text-muted-foreground font-mono text-sm", p.range)
+            }
+        }
+        v.td { v =>
+            v.class(PARAM_TD)
+            v.attr("data-slot", "table-cell")
+            box(mut v, "block max-w-full min-w-0 truncate") { v =>
+                leaf(mut v, "div", "truncate", p.text)
+            }
+        }
+    }
+}

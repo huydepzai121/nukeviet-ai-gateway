@@ -1,0 +1,1626 @@
+/// System settings: one form drawn from the lines in settings_data.blood.
+namespace console
+
+priv const CELL: str = "p-2 align-middle whitespace-nowrap max-w-full min-w-0 overflow-hidden"
+priv const HEAD_CELL: str = "text-foreground h-10 px-2 text-left align-middle font-medium whitespace-nowrap"
+
+/// `value=Label` pairs of an option list.
+pub fn pairs(options: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for part in options.split("|") {
+        let cut = (try part.find("=")).ok() ?? part.len()
+        out.push((part[0..cut].clone(), if cut < part.len() { part[cut + 1..part.len()].clone() } else { "" }))
+    }
+    out
+}
+
+/// Columns of a table line, without the button name that comes first.
+pub fn columns(item: Item) -> Vec<(str, str)> {
+    let cut = (try item.options.find("|")).ok() ?? 0
+    pairs(item.options[cut + 1..item.options.len()].clone())
+}
+
+/// The option behind a line, or "" for lines that only lay out the page.
+pub fn Item.option(item: Item) -> str {
+    match item.part {
+        .Open | .End | .Rule | .Words => "",
+        .Special => if item.key == "compliance" { "payment_setting.compliance_confirmed" } else if item.key == "groups" { "list.groups" } else if item.options == "gate" && !item.key.contains("-") { item.key.clone() } else { "" },
+        // A name with `=` is a view of other settings and is never saved itself.
+        _ => if item.key.starts_with("=") { "" } else { item.key.clone() },
+    }
+}
+
+/// "Reset" takes back what was changed; "Reset to default" always has something to do.
+priv fn State.may_reset(s: State, name: str) -> bool { name != "Reset" || s.settings_changed() }
+
+/// Text of a line that may depend on what the page is set to.
+priv fn State.words_now(s: State, item: Item) -> str {
+    if !item.label.starts_with("With these settings, automatic disabling is off") { return item.label.clone() }
+    for i in 0..s.option_items.len() {
+        if s.option_items[i].key == "AutomaticDisableChannelEnabled" && s.option_text(i) == "true" {
+            return "With these settings, channels that match a rule below are disabled automatically."
+        }
+    }
+    item.label.clone()
+}
+
+priv fn State.may_confirm(s: State) -> bool { s.agree && !s.busy }
+
+priv fn add_name(item: Item) -> str { item.options[0..(try item.options.find("|")).ok() ?? 0].clone() }
+
+/// Whether the part of the page that `item` opens belongs to the chosen tab, or to the chosen value of a setting.
+priv fn State.shows_part(s: State, item: Item) -> bool {
+    if item.key == "groups-json" { return s.gp.json }
+    if item.key == "tab" { return item.label == "${s.option_tab}" }
+    for i in 0..s.option_items.len() { if s.option_items[i].key == item.key && !(s.option_items[i].part is .When) {
+        return if item.label.starts_with("!") { s.option_text(i) != item.label[1..item.label.len()] } else { s.option_text(i) == item.label }
+    } }
+    false
+}
+
+/// Draws every line of the page; `Open` and `End` lines hold the others in boxes.
+priv fn draw_items(s: State, mut v: web.View<Msg>) {
+    // Counts the boxes opened inside a part that is not shown now.
+    let hidden: u32 = 0
+    // Whether each open part has a box of its own.
+    let boxed: Vec<bool> = []
+    for i in 0..s.option_items.len() {
+        let item = s.option_items[i]
+        if hidden > 0 {
+            if item.part is .Open || item.part is .When { hidden += 1 } else if item.part is .End { hidden -= 1 }
+            continue
+        }
+        match item.part {
+            .When => if s.shows_part(item) && item.options.is_empty() {
+                boxed.push(false)
+            } else if s.shows_part(item) {
+                boxed.push(true)
+                let _ = v.open("div")
+                v.class(item.options)
+                v.attr("data-settings-form-span", "full")
+            } else {
+                hidden = 1
+            },
+            .Open => {
+                boxed.push(true)
+                let _ = v.open("div")
+                v.class(s.option_items[i].options)
+                v.attr("data-settings-form-span", "full")
+            }
+            .End => if (try boxed.pop()).ok() ?? true { v.close() },
+            _ => draw_item(s, s.option_items[i], i, mut v),
+        }
+    }
+}
+
+/// `($$0)` in a help text stands for the money the number above it is worth.
+priv fn help_of(s: State, item: Item, value: str) -> str {
+    let quota = std.num.parse_i64(value.trim()) ?? 0
+    item.help.replace("($$0)", "(${s.quota(quota)})")
+}
+
+priv fn section_at(n: u32) -> Section { SECTIONS[std.num.min(n.to_u64(), SECTIONS.len() - 1)] }
+
+pub fn draw_settings(s: State, n: u32, mut v: web.View<Msg>) {
+    let section = section_at(n)
+    settings_title(section.title, mut v) { v =>
+        if !section.reset.is_empty() {
+            v.button { v =>
+                v.class(BTN_SMALL)
+                v.attr("type", "button")
+                v.attr("id", "reset-settings")
+                v.attr("data-slot", "button")
+                v.disabled(!s.may_reset(section.reset))
+                v.on_click(.ResetSettings)
+                icon(mut v, "rotate-ccw", "24", "")
+                leaf(mut v, "span", "", section.reset)
+            }
+        }
+        if !section.save.is_empty() {
+            v.button { v =>
+                v.class(BTN_SMALL_PRIMARY)
+                v.attr("type", "button")
+                v.attr("id", "save-settings")
+                v.attr("data-slot", "button")
+                v.disabled(s.busy)
+                v.on_click(.SaveSettings)
+                if section.path != "billing/group-pricing" {
+                    icon(mut v, "save", "24", "")
+                    v.span { v =>
+                        v.attr("data-icon", "inline-start")
+                        v.text(section.save)
+                    }
+                } else {
+                    leaf(mut v, "span", "", section.save)
+                }
+            }
+        }
+    }
+    box(mut v, "min-h-0 flex-1 overflow-auto px-3 pt-1 pb-3 sm:px-4 sm:pt-1.5 sm:pb-4") { v =>
+        box(mut v, "flex h-full min-h-0 w-full flex-col gap-4") { v =>
+            v.section { v =>
+                v.class("flex flex-col gap-4")
+                if s.option_values.is_empty() && s.loading {
+                    leaf(mut v, "p", "text-muted-foreground text-sm", "Loading...")
+                } else {
+                    draw_items(s, mut v)
+                }
+            }
+        }
+    }
+    leaf(mut v, "div", PAGE_FOOT, "")
+}
+
+priv fn draw_item(s: State, item: Item, i: u64, mut v: web.View<Msg>) {
+    let value = s.option_text(i)
+    let id = "opt-$i"
+    match item.part {
+        .Open | .End | .When => {},
+        .Rule => {
+            v.div { v =>
+                v.class("bg-border shrink-0 h-px w-full")
+                v.attr("role", "separator")
+            }
+        }
+        .Words => {
+            leaf(mut v, item.key, item.options, s.words_now(item))
+        }
+        .Toggle => {
+            toggle_line(item, i, value == "true", "flex min-w-0 flex-row items-center justify-between gap-4 py-2.5", mut v)
+        }
+        .Thin => {
+            toggle_line(item, i, value == "true", "flex min-w-0 flex-row items-center justify-between gap-4 ${if item.key.starts_with("Waffo") { "py-0" } else { "py-2" }}", mut v)
+        }
+        .Field => {
+            option_input(s, item, i, value, "text", "", mut v)
+        }
+        .Number => {
+            option_input(s, item, i, value, "number", "", mut v)
+        }
+        .Counted => {
+            option_input(s, item, i, value, "number", item.hint, mut v)
+        }
+        .Secret => {
+            option_input(s, item, i, value, "password", "", mut v)
+        }
+        .Area => {
+            v.div { v =>
+                v.class(if item.key.starts_with("Waffo") { "grid gap-1.5" } else { "grid gap-2" })
+                v.attr("data-slot", "form-item")
+                v.label { v =>
+                    v.class(LABEL)
+                    v.attr("data-slot", "form-label")
+                    v.attr("for", id)
+                    v.text(item.label)
+                }
+                v.textarea { v =>
+                    v.class(if item.options == "code" { "$KEY_AREA font-mono text-xs${if item.key.starts_with("Waffo") { "" } else { " break-all" }}" } else { KEY_AREA })
+                    v.attr("id", id)
+                    v.attr("name", item.key)
+                    v.attr("rows", "${if item.rows > 0 { item.rows } else { 4 }}")
+                    v.attr("placeholder", if item.key == "passkey.origins" { s.origin.clone() } else { item.hint.clone() })
+                    v.attr("data-slot", "form-control")
+                    v.prop_str("value", value)
+                    v.on_input(.Type(.Option(i)))
+                }
+                if item.key == "passkey.origins" && !value.trim().is_empty() && !",${comma_list(value)},".contains(",${s.origin},") {
+                    v.p { v =>
+                        v.class("text-sm text-amber-700 dark:text-amber-400")
+                        v.attr("data-slot", "form-description")
+                        v.attr("aria-live", "polite")
+                        v.text("This list does not include the current website. Add ${s.origin} if users sign in here.")
+                    }
+                } else {
+                    option_help(s, item, value, mut v)
+                }
+            }
+        }
+        .Json => {
+            json_editor(s, item, i, value, mut v)
+        }
+        .Choice => {
+            v.div { v =>
+                v.class("grid gap-2")
+                v.attr("data-slot", "form-item")
+                v.label { v =>
+                    v.class(LABEL)
+                    v.attr("data-slot", "form-label")
+                    v.attr("for", "menu-opt-$i")
+                    v.text(item.label)
+                }
+                v.button { v =>
+                    v.class(SELECT_FIT)
+                    v.attr("type", "button")
+                    v.attr("id", "menu-opt-$i")
+                    v.attr("role", "combobox")
+                    v.attr("aria-label", item.label)
+                    v.attr("aria-expanded", if s.menu == Menu.Option(i) { "true" } else { "false" })
+                    v.attr("data-slot", "form-control")
+                    v.attr("data-size", "default")
+                    v.on_click(.OpenMenu(.Option(i)))
+                    v.span { v =>
+                        v.class("flex flex-1 text-left")
+                        v.attr("data-slot", "select-value")
+                        v.text(option_label(item, value))
+                    }
+                    icon(mut v, "caret", "24", "text-muted-foreground pointer-events-none size-4")
+                }
+                option_help(s, item, value, mut v)
+            }
+        }
+        .Radios => {
+            option_radios(s, item, i, value, mut v)
+        }
+        .Table => {
+            option_table(s, item, i, mut v)
+        }
+        .Special => {
+            if item.key == "groups" {
+                draw_groups(s, mut v)
+            } else if item.options == "gate" {
+                draw_gate_part(s, item, i, mut v)
+            } else if item.key.starts_with("guide-") {
+                setup_guide(s, item.key.replace("guide-", ""), mut v)
+            } else {
+                special_part(s, item.key, mut v)
+            }
+        }
+    }
+}
+
+priv fn option_label(item: Item, value: str) -> str {
+    let all = pairs(item.options)
+    for (v, label) in all { if v == value { return label.clone() } }
+    all[0].1.clone()
+}
+
+priv fn option_help(s: State, item: Item, value: str, mut v: web.View<Msg>) {
+    if !item.help.is_empty() {
+        v.p { v =>
+            v.class(if item.key.starts_with("Waffo") { "text-muted-foreground text-xs" } else { "text-muted-foreground text-sm" })
+            v.attr("data-slot", "form-description")
+            v.text(help_of(s, item, value))
+        }
+    }
+}
+
+priv fn toggle_line(item: Item, i: u64, on: bool, class: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(class)
+        v.attr("data-slot", "form-item")
+        v.attr("data-settings-form-span", "full")
+        box(mut v, "min-w-0 space-y-0.5") { v =>
+            v.label { v =>
+                v.class(LABEL)
+                v.attr("data-slot", "form-label")
+                v.text(item.label)
+            }
+            if !item.help.is_empty() {
+                v.p { v =>
+                    v.class("text-muted-foreground text-sm")
+                    v.attr("data-slot", "form-description")
+                    v.text(item.help)
+                }
+            }
+        }
+        switch(on, item.label, .ToggleOption(i), mut v)
+    }
+}
+
+priv fn option_input(s: State, item: Item, i: u64, value: str, kind: str, unit: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(if item.key.starts_with("Waffo") { "grid gap-1.5" } else { "grid gap-2" })
+        v.attr("data-slot", "form-item")
+        v.label { v =>
+            v.class(LABEL)
+            v.attr("data-slot", "form-label")
+            v.attr("for", "opt-$i")
+            v.text(if item.key == "USDExchangeRate" && s.option_text(s.option_place("general_setting.quota_display_type")) == "CNY" { "CNY per USD" } else { item.label })
+        }
+        if unit.is_empty() {
+            if item.key == "passkey.rp_id" && !s.domain_fits() {
+                v.input { v =>
+                    v.class(PASS_AMBER)
+                    v.attr("id", "opt-$i")
+                    v.attr("name", item.key)
+                    v.attr("type", "text")
+                    v.attr("placeholder", item.hint)
+                    v.attr("data-slot", "form-control")
+                    v.prop_str("value", value)
+                    v.on_input(.Type(.Option(i)))
+                }
+            } else {
+                plain_input(item, i, value, kind, mut v)
+            }
+        } else {
+            box(mut v, "flex items-center gap-2") { v =>
+                plain_input(item, i, value, kind, mut v)
+                leaf(mut v, "span", "text-muted-foreground text-sm", unit)
+            }
+        }
+        option_help(s, item, value, mut v)
+    }
+}
+
+priv fn plain_input(item: Item, i: u64, value: str, kind: str, mut v: web.View<Msg>) {
+    let fixed = item.key == "=QuotaPerUnit" || item.key == "WaffoCurrency"
+    v.input { v =>
+        v.class(INPUT)
+        v.attr("id", "opt-$i")
+        v.attr("name", item.key)
+        v.attr("type", kind)
+        v.attr("step", "any")
+        v.disabled(fixed)
+        v.attr("autocomplete", if kind == "password" { "new-password" } else { "off" })
+        v.attr("data-slot", "form-control")
+        v.attr("placeholder", if item.part is .Counted { "" } else { item.hint.clone() })
+        v.prop_str("value", value)
+        v.on_input(.Type(.Option(i)))
+    }
+}
+
+priv fn option_radios(s: State, item: Item, i: u64, value: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("grid gap-2")
+        v.attr("data-slot", "form-item")
+        v.attr("data-settings-form-span", "full")
+        if !item.label.is_empty() {
+            v.label { v =>
+                v.class(LABEL)
+                v.attr("data-slot", "form-label")
+                v.text(item.label)
+            }
+        }
+        v.div { v =>
+            v.class(match item.rows { 0 => "grid w-full gap-3", 3 => "grid w-full gap-2 sm:grid-cols-3", _ => "grid w-full grid-cols-1 gap-3 sm:grid-cols-2" })
+            v.attr("role", "radiogroup")
+            v.attr("aria-label", item.label)
+            let all = pairs(item.options)
+            for n in 0..all.len() {
+                let (val, label) = all[n]
+                if item.rows == 3 {
+                    box(mut v, "rounded-lg border") { v =>
+                        v.label { v =>
+                            v.class(RADIO_TILE)
+                            v.attr("data-slot", "label")
+                            v.on_click(.PickOption(i, n))
+                            radio_dot(val == value, label, mut v)
+                            span(mut v, "flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1") { v =>
+                                leaf(mut v, "span", "", label)
+                            }
+                        }
+                    }
+                } else {
+                    v.label { v =>
+                        v.class(if item.rows == 0 { "flex items-center gap-2 text-sm leading-none font-normal select-none" } else { RADIO_CARD })
+                        v.attr("data-slot", "label")
+                        v.on_click(.PickOption(i, n))
+                        radio_dot(val == value, label, mut v)
+                        v.text(label)
+                    }
+                }
+            }
+        }
+        option_help(s, item, value, mut v)
+    }
+}
+
+priv fn radio_dot(on: bool, label: str, mut v: web.View<Msg>) {
+    v.span { v =>
+        v.class(RADIO_DOT)
+        v.attr("role", "radio")
+        v.attr("tabindex", "0")
+        v.attr("aria-checked", if on { "true" } else { "false" })
+        v.attr("aria-label", label)
+        v.attr("data-slot", "radio-group-item")
+        if on { v.attr("data-checked", "") }
+        if !on { v.attr("data-unchecked", "") }
+        if on {
+            span(mut v, "flex size-4 items-center justify-center") { v =>
+                leaf(mut v, "span", "bg-primary-foreground absolute top-1/2 left-1/2 size-2 -translate-x-1/2 -translate-y-1/2 rounded-full", "")
+            }
+        }
+    }
+}
+
+pub fn draw_option_menu(s: State, i: u64, mut v: web.View<Msg>) {
+    let item = s.option_items[i]
+    let value = s.option_text(i)
+    v.div { v =>
+        v.class("isolate z-50")
+        v.attr("style", s.popup_style(false, false))
+        v.div { v =>
+            v.class(SELECT_POPUP)
+            if true { v.attr("data-open", "") }
+            v.attr("role", "presentation")
+            v.attr("data-slot", "select-content")
+            v.attr("data-side", "bottom")
+            v.div { v =>
+                v.class("scroll-my-1 p-1")
+                v.attr("role", "listbox")
+                v.attr("aria-label", item.label)
+                let all = pairs(item.options)
+                for n in 0..all.len() {
+                    let (val, label) = all[n]
+                    select_row(.PickOption(i, n), label, val == value, mut v)
+                }
+            }
+        }
+    }
+}
+
+// ── JSON ─────────────────────────────────────────────────────────────────────
+
+pub fn json_editor(s: State, item: Item, i: u64, value: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("grid gap-2")
+        v.attr("data-slot", "form-item")
+        if !item.label.is_empty() {
+            v.label { v =>
+                v.class(LABEL)
+                v.attr("data-slot", "form-label")
+                v.attr("for", "opt-$i")
+                v.text(item.label)
+            }
+        }
+        json_code(value, "opt-$i", item.key, "", item.rows == 1, s.copied == i.to_i64() + 1, .CopyOption(i), .FormatOption(i), .Option(i), mut v)
+        option_help(s, item, value, mut v)
+    }
+}
+
+pub fn json_code(value: str, id: str, name: str, hint: str, low: bool, copied: bool, copy: Msg, tidy: Msg, field: Field, mut v: web.View<Msg>) {
+    let blank = value.trim().is_empty()
+    let good = blank || is_json(value)
+    let off = blank && !hint.is_empty()
+    v.div { v =>
+        v.class(CODE_BOX)
+        v.attr("data-slot", "form-control")
+        box(mut v, "bg-muted/30 flex h-8 items-center justify-between border-b px-2") { v =>
+            box(mut v, "text-muted-foreground flex min-w-0 items-center gap-1.5 text-xs font-medium") { v =>
+                icon(mut v, "braces", "24", "h-3.5 w-3.5")
+                leaf(mut v, "span", "", "JSON")
+                v.span { v =>
+                    v.class("text-muted-foreground/70 font-mono")
+                    v.attr("data-bw-hook", "caret")
+                    v.attr("id", "$id-caret")
+                }
+            }
+            box(mut v, "flex items-center gap-2") { v =>
+                if good {
+                    span(mut v, "flex items-center gap-1 text-xs text-emerald-600") { v =>
+                        icon(mut v, "circle-check", "24", "h-3.5 w-3.5")
+                        v.text("JSON")
+                    }
+                } else {
+                    span(mut v, "text-destructive flex items-center gap-1 text-xs") { v =>
+                        icon(mut v, "circle-alert", "24", "h-3.5 w-3.5")
+                        v.text("Invalid JSON")
+                    }
+                }
+                v.button { v =>
+                    v.class(CODE_BUTTON)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.disabled(off)
+                    v.on_click(copy)
+                    icon(mut v, if copied { "check" } else { "copy" }, "24", "mr-1 h-3.5 w-3.5")
+                    v.text("Copy")
+                }
+                v.button { v =>
+                    v.class(CODE_BUTTON)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.disabled(off)
+                    v.on_click(tidy)
+                    icon(mut v, "code-xml", "24", "mr-1 h-3.5 w-3.5")
+                    v.text("Format JSON")
+                }
+            }
+        }
+        let wide = "${std.text.count(value, "\n") + 1}".len()
+        box(mut v, if id == "sieve-pasted" { SV_PASTE_AREA } else if low { CODE_AREA_LOW } else { CODE_AREA }) { v =>
+            v.div { v =>
+                v.class("json-code-editor-yace text-foreground h-full font-mono text-xs leading-5")
+                v.attr("style", "position: relative; box-sizing: border-box; overflow: auto; font-size: 0.75rem; font-family: Menlo, Consolas, 'Liberation Mono', Monaco, monospace; line-height: 1.25rem; min-height: 100%; padding: 0.5rem 0.75rem 0.5rem ${wide + 1}ch;")
+                v.textarea { v =>
+                    v.class("json-code-editor-textarea")
+                    v.attr("id", id)
+                    v.attr("name", name)
+                    v.attr("placeholder", hint)
+                    v.attr("spellcheck", "false")
+                    v.attr("autocapitalize", "off")
+                    v.attr("autocomplete", "off")
+                    v.attr("style", "line-height: inherit; background: none; position: absolute; width: 100%; height: 100%; z-index: 1; resize: none; caret-color: currentcolor; padding: inherit; outline: none; font-size: inherit; font-family: inherit; box-sizing: border-box; border: none; top: 0; left: 0; color: inherit; -webkit-text-fill-color: transparent;")
+                    v.prop_str("value", value)
+                    v.on_input(.Type(field))
+                }
+                v.pre { v =>
+                    v.class("json-code-editor-highlight")
+                    v.attr("aria-hidden", "true")
+                    v.attr("style", "line-height: inherit; position: relative; padding: 0; width: 100%; margin: 0; pointer-events: none; box-sizing: border-box; font-family: inherit;")
+                    for (kind, text) in json_tokens(value) {
+                        if kind.is_empty() {
+                            v.text(text)
+                        } else {
+                            leaf(mut v, "span", "yace-tok yace-tok--$kind", text)
+                        }
+                    }
+                }
+                v.pre { v =>
+                    v.class("json-code-editor-lines")
+                    v.attr("aria-hidden", "true")
+                    v.attr("style", "line-height: inherit; position: absolute; width: ${wide}ch; height: 100%; padding: inherit; padding-left: 0; padding-right: 0; margin: 0; top: 0; left: 0; pointer-events: none; box-sizing: border-box; font-family: inherit; opacity: .3; text-align: right;")
+                    v.text(line_numbers(value))
+                }
+            }
+        }
+    }
+}
+
+priv fn line_numbers(text: str) -> str {
+    let out = "1"
+    let n = 1u64
+    for b in std.bytes.of_str(text) {
+        if b == '\n' {
+            n += 1
+            out.push("\n$n")
+        }
+    }
+    out
+}
+
+/// Splits JSON text for colouring: `str`, `num`, `kw`, `punc`, and "" for the space between.
+pub fn json_tokens(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let b = std.bytes.of_str(text)
+    let i = 0u64
+    while i < b.len() {
+        let from = i
+        let c = b[i]
+        i += 1
+        let kind = if c == '"' {
+            while i < b.len() && b[i] != '"' { i += if b[i] == '\\' { 2 } else { 1 } }
+            i = std.num.min(i + 1, b.len())
+            "str"
+        } else if c == '{' || c == '}' || c == '[' || c == ']' || c == ',' || c == ':' {
+            "punc"
+        } else {
+            let space = c == ' ' || c == '\n' || c == '\t' || c == '\r'
+            while i < b.len() && !json_stop(b[i], space) { i += 1 }
+            if space { "" } else if c == '-' || (c >= '0' && c <= '9') { "num" } else { "kw" }
+        }
+        out.push((kind, std.text.from_utf8_lossy(b[from..i])))
+    }
+    out
+}
+
+priv fn json_stop(c: u8, in_space: bool) -> bool {
+    let space = c == ' ' || c == '\n' || c == '\t' || c == '\r'
+    if in_space { return !space }
+    space || c == '"' || c == '{' || c == '}' || c == '[' || c == ']' || c == ',' || c == ':'
+}
+
+pub fn is_json(text: str) -> bool {
+    try {
+        let c = std.json.Cursor.new(std.bytes.of_str(text))
+        let _ = c.kind()?
+        let _ = c.raw()?
+        true
+    } catch { std.json.Bad { .. } => false }
+}
+
+/// The same JSON with two-space indents.
+pub fn pretty_json(text: str) -> str {
+    let out = ""
+    let deep = 0u64
+    let fresh = false
+    for (kind, part) in json_tokens(text) {
+        if kind.is_empty() { continue }
+        let closes = kind == "punc" && (part == "}" || part == "]")
+        if closes {
+            deep = if deep > 0 { deep - 1 } else { 0 }
+            if !fresh { out.push("\n${std.text.repeat("  ", deep)}") }
+        } else if fresh {
+            out.push("\n${std.text.repeat("  ", deep)}")
+        }
+        fresh = false
+        out.push(part)
+        if kind == "punc" {
+            if part == "{" || part == "[" {
+                deep += 1
+                fresh = true
+            } else if part == "," {
+                out.push("\n${std.text.repeat("  ", deep)}")
+            } else if part == ":" {
+                out.push(" ")
+            }
+        }
+    }
+    out
+}
+
+test "JSON is laid out with two-space indents" {
+    assert pretty_json("{\"a\":[1,{}],\"b\":\"x,y\"}") == "{\n  \"a\": [\n    1,\n    {}\n  ],\n  \"b\": \"x,y\"\n}"
+    assert is_json("[1]")
+    assert !is_json("{\"a\":")
+}
+
+// ── Lists ────────────────────────────────────────────────────────────────────
+
+priv fn option_table(s: State, item: Item, i: u64, mut v: web.View<Msg>) {
+    let cols = columns(item)
+    v.div { v =>
+        v.class("flex flex-col gap-4")
+        v.attr("data-settings-form-span", "full")
+        box(mut v, "flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between") { v =>
+            box(mut v, "") { v =>
+                if !item.label.is_empty() {
+                    leaf(mut v, "div", "text-base leading-snug font-medium", item.label)
+                    leaf(mut v, "div", "text-muted-foreground text-sm", item.help)
+                }
+            }
+            v.button { v =>
+                v.class(BTN_SMALL_PRIMARY)
+                v.attr("type", "button")
+                v.attr("id", "add-row")
+                v.attr("data-slot", "button")
+                v.on_click(.AddOptionRow(i))
+                icon(mut v, "plus", "24", "mr-2 h-4 w-4")
+                v.text(add_name(item))
+            }
+        }
+        box(mut v, "overflow-hidden rounded-md border") { v =>
+            v.div { v =>
+                v.class("relative w-full overflow-x-auto overflow-y-hidden")
+                v.attr("data-slot", "table-container")
+                v.table { v =>
+                    v.class(TABLE)
+                    v.attr("data-slot", "table")
+                    v.attr("style", "min-width: ${cols.len() * 170}px;")
+                    v.thead { v =>
+                        v.class("[&_tr]:border-b")
+                        v.attr("data-slot", "table-header")
+                        v.tr { v =>
+                            v.class(HEAD_ROW)
+                            v.attr("data-slot", "table-row")
+                            for (_, label) in cols {
+                                v.th { v =>
+                                    v.class(HEAD_CELL)
+                                    v.attr("data-slot", "table-head")
+                                    v.text(label)
+                                }
+                            }
+                            v.th { v =>
+                                v.class("$HEAD_CELL w-12 text-right")
+                                v.attr("data-slot", "table-head")
+                                v.text("Actions")
+                            }
+                        }
+                    }
+                    v.tbody { v =>
+                        v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+                        v.attr("data-slot", "table-body")
+                        if s.option_rows.is_empty() {
+                            v.tr { v =>
+                                v.class(HEAD_ROW)
+                                v.attr("data-slot", "table-row")
+                                v.td { v =>
+                                    v.class("p-2 align-middle whitespace-nowrap h-24 text-center")
+                                    v.attr("data-slot", "table-cell")
+                                    v.attr("colspan", "${cols.len() + 1}")
+                                    v.text(item.hint)
+                                }
+                            }
+                        }
+                        for r in 0..s.option_rows.len() {
+                            v.tr { v =>
+                                v.class(HEAD_ROW)
+                                v.key("row-$r")
+                                v.attr("data-slot", "table-row")
+                                for c in 0..cols.len() {
+                                    v.td { v =>
+                                        v.class(CELL)
+                                        v.attr("data-slot", "table-cell")
+                                        option_cell(s.option_rows[r][c], cols[c].0, cols[c].1, r, c, mut v)
+                                    }
+                                }
+                                v.td { v =>
+                                    v.class("$CELL text-right")
+                                    v.attr("data-slot", "table-cell")
+                                    v.button { v =>
+                                        v.class(BTN_SMALL_GHOST)
+                                        v.attr("type", "button")
+                                        v.attr("data-slot", "button")
+                                        v.attr("aria-label", "Delete")
+                                        v.on_click(.DropOptionRow(r))
+                                        icon(mut v, "trash2", "24", "h-4 w-4")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn option_cell(value: str, name: str, label: str, r: u64, c: u64, mut v: web.View<Msg>) {
+    if name == "selectable" {
+        box(mut v, "flex justify-center") { v =>
+            v.button { v =>
+                v.class(CHECKBOX)
+                v.attr("type", "button")
+                v.attr("role", "checkbox")
+                v.attr("aria-checked", if value == "true" { "true" } else { "false" })
+                v.attr("aria-label", label)
+                v.attr("data-slot", "checkbox")
+                if value == "true" { v.attr("data-checked", "") }
+                if value != "true" { v.attr("data-unchecked", "") }
+                v.on_click(.ToggleOptionCell(r, c))
+                if value == "true" {
+                    icon(mut v, "check", "24", "size-3.5")
+                }
+            }
+        }
+    } else {
+        v.input { v =>
+            v.class(INPUT)
+            v.attr("type", "text")
+            v.attr("autocomplete", "off")
+            v.attr("data-slot", "input")
+            v.attr("aria-label", label)
+            v.attr("placeholder", cell_hint(name, label))
+            v.prop_str("value", value)
+            v.on_input(.Type(.OptionCell(r, c)))
+        }
+    }
+}
+
+priv fn cell_hint(name: str, label: str) -> str {
+    match name {
+        "publishDate" => "2026-01-31 09:00",
+        "type" => "default, ongoing, success, warning, error",
+        "color" => "blue, green, amber, red, purple",
+        "total" => "0 = unlimited",
+        _ => label.clone(),
+    }
+}
+
+// ── Parts that are not plain settings ────────────────────────────────────────
+
+/// The addresses to enter at a sign-in service.
+priv fn setup_guide(s: State, name: str, mut v: web.View<Msg>) {
+    let site = if s.site.server_address.trim().is_empty() { "Site URL" } else { s.site.server_address.trim().clone() }
+    let short = name == "telegram" || name == "linuxdo"
+    v.div { v =>
+        v.class(GUIDE_BOX)
+        v.attr("data-slot", "alert")
+        v.attr("role", "alert")
+        v.div { v =>
+            v.class(ALERT_HEADING)
+            v.attr("data-slot", "alert-title")
+            v.text("Setup guide")
+        }
+        v.div { v =>
+            v.class(GUIDE_TEXT)
+            v.attr("data-slot", "alert-description")
+            if name == "oidc" {
+                box(mut v, "space-y-1") { v =>
+                    leaf(mut v, "p", "", "Set these values in the provider application before enabling login.")
+                    leaf(mut v, "p", "", "OIDC discovery can fill the endpoint fields automatically when the provider supports it.")
+                }
+            } else if name == "telegram" {
+                leaf(mut v, "div", "", "In BotFather, open Login Widget, register this callback URL, and copy the Client ID and Client Secret. Existing Telegram bindings will continue to work after configuration.")
+            } else {
+                leaf(mut v, "div", "", "Set these values in the provider application before enabling login.")
+            }
+            box(mut v, "space-y-2") { v =>
+                if !short {
+                    guide_line("Homepage URL", site, "Copy homepage URL", mut v)
+                }
+                guide_line(if name == "oidc" { "Redirect URL" } else { "Authorization callback URL" }, "$site/oauth/$name", if name == "oidc" { "Copy redirect URL" } else { "Copy callback URL" }, mut v)
+            }
+            if name == "linuxdo" {
+                v.a("https://connect.linux.do/") { v =>
+                    v.class("text-primary underline underline-offset-4")
+                    v.attr("target", "_blank")
+                    v.attr("rel", "noreferrer")
+                    v.text("Manage your LinuxDO OAuth app")
+                }
+            }
+        }
+    }
+}
+
+priv fn guide_line(label: str, value: str, hint: str, mut v: web.View<Msg>) {
+    box(mut v, "flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between") { v =>
+        leaf(mut v, "span", "text-muted-foreground shrink-0", label)
+        span(mut v, "flex min-w-0 items-center gap-2") { v =>
+            v.code { v =>
+                v.class("bg-muted text-foreground min-w-0 rounded px-1.5 py-0.5 text-xs break-all")
+                v.attr("data-copy", value)
+                v.text(value)
+            }
+            v.button { v =>
+                v.class(COPY_CODE)
+                v.attr("type", "button")
+                v.attr("aria-label", hint)
+                v.attr("title", hint)
+                v.on_click(.CopyGuide(value.contains("/oauth/")))
+                icon(mut v, "copy", "24", "")
+            }
+        }
+    }
+}
+
+priv fn special_part(s: State, name: str, mut v: web.View<Msg>) {
+    match name {
+        "oauth-tabs" => {
+            v.div { v =>
+                v.class("group/tabs flex gap-2 data-horizontal:flex-col")
+                if true { v.attr("data-horizontal", "") }
+                v.attr("data-orientation", "horizontal")
+                v.attr("data-slot", "tabs")
+                v.attr("data-settings-form-span", "full")
+                v.div { v =>
+                    v.class(TABS_SIX)
+                    v.attr("role", "tablist")
+                    v.attr("data-orientation", "horizontal")
+                    v.attr("data-slot", "tabs-list")
+                    v.attr("data-variant", "default")
+                    for i in 0u32..6u32 {
+                        let label = ["GitHub", "Discord", "OIDC", "Telegram", "LinuxDO", "WeChat"][i.to_u64()]
+                        v.button { v =>
+                            v.class(TAB)
+                            v.attr("type", "button")
+                            v.attr("role", "tab")
+                            v.attr("aria-selected", if i == s.option_tab { "true" } else { "false" })
+                            if i == s.option_tab { v.attr("data-active", "") }
+                            v.attr("data-slot", "tabs-trigger")
+                            v.on_click(.OptionTab(i))
+                            v.text(label)
+                        }
+                    }
+                }
+            }
+        }
+        "pay-tabs" => {
+            v.div { v =>
+                v.class("group/tabs min-w-0 overflow-x-auto pb-1")
+                if true { v.attr("data-horizontal", "") }
+                v.attr("data-orientation", "horizontal")
+                v.attr("data-slot", "tabs")
+                v.div { v =>
+                    v.class(TABS_PAY)
+                    v.attr("role", "tablist")
+                    v.attr("data-orientation", "horizontal")
+                    v.attr("data-slot", "tabs-list")
+                    v.attr("data-variant", "default")
+                    for i in 0u32..6u32 {
+                        let label = ["General", "Epay", "Stripe", "Creem", "Waffo Pancake", "Waffo"][i.to_u64()]
+                        v.button { v =>
+                            v.class(TAB_WIDE)
+                            v.attr("type", "button")
+                            v.attr("role", "tab")
+                            v.attr("aria-selected", if i == s.option_tab { "true" } else { "false" })
+                            if i == s.option_tab { v.attr("data-active", "") }
+                            v.attr("data-slot", "tabs-trigger")
+                            v.on_click(.OptionTab(i))
+                            v.text(label)
+                        }
+                    }
+                }
+            }
+        }
+        "pass-domains" => {
+            pass_domains_note(s, mut v)
+        }
+        "epay-reminder" => {
+            v.div { v =>
+                v.class(ALERT_PLAIN)
+                v.attr("data-slot", "alert")
+                v.attr("role", "alert")
+                icon(mut v, "shield-alert", "24", "h-4 w-4")
+                v.div { v =>
+                    v.class(ALERT_HEADING)
+                    v.attr("data-slot", "alert-title")
+                    v.text("Epay safety reminder")
+                }
+                v.div { v =>
+                    v.class(ALERT_TEXT)
+                    v.attr("data-slot", "alert-description")
+                    v.text("Epay is a payment protocol, not a specific official website. Verify the provider yourself and do not trust random third-party Epay deployments.")
+                }
+            }
+        }
+        "stripe-hook" => {
+            box(mut v, "rounded-md bg-blue-50 p-4 text-sm text-blue-900 dark:bg-blue-950 dark:text-blue-100") { v =>
+                leaf(mut v, "p", "mb-2 font-medium", "Webhook Configuration:")
+                v.ul { v =>
+                    v.class("list-inside list-disc space-y-1")
+                    v.li { v =>
+                        v.text("Webhook URL:")
+                        v.text(" ")
+                        leaf(mut v, "code", HOOK_CODE, "<ServerAddress>/api/stripe/webhook")
+                    }
+                    v.li { v =>
+                        v.text("Required events:")
+                        v.text(" ")
+                        leaf(mut v, "code", HOOK_CODE, "checkout.session.completed")
+                        v.text(" ")
+                        v.text("and")
+                        v.text(" ")
+                        leaf(mut v, "code", HOOK_CODE, "checkout.session.expired")
+                    }
+                    v.li { v =>
+                        v.text("Configure at:")
+                        v.text(" ")
+                        v.a("https://dashboard.stripe.com/developers") { v =>
+                            v.class("underline hover:no-underline")
+                            v.attr("target", "_blank")
+                            v.attr("rel", "noreferrer")
+                            v.text("Stripe Dashboard")
+                        }
+                    }
+                }
+            }
+        }
+        "clean-logs" => {
+            let running = s.cleaning()
+            let off = s.busy || running
+            v.div { v =>
+                v.class("flex min-w-0 flex-col gap-4")
+                v.attr("role", "group")
+                box(mut v, "") { v =>
+                    leaf(mut v, "h4", "font-medium", "Clean history logs")
+                    leaf(mut v, "p", "text-muted-foreground mt-1 text-xs", "Remove all log entries created before the selected timestamp.")
+                }
+                box(mut v, "flex gap-2") { v =>
+                    v.input { v =>
+                        v.class("$INPUT flex-1")
+                        v.attr("id", "clean-day")
+                        v.attr("type", "date")
+                        v.attr("data-slot", "input")
+                        v.attr("aria-label", "Date")
+                        v.prop_str("value", if s.clean_at == 0 { "" } else { clock_text(s, s.clean_at, "%Y-%m-%d") })
+                        v.on_input(.Type(.CleanDay))
+                    }
+                    v.input { v =>
+                        v.class(EXPIRY_TIME)
+                        v.attr("id", "clean-time")
+                        v.attr("type", "time")
+                        v.attr("step", "1")
+                        v.attr("data-slot", "input")
+                        v.attr("aria-label", "Time")
+                        v.prop_str("value", if s.clean_at == 0 { "" } else { clock_text(s, s.clean_at, "%H:%M:%S") })
+                        v.on_input(.Type(.CleanTime))
+                    }
+                    if s.clean_at > 0 {
+                        v.button { v =>
+                            v.class(DATE_CLEAR)
+                            v.attr("type", "button")
+                            v.attr("data-slot", "button")
+                            v.attr("aria-label", "Clear")
+                            v.on_click(.CleanDays(-1))
+                            icon(mut v, "close-thin", "24", "")
+                        }
+                    }
+                }
+                box(mut v, "flex flex-wrap gap-3") { v =>
+                    for (days, label) in [(1i64, "24 hours ago"), (7, "7 days ago"), (30, "30 days ago")] {
+                        v.button { v =>
+                            v.class(BTN_OUTLINE)
+                            v.attr("type", "button")
+                            v.attr("data-slot", "button")
+                            v.on_click(.CleanDays(days))
+                            v.text(label)
+                        }
+                    }
+                    v.button { v =>
+                        v.class(BTN_DANGER)
+                        v.attr("type", "button")
+                        v.attr("id", "clean-logs")
+                        v.attr("data-slot", "button")
+                        v.disabled(off)
+                        v.on_click(.AskCleanLogs)
+                        v.text(if running { "Cleaning..." } else { "Clean logs" })
+                    }
+                }
+                if s.clean_task is .Some(t) {
+                    let x = t.state ?? TaskState {}
+                    v.div { v =>
+                        v.class("rounded-md border p-3")
+                        v.attr("id", "clean-progress")
+                        box(mut v, "mb-2 flex items-center justify-between gap-3 text-sm") { v =>
+                            leaf(mut v, "span", "font-medium", "Log cleanup progress")
+                            leaf(mut v, "span", "text-muted-foreground tabular-nums", "${x.progress}%")
+                        }
+                        v.div { v =>
+                            v.class("flex flex-wrap gap-3")
+                            v.attr("aria-valuemax", "100")
+                            v.attr("aria-valuemin", "0")
+                            v.attr("aria-valuenow", "${x.progress}")
+                            v.attr("role", "progressbar")
+                            v.attr("data-slot", "progress")
+                            v.div { v =>
+                                v.class(PROGRESS_TRACK)
+                                v.attr("data-slot", "progress-track")
+                                v.div { v =>
+                                    v.class("bg-primary h-full transition-all")
+                                    v.attr("data-slot", "progress-indicator")
+                                    v.attr("style", "inset-inline-start: 0px; height: inherit; width: ${x.progress}%;")
+                                }
+                            }
+                        }
+                        leaf(mut v, "div", "text-muted-foreground mt-2 text-xs", s.say("{{processed}} of {{total}} log entries processed.", [("processed", "${x.processed}"), ("total", "${x.total}")]))
+                        if t.status == "failed" && !t.error.is_empty() {
+                            leaf(mut v, "div", "text-destructive mt-2 text-xs", t.error)
+                        }
+                    }
+                }
+            }
+        }
+        "model-pricing" => {
+            box(mut v, "flex flex-col items-start gap-3") { v =>
+                leaf(mut v, "p", "text-muted-foreground max-w-2xl text-sm", "In this version the price of each model is set where the model is: open Models and choose Pricing on its line. Models without a stored price use New API's built-in price.")
+                v.button { v =>
+                    v.class(BTN_SMALL_PRIMARY)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.on_click(.Go(.Models))
+                    v.text("Open Models")
+                }
+            }
+        }
+        "custom-oauth" => {
+            draw_realms(s, mut v)
+        }
+        "version" => {
+            box(mut v, "grid gap-6 sm:grid-cols-2") { v =>
+                box(mut v, "space-y-1") { v =>
+                    leaf(mut v, "p", "text-muted-foreground text-xs", "Current version")
+                    leaf(mut v, "p", "text-base font-semibold", s.site.version)
+                }
+                box(mut v, "space-y-1") { v =>
+                    leaf(mut v, "p", "text-muted-foreground text-xs", "Uptime since")
+                    leaf(mut v, "p", "text-base font-semibold", clock_text(s, s.site.start_time, "%Y-%m-%d %H:%M:%S"))
+                }
+                v.a("https://github.com/QuantumNous/new-api") { v =>
+                    v.class("text-muted-foreground hover:text-primary text-sm underline underline-offset-4 sm:col-span-2")
+                    v.attr("target", "_blank")
+                    v.attr("rel", "noopener noreferrer")
+                    v.text("This is a modified version of New API. Original project: github.com/QuantumNous/new-api")
+                }
+            }
+        }
+        _ => {
+            compliance_part(s, mut v)
+        }
+    }
+}
+
+/// Says whether the main passkey domain fits this address.
+priv fn pass_domains_note(s: State, mut v: web.View<Msg>) {
+    let fits = s.domain_fits()
+    v.div { v =>
+        v.class(if fits { PASS_NOTE } else { PASS_WARN })
+        v.attr("data-slot", "alert")
+        v.attr("role", "status")
+        v.div { v =>
+            v.class(PASS_NOTE_TEXT)
+            v.attr("data-slot", "alert-description")
+            leaf(mut v, "span", "", if s.shown_domain().is_empty() { "Set the website where users will use their Passkeys." } else if fits { "New Passkeys use the primary domain. Compatible domains keep existing Passkeys working." } else { "This domain does not match the current website. Passkeys may not work here." })
+            v.button { v =>
+                v.class(PASS_WHY)
+                v.attr("type", "button")
+                v.attr("data-slot", "dialog-trigger")
+                v.on_click(.PassHelp)
+                v.text("Why set this?")
+            }
+        }
+    }
+}
+
+pub fn draw_pass_help(s: State, mut v: web.View<Msg>) {
+    let (offered, known) = s.offered_domain()
+    let able = s.can_hold_passkeys()
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(DIALOG_STEPS)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "How to set up Passkey domains")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--dialog-content-height: auto;")
+        dialog_head("", "How to set up Passkey domains", "New Passkeys use the primary domain. Compatible domains keep existing Passkeys working.", mut v)
+        box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+            box(mut v, PASS_BODY) { v =>
+                v.el("dl") { v =>
+                    v.class("grid gap-4")
+                    box(mut v, "") { v =>
+                        leaf(mut v, "dt", "font-medium", "Primary Passkey domain")
+                        leaf(mut v, "dd", "text-muted-foreground mt-1", "New Passkeys use this domain. Enter a domain without https://, a port or a path. An empty field uses the system website address.")
+                    }
+                    box(mut v, "") { v =>
+                        leaf(mut v, "dt", "font-medium", "Compatible Passkey domains")
+                        leaf(mut v, "dd", "text-muted-foreground mt-1", "Keep the domains used by existing Passkeys, one per line. If the primary domain changed from www.example.com to example.com, enter www.example.com here.")
+                    }
+                }
+                box(mut v, "bg-muted space-y-2 rounded-lg p-3 break-all") { v =>
+                    leaf(mut v, "p", "", "Current site: ${s.origin}")
+                    if !known {
+                        leaf(mut v, "p", "font-medium", "For this website, you can enter: $offered")
+                    }
+                    if !s.site.passkey_rp_id.is_empty() {
+                        leaf(mut v, "p", "text-muted-foreground", "The system currently uses: ${s.site.passkey_rp_id}")
+                    }
+                }
+                leaf(mut v, "p", "", "A Passkey created for www.example.com cannot be used on example.com. Keep the old website available so users can still verify there.")
+                leaf(mut v, "p", "", "When the primary domain changes, the previous domain is automatically kept in the compatible domains list.")
+                if !able {
+                    leaf(mut v, "p", "", "Use an HTTPS domain (or localhost for development) to configure Passkey.")
+                }
+                leaf(mut v, "p", "text-muted-foreground", "Review the compatible domains and allowed websites, then save changes on the settings page.")
+            }
+        }
+        v.div { v =>
+            v.class(DIALOG_BAR)
+            v.attr("data-slot", "dialog-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.on_click(.CloseDialog)
+                v.text("Close")
+            }
+            v.button { v =>
+                v.class(BTN_PRIMARY)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.disabled(!able)
+                v.on_click(.FillPassDomain)
+                v.text(if known { "Keep existing domain" } else { "Fill in this website" })
+            }
+        }
+        v.button { v =>
+            v.class(DIALOG_X)
+            v.attr("type", "button")
+            v.attr("data-slot", "dialog-close")
+            v.on_click(.CloseDialog)
+            icon(mut v, "close", "24", "")
+            leaf(mut v, "span", "sr-only", "Close")
+        }
+    }
+}
+
+pub fn draw_domain_change(s: State, mut v: web.View<Msg>) {
+    let c = s.pass.change
+    let ends = !c.removed_rp_ids.is_empty()
+    let title = if ends { "Remove compatible Passkey domains?" } else { "Change the Passkey domain?" }
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "alert-dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "alertdialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", title)
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "alert-dialog-content")
+        v.attr("data-size", "default")
+        v.div { v =>
+            v.class(DIALOG_HEAD)
+            v.attr("data-slot", "alert-dialog-header")
+            v.h2 { v =>
+                v.class(DIALOG_TITLE)
+                v.attr("data-slot", "alert-dialog-title")
+                v.text(title)
+            }
+            v.div { v =>
+                v.class(DIALOG_TEXT)
+                v.attr("data-slot", "alert-dialog-description")
+                v.text(if ends { "Passkeys for removed domains will stop working. Confirm only if affected users can sign in another way." } else { "New Passkeys will use the new primary domain. The previous domain will be kept so existing Passkeys can still verify." })
+            }
+        }
+        box(mut v, "space-y-2 text-sm break-all") { v =>
+            if !s.pass.notice.is_empty() {
+                v.div { v =>
+                    v.class(ALERT_PLAIN)
+                    v.attr("data-slot", "alert")
+                    v.attr("role", "alert")
+                    v.div { v =>
+                        v.class(ALERT_TEXT)
+                        v.attr("data-slot", "alert-description")
+                        v.text(s.pass.notice)
+                    }
+                }
+            }
+            if ends {
+                leaf(mut v, "p", "", joined(c.removed_rp_ids, ", "))
+                leaf(mut v, "p", "", "Passkeys known to use removed domains: ${c.affected_credentials}")
+                leaf(mut v, "p", "", "Passkeys with an unknown domain that may be affected: ${c.unknown_credentials}")
+            }
+            leaf(mut v, "p", "", "Current domain: ${if c.previous_rp_id.is_empty() { s.tr("Unknown") } else { c.previous_rp_id.clone() }}")
+            leaf(mut v, "p", "", "New domain: ${if c.effective_rp_id.is_empty() { s.tr("Automatic from system website address") } else { c.effective_rp_id.clone() }}")
+        }
+        v.div { v =>
+            v.class(DIALOG_FOOT)
+            v.attr("data-slot", "alert-dialog-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "alert-dialog-cancel")
+                v.on_click(.CloseDialog)
+                v.text("Cancel")
+            }
+            v.button { v =>
+                v.class(if ends { BTN_DANGER } else { BTN_PRIMARY })
+                v.attr("type", "button")
+                v.attr("id", "confirm-delete")
+                v.attr("data-slot", "button")
+                v.disabled(s.busy)
+                v.on_click(.ConfirmDelete)
+                v.text(if ends { "Remove domains" } else { "Change domain" })
+            }
+        }
+    }
+}
+
+priv fn compliance_part(s: State, mut v: web.View<Msg>) {
+    if s.option_text(0) == "true" {
+        v.div { v =>
+            v.class(ALERT_PLAIN)
+            v.attr("role", "alert")
+            v.attr("data-slot", "alert")
+            v.div { v =>
+                v.class(ALERT_HEADING)
+                v.attr("data-slot", "alert-title")
+                v.text("Compliance confirmed")
+            }
+            v.div { v =>
+                v.class(ALERT_TEXT)
+                v.attr("data-slot", "alert-description")
+                v.text(s.tr("Confirmed at {{time}} by user #{{userId}}").replace("{{time}}", if s.agreed_at == 0 { "-" } else { clock_text(s, s.agreed_at, "%-m/%-d/%Y, %-I:%M:%S %p") }).replace("{{userId}}", s.agreed_by))
+            }
+        }
+    } else {
+        v.div { v =>
+            v.class(ALERT_PLAIN)
+            v.attr("role", "alert")
+            v.attr("data-slot", "alert")
+            icon(mut v, "shield-alert", "24", "text-destructive h-4 w-4")
+            v.div { v =>
+                v.class(ALERT_HEADING)
+                v.attr("data-slot", "alert-title")
+                v.text("Compliance confirmation required")
+            }
+            v.div { v =>
+                v.class(ALERT_TEXT)
+                v.attr("data-slot", "alert-description")
+                box(mut v, "space-y-3") { v =>
+                    leaf(mut v, "p", "", "Payment, redemption codes, subscription plans, and invitation rewards are locked until the root administrator confirms the compliance terms.")
+                    v.ol { v =>
+                        v.class("list-decimal space-y-1 pl-5")
+                        for text in TERMS {
+                            leaf(mut v, "li", "", text)
+                        }
+                    }
+                    v.label { v =>
+                        v.class("flex items-start gap-2")
+                        v.button { v =>
+                            v.class(CHECKBOX)
+                            v.attr("type", "button")
+                            v.attr("id", "agree-terms")
+                            v.attr("role", "checkbox")
+                            v.attr("aria-checked", if s.agree { "true" } else { "false" })
+                            v.attr("data-slot", "checkbox")
+                            if s.agree { v.attr("data-checked", "") }
+                            if !s.agree { v.attr("data-unchecked", "") }
+                            v.attr("aria-label", "I have read and understood the above compliance reminder")
+                            v.on_click(.AgreeTerms)
+                            if s.agree {
+                                icon(mut v, "check", "24", "size-3.5")
+                            }
+                        }
+                        leaf(mut v, "span", "", "I have read and understood the above compliance reminder")
+                    }
+                    v.button { v =>
+                        v.class(BTN_DANGER)
+                        v.attr("type", "button")
+                        v.attr("id", "confirm-terms")
+                        v.attr("data-slot", "button")
+                        v.disabled(!s.may_confirm())
+                        v.on_click(.ConfirmTerms)
+                        v.text("Confirm compliance")
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv const TERMS: [str; 6] = [
+    "You have legally obtained authorization for the connected model APIs, accounts, keys, and quotas.",
+    "You commit to using upstream APIs, accounts, keys, quotas, and service capabilities only within the scope of lawful authorization obtained from upstream service providers, model service providers, or relevant rights holders, and will not conduct unauthorized resale, trafficking, distribution, or other non-compliant commercialization.",
+    "If you provide generative AI services to the public in mainland China, you will fulfill legal obligations including filing, security assessment, content safety, complaint handling, generated content labeling, log retention, and personal information protection.",
+    "You commit not to use this system to implement, assist with, or indirectly implement acts that violate applicable laws and regulations, regulatory requirements, platform rules, public interests, or the lawful rights and interests of third parties.",
+    "You understand and independently bear legal responsibility arising from deployment, operation, and charging behavior.",
+    "You understand this compliance reminder is only for risk notice and does not constitute legal advice, a compliance review conclusion, or a guarantee of the legality of your use of this system; you should consult professional legal or compliance advisors based on your actual business scenario.",
+]
+
+// ── Sidebar of the settings ──────────────────────────────────────────────────
+
+pub fn draw_settings_nav(s: State, now: u32, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("flex flex-col gap-2 p-2 border-sidebar-border border-b px-2 py-2")
+        v.attr("data-slot", "sidebar-header")
+        v.attr("data-sidebar", "header")
+        v.ul { v =>
+            v.class("flex w-full min-w-0 flex-col gap-1")
+            v.attr("data-slot", "sidebar-menu")
+            v.attr("data-sidebar", "menu")
+            v.li { v =>
+                v.class("group/menu-item relative")
+                v.attr("data-slot", "sidebar-menu-item")
+                v.attr("data-sidebar", "menu-item")
+                v.a("/dashboard/overview") { v =>
+                    v.class(SIDE_BACK)
+                    v.attr("data-slot", "sidebar-menu-button")
+                    v.attr("data-sidebar", "menu-button")
+                    v.attr("data-size", "default")
+                    v.on_click(.Go(.Overview))
+                    icon(mut v, "chevron-left", "24", "size-4 shrink-0")
+                    leaf(mut v, "span", "truncate", "Back to Dashboard")
+                }
+            }
+        }
+    }
+    v.div { v =>
+        v.class(SIDE_SCROLL)
+        v.attr("data-slot", "sidebar-content")
+        v.attr("data-sidebar", "content")
+        box(mut v, "flex flex-col") { v =>
+            v.div { v =>
+                v.class("relative flex w-full min-w-0 flex-col p-2 px-2 py-1")
+                v.attr("data-slot", "sidebar-group")
+                v.attr("data-sidebar", "group")
+                v.div { v =>
+                    v.class(SIDE_LABEL)
+                    v.attr("data-slot", "sidebar-group-label")
+                    v.attr("data-sidebar", "group-label")
+                    v.text("System Administration")
+                }
+                v.ul { v =>
+                    v.class("flex w-full min-w-0 flex-col gap-1")
+                    v.attr("data-slot", "sidebar-menu")
+                    v.attr("data-sidebar", "menu")
+                    for g in 0u32..8u32 {
+                        settings_group(s, g, now, mut v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn settings_group(s: State, g: u32, now: u32, mut v: web.View<Msg>) {
+    let (path, title, icon_name) = GROUP_NAMES[g.to_u64()]
+    let start = "$path/"
+    let shown = section_at(now).path.starts_with(start) || s.open_groups.contains(g)
+    v.li { v =>
+        v.class("group/menu-item relative group/collapsible")
+        v.attr("data-slot", "collapsible")
+        v.attr("data-sidebar", "menu-item")
+        v.button { v =>
+            v.class(SIDE_CHAT)
+            v.attr("type", "button")
+            v.attr("data-slot", "collapsible-trigger")
+            v.attr("data-sidebar", "menu-button")
+            v.attr("data-size", "default")
+            if shown { v.attr("data-panel-open", "") }
+            v.attr("aria-expanded", if shown { "true" } else { "false" })
+            v.on_click(.ToggleGroup(g))
+            icon(mut v, icon_name, "24", "shrink-0")
+            leaf(mut v, "span", "min-w-0 flex-1 truncate", title)
+            icon(mut v, "chevron-right", "24", if shown { "ms-auto size-4 shrink-0 transition-transform duration-200 rotate-90" } else { "ms-auto size-4 shrink-0 transition-transform duration-200" })
+        }
+        if shown {
+            v.ul { v =>
+                v.class(SIDE_SUB)
+                v.attr("data-slot", "sidebar-menu-sub")
+                v.attr("data-sidebar", "menu-sub")
+                for i in 0..SECTIONS.len() {
+                    if SECTIONS[i].path.starts_with(start) {
+                        v.li { v =>
+                            v.class("group/menu-sub-item relative")
+                            v.attr("data-slot", "sidebar-menu-sub-item")
+                            v.attr("data-sidebar", "menu-sub-item")
+                            v.a("/system-settings/${SECTIONS[i].path}") { v =>
+                                v.class(if i.to_u32() == now { SIDE_SUB_ON } else { SIDE_SUB_ITEM })
+                                v.attr("data-slot", "sidebar-menu-sub-button")
+                                v.attr("data-sidebar", "menu-sub-button")
+                                v.attr("data-size", "md")
+                                if i.to_u32() == now { v.attr("data-active", "") }
+                                v.on_click(.Go(.Settings(i.to_u32())))
+                                leaf(mut v, "span", "min-w-0 flex-1 truncate", SECTIONS[i].title)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── Notices ──────────────────────────────────────────────────────────────────
+
+pub fn draw_bell(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("isolate z-50")
+        v.attr("style", s.popup_style(true, false).replace("top: ${s.anchor.bottom + 4}px", "top: ${s.anchor.bottom + 8}px").replace("right: calc(100vw - ${s.anchor.right}px)", "right: min(calc(100vw - ${s.anchor.right}px), calc(100vw - 5px - min(26rem, 100vw - 1rem)))"))
+        v.div { v =>
+            v.class(BELL_POPUP)
+            v.attr("id", "bell")
+            if true { v.attr("data-open", "") }
+            v.attr("data-side", "bottom")
+            v.attr("data-align", "end")
+            v.attr("role", "dialog")
+            v.attr("aria-label", "System Announcements")
+            v.attr("data-slot", "popover-content")
+            v.div { v =>
+                v.class("flex flex-col text-sm gap-1 px-1")
+                v.attr("data-slot", "popover-header")
+                v.h2 { v =>
+                    v.class("font-medium")
+                    v.attr("data-slot", "popover-title")
+                    v.text("System Announcements")
+                }
+                leaf(mut v, "p", "text-muted-foreground text-xs", "Latest platform updates and notices")
+            }
+            v.div { v =>
+                v.class("group/tabs flex gap-2 data-horizontal:flex-col")
+                if true { v.attr("data-horizontal", "") }
+                v.attr("data-orientation", "horizontal")
+                v.attr("data-slot", "tabs")
+                v.div { v =>
+                    v.class(TABS_TWO)
+                    v.attr("role", "tablist")
+                    v.attr("data-orientation", "horizontal")
+                    v.attr("data-slot", "tabs-list")
+                    v.attr("data-variant", "default")
+                    v.button { v =>
+                        v.class(TAB_ICON)
+                        v.attr("type", "button")
+                        v.attr("role", "tab")
+                        v.attr("aria-selected", if s.bell_tab == 0 { "true" } else { "false" })
+                        if s.bell_tab == 0 { v.attr("data-active", "") }
+                        v.attr("data-slot", "tabs-trigger")
+                        v.on_click(.BellTab(0))
+                        icon(mut v, "bell", "24", "size-3.5")
+                        v.text("Notice")
+                    }
+                    v.button { v =>
+                        v.class(TAB_ICON)
+                        v.attr("type", "button")
+                        v.attr("role", "tab")
+                        v.attr("aria-selected", if s.bell_tab == 1 { "true" } else { "false" })
+                        if s.bell_tab == 1 { v.attr("data-active", "") }
+                        v.attr("data-slot", "tabs-trigger")
+                        v.on_click(.BellTab(1))
+                        icon(mut v, "megaphone", "24", "size-3.5")
+                        v.text("Timeline")
+                    }
+                }
+                v.div { v =>
+                    v.class("flex-1 text-sm outline-none mt-2")
+                    v.attr("role", "tabpanel")
+                    v.attr("data-slot", "tabs-content")
+                    box(mut v, "relative h-[min(52vh,28rem)] overflow-y-auto pr-3") { v =>
+                        if s.bell_tab == 0 {
+                            if s.notice.trim().is_empty() {
+                                bell_empty("No announcements at this time", mut v)
+                            } else {
+                                v.div { v =>
+                                    v.class(PROSE)
+                                    v.attr("translate", "no")
+                                    draw_rich(s.notice.trim(), true, mut v)
+                                }
+                            }
+                        } else if s.site.announcements.is_empty() {
+                            bell_empty("No system announcements", mut v)
+                        } else {
+                            let last = s.site.announcements.len()
+                            box(mut v, "flex flex-col") { v =>
+                                for i in 0..last {
+                                    let a = s.site.announcements[i]
+                                    box(mut v, "py-3") { v =>
+                                        box(mut v, "flex items-start gap-3") { v =>
+                                            leaf(mut v, "span", "mt-1.5 inline-block size-2 shrink-0 rounded-full ${kind_colour(a.kind)}", "")
+                                            box(mut v, "flex min-w-0 flex-1 flex-col gap-2") { v =>
+                                                box(mut v, "text-sm") { v =>
+                                                    v.div { v =>
+                                                        v.class(PROSE)
+                                                        v.attr("translate", "no")
+                                                        draw_rich(a.content, true, mut v)
+                                                    }
+                                                }
+                                                if !a.extra.is_empty() {
+                                                    box(mut v, "text-muted-foreground text-xs") { v =>
+                                                        v.div { v =>
+                                                            v.class(PROSE)
+                                                            v.attr("translate", "no")
+                                                            draw_rich(a.extra, true, mut v)
+                                                        }
+                                                    }
+                                                }
+                                                if !a.when.is_empty() {
+                                                    leaf(mut v, "div", "text-muted-foreground text-xs", s.news_time(a.when))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if i + 1 < last {
+                                        v.div { v =>
+                                            v.class("bg-border shrink-0 data-horizontal:h-px data-horizontal:w-full")
+                                            if true { v.attr("data-horizontal", "") }
+                                            v.attr("data-orientation", "horizontal")
+                                            v.attr("role", "separator")
+                                            v.attr("data-slot", "separator")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            box(mut v, "flex justify-end") { v =>
+                v.button { v =>
+                    v.class(BTN_SMALL_PRIMARY)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "button")
+                    v.on_click(.CloseMenu)
+                    v.text("Close")
+                }
+            }
+        }
+    }
+}
+
+priv fn bell_empty(text: str, mut v: web.View<Msg>) {
+    leaf(mut v, "div", "text-muted-foreground flex h-full items-center justify-center text-sm", text)
+}
+
+pub fn kind_colour(kind: str) -> str {
+    match kind {
+        "success" => "bg-success",
+        "warning" => "bg-warning",
+        "error" => "bg-destructive",
+        "ongoing" => "bg-info",
+        _ => "bg-muted-foreground",
+    }
+}
+
+pub fn dot_colour(name: str) -> str {
+    match name {
+        "green" => "bg-green-500",
+        "amber" | "orange" | "yellow" => "bg-amber-500",
+        "red" => "bg-red-500",
+        "purple" | "violet" => "bg-purple-500",
+        _ => "bg-blue-500",
+    }
+}

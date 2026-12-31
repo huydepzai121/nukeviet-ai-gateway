@@ -1,0 +1,11 @@
+/* Pieces of this console that New API draws with script libraries: moving text, code blocks. */
+@keyframes console-shimmer { from { background-position: 100% center } to { background-position: 0% center } }
+.console-shimmer { --spread: 26px; animation: console-shimmer 1s linear infinite; background-image: var(--bg), linear-gradient(var(--color-muted-foreground), var(--color-muted-foreground)) }
+.console-code { display: flex; min-height: 8rem; overflow: auto; font-family: var(--font-mono); font-size: 13px; line-height: 1.5rem }
+.console-code > :first-child { flex-shrink: 0; min-width: 1.5rem; box-sizing: content-box; padding: 1rem 2rem 1rem 0; color: var(--muted-foreground); text-align: right; white-space: pre; user-select: none }
+.console-code > :last-child { flex-grow: 2; margin: 0; min-width: max-content; padding: 1rem 1rem 1rem 0; font: inherit; white-space: pre; tab-size: 2; text-align: left }
+.console-code textarea { width: 100%; min-width: 0 !important; resize: none; border: 0; outline: 0; background: transparent; color: var(--foreground); white-space: pre-wrap !important; overflow-wrap: anywhere }
+.code-word { color: #c678dd } .code-number { color: #d19a66 } .code-text { color: #98c379 } .code-note { color: var(--muted-foreground) }
+/* Legal texts and the about page keep the line height of their container. */
+
+.thin-icon{stroke-width:1.5}

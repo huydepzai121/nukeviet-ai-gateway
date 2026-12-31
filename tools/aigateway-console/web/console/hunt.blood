@@ -1,0 +1,156 @@
+/// The search over all pages: what it finds, in the order of the original's `cmdk` library.
+namespace console
+
+/// One line of the search. `path` is an address, or `theme:` and a place in `THEMES`.
+pub struct Found { pub group: str, pub label: str, pub sub: str = "", pub path: str }
+
+/// Everything a person may open: the lines of the sidebar as it is now, and the themes.
+priv fn State.huntable(s: State) -> Vec<Found> {
+    let out: Vec<Found> = []
+    if s.route is .Settings(_) {
+        for g in GROUP_NAMES {
+            for one in SECTIONS {
+                if one.path.starts_with("${g.0}/") { out.push(Found { group: "System Administration", label: g.1.clone(), sub: one.title.clone(), path: "/system-settings/${one.path}" }) }
+            }
+        }
+    } else {
+        for item in nav_items() {
+            let hidden = match item.group { "Chat" => s.hides("side.chat"), "General" => s.hides("side.console"), "Personal" => s.hides("side.personal"), _ => !s.is_admin() || s.hides("side.admin") }
+            // The chat presets have no address of their own.
+            if !hidden && item.path != "/chat" && s.shows(item) { out.push(Found { group: item.group.clone(), label: item.label.clone(), path: item.path.clone() }) }
+        }
+    }
+    for i in 0..THEMES.len() { out.push(Found { group: "Theme", label: THEMES[i].1.clone(), path: "theme:$i" }) }
+    out
+}
+
+/// What fits the typed words: the best lines of each group first.
+pub fn State.hunted(s: State) -> Vec<Found> {
+    let all = s.huntable()
+    if s.hunt_word.trim().is_empty() { return all }
+    let names: Vec<str> = []
+    let scores: Vec<f64> = []
+    for one in all {
+        let text = if one.sub.is_empty() { s.tr(one.label) } else { "${s.tr(one.label)}-${one.path}" }
+        let score = match_score(text, s.hunt_word)
+        scores.push(score)
+        if !names.contains(one.group) { names.push(one.group.clone()) }
+    }
+    let out: Vec<Found> = []
+    for g in 0..names.len() {
+        let mine: Vec<u64> = []
+        let theirs: Vec<f64> = []
+        for i in 0..all.len() {
+            if all[i].group == names[g] {
+                mine.push(i)
+                theirs.push(scores[i])
+            }
+        }
+        for i in best_first(theirs) { out.push(all[mine[i]].clone()) }
+    }
+    out
+}
+
+/// The places of the scores above 0, highest first. Equal ones keep their order.
+priv fn best_first(scores: [f64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..scores.len() {
+        if scores[i] <= 0.0 { continue }
+        let at = out.len()
+        while at > 0 && scores[out[at - 1]] < scores[i] { at -= 1 }
+        let _ = try out.insert(at, i)
+    }
+    out
+}
+
+priv struct Match { text: Vec<std.text.Char>, low: Vec<std.text.Char>, typed: Vec<std.text.Char>, typed_low: Vec<std.text.Char>, known: Vec<f64> = [] }
+
+/// How well `typed` abbreviates `text`, from 0 to 1. Follows `command-score` of cmdk 1.1.1 (MIT).
+pub fn match_score(text: str, typed: str) -> f64 {
+    let m = Match { text: letters(text), low: letters(text.lower()), typed: letters(typed), typed_low: letters(typed.lower()) }
+    // Lowering may change the length of a few rare letters; their case is then not compared.
+    if m.low.len() != m.text.len() { m.text = m.low.clone() }
+    if m.typed_low.len() != m.typed.len() { m.typed = m.typed_low.clone() }
+    if m.typed.len() > 60 { return 0.0 }
+    for _ in 0..(m.text.len() + 1) * (m.typed.len() + 1) { m.known.push(-1.0) }
+    score_from(mut m, 0, 0)
+}
+
+priv fn letters(text: str) -> Vec<std.text.Char> {
+    let out: Vec<std.text.Char> = []
+    for c in text.chars() { out.push(if c == '\t' { ' ' } else { c }) }
+    out
+}
+
+priv fn is_gap(c: std.text.Char) -> bool { c == '\\' || c == '/' || c == '_' || c == '+' || c == '.' || c == '#' || c == '"' || c == '@' || c == '[' || c == '(' || c == '{' || c == '&' }
+priv fn is_break(c: std.text.Char) -> bool { c == ' ' || c == '-' }
+
+priv fn score_from(mut m: Match, from: u64, at: u64) -> f64 {
+    if at >= m.typed.len() { return if at == m.typed.len() && from == m.text.len() { 1.0 } else if at == m.typed.len() { 0.99 } else { 0.0 } }
+    let slot = from * (m.typed.len() + 1) + at
+    if m.known[slot] >= 0.0 { return m.known[slot] }
+    let best: f64 = 0.0
+    for i in from..m.low.len() {
+        if !same_letter(m.low[i], m.typed_low[at]) { continue }
+        let score = score_from(mut m, i + 1, at + 1)
+        if score > best {
+            if i > from {
+                let before = m.text[i - 1]
+                let skipped: u32 = 0
+                if is_gap(before) {
+                    score *= 0.8
+                    for j in from..i - 1 { if is_gap(m.text[j]) { skipped += 1 } }
+                } else if is_break(before) {
+                    score *= 0.9
+                    for j in from..i - 1 { if is_break(m.text[j]) { skipped += 1 } }
+                } else {
+                    score *= 0.17
+                    skipped = (i - from).to_u32()
+                }
+                if from > 0 { for _ in 0..skipped { score *= 0.999 } }
+            }
+            if m.text[i] != m.typed[at] { score *= 0.9999 }
+        }
+        // Two letters in the wrong order, or a doubled letter typed once too often.
+        let next: std.text.Char = if at + 1 < m.typed_low.len() { m.typed_low[at + 1] } else { '\n' }
+        let last: std.text.Char = if i > 0 { m.low[i - 1] } else { '\n' }
+        if (score < 0.1 && last == next) || (next == m.typed_low[at] && last != m.typed_low[at]) {
+            let turned = score_from(mut m, i + 1, at + 2) * 0.1
+            if turned > score { score = turned }
+        }
+        if score > best { best = score }
+    }
+    m.known[slot] = best
+    best
+}
+
+priv fn same_letter(a: std.text.Char, b: std.text.Char) -> bool { a == b || (is_break(a) && is_break(b)) }
+
+priv fn near(a: f64, b: f64) -> bool { a - b < 0.000001 && b - a < 0.000001 }
+
+test "the search ranks as the original's" {
+    assert near(match_score("Usage Logs", "us"), 0.989901000)
+    assert near(match_score("Audit Logs", "us"), 0.028698306)
+    assert near(match_score("Security & Access", "us"), 0.028555101)
+    assert near(match_score("API Keys", "key"), 0.890910900)
+    assert near(match_score("API Keys", "ak"), 0.890821809)
+    assert near(match_score("Redemption Codes", "cdoes"), 0.089991000)
+    assert near(match_score("System Settings", "sys set"), 0.167762047)
+    assert near(match_score("Site & Branding-/system-settings/site/header-navigation", "header nav"), 0.791920800)
+    assert near(match_score("Wallet", "llet"), 0.170000000)
+    assert near(match_score("Dashboard", "DASH"), 0.989703030)
+    assert near(match_score("Users", "zz"), 0.000000000)
+    assert near(match_score("Plugins", "pluggin"), 0.098990100)
+    assert near(match_score("Nhật ký sử dụng", "sử"), 0.891000000)
+}
+
+test "the search lists the best line of a group first" {
+    let s = State { user: User { role: 100 }, hunt_word: "us" }
+    let all = s.hunted()
+    let names: Vec<str> = []
+    for one in all { names.push(one.label.clone()) }
+    assert names[0] == "Usage Logs"
+    assert names[1] == "Audit Logs"
+    s.hunt_word = "uszzz"
+    assert s.hunted().is_empty()
+}

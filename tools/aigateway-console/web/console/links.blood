@@ -1,0 +1,131 @@
+// Links that hand an API key to another program: the chat presets of the sidebar and of an API key,
+// CC Switch, AstrLink, and the text for "Copy Connection Info". The links are the original's.
+namespace console
+
+@derive(Copy, Eq, Show)
+pub enum LinkKind {
+    Web
+    App
+    Fluent
+}
+
+pub fn link_kind(url: str) -> LinkKind {
+    let low = url.lower()
+    if low.starts_with("http://") || low.starts_with("https://") { return .Web }
+    if low.starts_with("fluent") { .Fluent } else { .App }
+}
+
+/// Whether a preset has a place for an API key.
+pub fn needs_key(url: str) -> bool {
+    for mark in [ "{key}", "{cherryConfig}", "{aionuiConfig}", "{deepchatConfig}", "{aqbotConfig}" ] {
+        if url.contains(mark) { return true }
+    }
+    false
+}
+
+/// `text` as `URLSearchParams` writes it.
+priv fn form_value(text: str) -> str {
+    web.percent_encode(text).replace("%20", "+").replace("!", "%21").replace("'", "%27").replace("(", "%28").replace(")", "%29").replace("~", "%7E")
+}
+
+/// A preset's address with the server and the key filled in.
+pub fn chat_url(preset: str, server: str, key: str) -> str {
+    let marks = [ ("{cherryConfig}", "\"id\""), ("{aionuiConfig}", "\"platform\""), ("{deepchatConfig}", "\"id\"") ]
+    for m in marks {
+        if !preset.contains(m.0) { continue }
+        let text = "{${m.1}:\"new-api\",\"baseUrl\":${json_text(server)},\"apiKey\":${json_text(key)}}"
+        return preset.replace(m.0, web.percent_encode(std.enc.base64_str(std.bytes.of_str(text), .Standard)))
+    }
+    if preset.contains("{aqbotConfig}") {
+        return preset.replace("{aqbotConfig}", "name=New%20API&baseurl=${web.percent_encode(server)}&apikey=${web.percent_encode(key)}&type=openai")
+    }
+    let out = preset.clone()
+    if !server.is_empty() { out = out.replace("{address}", web.percent_encode(server)) }
+    if !key.is_empty() { out = out.replace("{key}", key) }
+    out
+}
+
+/// What "Copy Connection Info" puts on the clipboard.
+pub fn connection_info(server: str, key: str) -> str {
+    "{\"_type\":\"newapi_channel_conn\",\"key\":${json_text(key)},\"url\":${json_text(server)}}"
+}
+
+pub const CC_APPS: [(str, str); 3] = [("claude", "Claude"), ("codex", "Codex"), ("gemini", "Gemini")]
+pub const CC_FIELDS: [(str, str); 4] = [("model", "Primary Model"), ("haikuModel", "Haiku Model"), ("sonnetModel", "Sonnet Model"), ("opusModel", "Opus Model")]
+
+/// The "Import to CC Switch" dialog.
+pub struct CcSwitch {
+    pub app: u32 = 0
+    pub name: str = "My Claude"
+    pub models: Vec<str> = []
+    pub key: str = ""
+}
+
+pub fn CcSwitch.model(c: CcSwitch, i: u64) -> str { if i < c.models.len() { c.models[i].clone() } else { "" } }
+
+pub fn CcSwitch.set_model(mut c: CcSwitch, i: u64, value: str) {
+    while c.models.len() <= i { c.models.push("") }
+    c.models[i] = value.clone()
+}
+
+/// Only Claude has more than one model to choose.
+pub fn CcSwitch.fields(c: CcSwitch) -> u64 { if c.app == 0 { 4 } else { 1 } }
+
+pub fn CcSwitch.url(c: CcSwitch, server: str) -> str {
+    let app = CC_APPS[c.app.to_u64()].0
+    let endpoint = if app == "codex" { "$server/v1" } else { server.clone() }
+    let out = "ccswitch://v1/import?resource=provider&app=$app&name=${form_value(c.name)}&endpoint=${form_value(endpoint)}&apiKey=${form_value(c.key)}"
+    for i in 0..c.fields() {
+        if !c.model(i).is_empty() { out.push("&${CC_FIELDS[i].0}=${form_value(c.model(i))}") }
+    }
+    out.push("&homepage=${form_value(server)}&enabled=true")
+    out
+}
+
+priv const ASTRLINK: str = "astrlink://v1/providers/import?kind=newapi"
+priv const ASTRLINK_MAX: u64 = 32_768
+
+/// `text` on one line, with single spaces.
+priv fn one_line(text: str) -> str {
+    let out = text.replace("\n", " ").replace("\t", " ").replace("\r", " ")
+    while out.contains("  ") { out = out.replace("  ", " ") }
+    out.trim().clone()
+}
+
+/// The AstrLink import link, or "" when the server's address can't be used in one.
+pub fn astrlink_url(server: str, system: str, token: str, key: str, models: [str]) -> str {
+    let at = server.trim().clone()
+    while at.ends_with("/") { at = at[0..at.len() - 1].clone() }
+    if link_kind(at) != LinkKind.Web || at.contains("?") || at.contains("#") || at.contains("@") || at.len() > 2048 { return "" }
+    let a = one_line(system)
+    let b = one_line(token)
+    let name = if !a.is_empty() && !b.is_empty() && a != b { "$a - $b" } else if b.is_empty() { a.clone() } else { b.clone() }
+    let out = ASTRLINK.clone()
+    if !name.is_empty() { out.push("&name=${form_value(name)}") }
+    out.push("&base_url=${form_value(at)}&api_key=${form_value(key)}")
+    let seen: Vec<str> = []
+    for m in models {
+        let one = m.trim().clone()
+        if one.is_empty() || one.contains(",") || seen.contains(one) { continue }
+        seen.push(one)
+    }
+    if seen.is_empty() || seen.len() > 2000 { return out }
+    let full = "$out&models=${form_value(joined(seen, ","))}"
+    if full.len() <= ASTRLINK_MAX { full } else { out }
+}
+
+test "chat links carry the server and the key" {
+    assert chat_url("ama://set-api-key?server={address}&key={key}", "https://a.b", "sk-1") == "ama://set-api-key?server=https%3A%2F%2Fa.b&key=sk-1"
+    assert chat_url("x://y?data={cherryConfig}", "https://a.b", "sk-1") == "x://y?data=eyJpZCI6Im5ldy1hcGkiLCJiYXNlVXJsIjoiaHR0cHM6Ly9hLmIiLCJhcGlLZXkiOiJzay0xIn0%3D"
+    assert chat_url("aqbot://providers?{aqbotConfig}", "https://a.b", "sk-1") == "aqbot://providers?name=New%20API&baseurl=https%3A%2F%2Fa.b&apikey=sk-1&type=openai"
+    assert needs_key("a{key}")
+    assert !needs_key("https://a.b")
+    assert link_kind("HTTPS://a") == LinkKind.Web
+}
+
+test "import links for CC Switch and AstrLink" {
+    let c = CcSwitch { app: 1, name: "My Codex", models: [ "gpt-4o" ], key: "sk-1" }
+    assert c.url("https://a.b") == "ccswitch://v1/import?resource=provider&app=codex&name=My+Codex&endpoint=https%3A%2F%2Fa.b%2Fv1&apiKey=sk-1&model=gpt-4o&homepage=https%3A%2F%2Fa.b&enabled=true"
+    assert astrlink_url("https://a.b/", "New API", "demo", "sk-1", [ "m", "m", "n" ]) == "astrlink://v1/providers/import?kind=newapi&name=New+API+-+demo&base_url=https%3A%2F%2Fa.b&api_key=sk-1&models=m%2Cn"
+    assert astrlink_url("a.b", "", "", "k", []) == ""
+}

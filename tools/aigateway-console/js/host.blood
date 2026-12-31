@@ -1,0 +1,308 @@
+/// `utils`: what a plugin may ask of its host. Everything here works on values alone; what needs the network is refused.
+namespace js
+
+priv fn hex_text(bytes: [u8]) -> str {
+    std.enc.hex_str(bytes)
+}
+
+priv fn signed(key: [u8], text: str) -> Vec<u8> { std.crypto.hmac_sha256(key, std.bytes.of_str(text)).to_vec() }
+
+/// A text argument, where nothing counts as an empty text.
+pub fn Machine.plain_text(mut m: Machine, v: Val) -> str fails { Halt } { if missing(v) || v is .Null { return "" }; let t = m.to_str(v)?; m.word(t) }
+
+pub fn Machine.plain_bytes(mut m: Machine, v: Val) -> Vec<u8> fails { Halt } {
+    if v is .Obj(id) { if m.objects[id].class == .Bytes {
+        let out: Vec<u8> = []
+        for x in m.objects[id].items { if x is .Num(n) { out.push(n.to_u8()) } }
+        return out
+    } }
+    let t = m.plain_text(v)?
+    std.bytes.of_str(t)
+}
+
+pub fn Machine.digest(mut m: Machine, name: str, d: [u8], way: Val) -> Val fails { Halt } {
+    let how = if missing(way) { "hex" } else { m.plain_text(way)? }
+    match how {
+        "hex" => m.str(hex_text(d)),
+        "base64" => m.str(std.enc.base64_str(d, .Standard)),
+        "base64url" => m.str(std.enc.base64_str(d, .UrlNoPad)),
+        "bytes" => { let items: Vec<Val> = []; for b in d { items.push(.Num(b.to_f64())) }; m.make(Object { class: .Bytes, items }) }
+        _ => fail m.wrong("utils.$name encoding must be hex, base64, base64url or bytes"),
+    }
+}
+
+/// JSON with the names of every object in order, as Go writes a map.
+pub fn Machine.sorted_json(mut m: Machine, v: Val, mut out: str) fails { Halt } {
+    m.deep += 1
+    if m.deep > 150 { fail Halt { why: .TooDeep } }
+    match v {
+        .Undef | .Unset | .Null => out.push("null"),
+        .Bool(b) => out.push(if b { "true" } else { "false" }),
+        .Num(n) => out.push(number_text(n)),
+        .Str(s) => push_quoted(mut out, m.text(s)),
+        .Obj(id) => if m.objects[id].class == .Array {
+            out.push("[")
+            let first = true
+            for x in m.listed(v)? { if !first { out.push(",") }; first = false; m.sorted_json(x, mut out)? }
+            out.push("]")
+        } else {
+            let names: Vec<str> = []
+            for a in m.names(v) { names.push(m.word(a)) }
+            names.sort()
+            out.push("{")
+            let first = true
+            for name in names {
+                if !first { out.push(",") }
+                first = false
+                push_quoted(mut out, name)
+                out.push(":")
+                let a = m.texts.atom(name)
+                let x = m.get(v, a)?
+                m.sorted_json(x, mut out)?
+            }
+            out.push("}")
+        }
+    }
+    m.deep -= 1
+}
+
+/// A copy of a JSON value that shares nothing with it.
+pub fn Machine.copied(mut m: Machine, v: Val) -> Val fails { Halt } {
+    let .Obj(id) = v else { return if v is .Unset { .Undef } else { v } }
+    m.deep += 1
+    if m.deep > 150 { fail m.wrong("json.clone: value is nested too deeply or has a cycle") }
+    let class = m.objects[id].class
+    let out: Val = .Undef
+    if class == .Array {
+        let items: Vec<Val> = []
+        for x in m.listed(v)? { let c = m.copied(x)?; items.push(if c is .Undef { .Null } else { c }) }
+        out = m.array(move items)
+    } else if class == .Plain {
+        out = m.plain()
+        for a in m.names(v) { let x = m.get(v, a)?; if x is .Undef { continue }; let c = m.copied(x)?; if out is .Obj(o) { m.put(o, a, c) } }
+    } else { fail m.wrong("json.clone: value is not JSON") }
+    m.deep -= 1
+    m.check_size()?
+    out
+}
+
+/// The day and the time of day in UTC: `20060102` and `20060102T150405Z`.
+pub fn stamp(at: i64) -> (str, str) {
+    let days = at / 86400
+    let left = at % 86400
+    // Days since 1970 to a date, by the method of Howard Hinnant.
+    let z = days + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y = yoe + era * 400 + (if mo <= 2 { 1 } else { 0 })
+    let day = "$y${two(mo)}${two(d)}"
+    let time = "${day}T${two(left / 3600)}${two(left / 60 % 60)}${two(left % 60)}Z"
+    (day, time)
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn form_encoded(t: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(t) {
+        if is_word(b) || b == '-' || b == '.' || b == '~' { std.text.push_scalar(mut out, b.to_u32()) } else if b == ' ' { out.push("+") } else { out.push("%"); out.push(HEX[(b / 16).to_u64()]); out.push(HEX[(b % 16).to_u64()]) }
+    }
+    out
+}
+
+priv fn form_decoded(t: str) -> str {
+    let b = std.bytes.of_str(t)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '%' && i + 2 < b.len() && hex_of(b[i + 1].to_u32()) != 99 && hex_of(b[i + 2].to_u32()) != 99 { out.push((hex_of(b[i + 1].to_u32()) * 16 + hex_of(b[i + 2].to_u32())).to_u8()); i += 3 } else { out.push(if b[i] == '+' { ' ' } else { b[i] }); i += 1 }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Signs a request the way Volcengine wants it.
+pub fn Machine.volc(mut m: Machine, request: Val) -> Val fails { Halt } {
+    let read: Vec<str> = []
+    for name in ["Method", "URL", "Body", "AccessKey", "SecretKey", "Region", "Service"] { let a = m.texts.atom(name); let v = m.get(request, a)?; read.push(m.plain_text(v)?) }
+    let url = read[1].clone()
+    let mark = find_from(url, "://", 0) ?? fail m.throw("Error", "invalid Volcengine signing URL")
+    let rest = url[mark + 3..url.len()].clone()
+    if find_from(rest, "#", 0) is .Some(k) { rest = rest[0..k].clone() }
+    let query = ""
+    if find_from(rest, "?", 0) is .Some(k) { query = rest[k + 1..rest.len()].clone(); rest = rest[0..k].clone() }
+    let cut = find_from(rest, "/", 0) ?? rest.len()
+    let host = rest[0..cut].clone()
+    if host.is_empty() { fail m.throw("Error", "invalid Volcengine signing URL") }
+    let path = if cut == rest.len() { "/" } else { rest[cut..rest.len()].clone() }
+    let pairs: Vec<str> = []
+    for one in query.split("&") {
+        if one.is_empty() { continue }
+        let k = find_from(one, "=", 0) ?? one.len()
+        pairs.push("${form_encoded(form_decoded(one[0..k]))}=${if k < one.len() { form_encoded(form_decoded(one[k + 1..one.len()])) } else { "" }}")
+    }
+    pairs.sort()
+    let area = if read[5].is_empty() { "cn-north-1" } else { read[5].clone() }
+    let service = if read[6].is_empty() { "cv" } else { read[6].clone() }
+    let at = m.now
+    let when = m.texts.atom("Timestamp")
+    let when = m.get(request, when)?
+    if !missing(when) && !(when is .Null) { let n = m.to_num(when)?; if n.is_finite() && n.trunc() != 0.0 { at = n.to_i64() } }
+    let (day, time) = stamp(at)
+    let body = hex_text(std.crypto.sha256(std.bytes.of_str(read[2])))
+    let lines: Vec<(str, str)> = [("host", host), ("x-content-sha256", body.clone()), ("x-date", time.clone())]
+    let own = m.texts.atom("Headers")
+    let own = m.get(request, own)?
+    if own is .Obj(_) { for a in m.names(own) {
+        let name = lower(m.text(a))
+        if name == "host" || name == "x-date" || name == "x-content-sha256" { continue }
+        let v = m.get(own, a)?
+        lines.push((name, m.plain_text(v)?.trim().clone()))
+    } }
+    lines.sort_by { a, b => a.0.cmp(b.0) }
+    let names: Vec<str> = []
+    let head = ""
+    for (name, value) in lines { names.push(name.clone()); head.push("$name:$value\n") }
+    let list = std.text.join(names, ";")
+    let whole = "${upper(read[0])}\n$path\n${std.text.join(pairs, "&")}\n$head\n$list\n$body"
+    let scope = "$day/$area/$service/request"
+    let plan = "HMAC-SHA256\n$time\n$scope\n${hex_text(std.crypto.sha256(std.bytes.of_str(whole)))}"
+    let key = signed(signed(signed(signed(std.bytes.of_str(read[4]), day), area), service), "request")
+    let seal = hex_text(signed(key, plan))
+    let out = m.plain()
+    for (name, value) in [("Authorization", "HMAC-SHA256 Credential=${read[3]}/$scope, SignedHeaders=$list, Signature=$seal"), ("X-Date", time), ("X-Content-Sha256", body)] { let v = m.str(value.clone()); m.put_named(out, name, v) }
+    out
+}
+
+pub fn Machine.host_tool(mut m: Machine, p: Program, name: str, args: Vec<Val>) -> Val fails { Halt } {
+    let a = arg(args, 0)
+    match name {
+        "clone" => { if missing(a) { fail m.wrong("json.clone requires a JSON value") }; m.copied(a)? }
+        "unixNow" => .Num(m.now.to_f64()),
+        "base64" => { let t = m.plain_text(a)?; m.str(std.enc.base64_str(std.bytes.of_str(t), .Standard)) }
+        "base64URL" => { let t = m.plain_text(a)?; m.str(std.enc.base64_str(std.bytes.of_str(t), .UrlNoPad)) }
+        "base64URLDecode" => {
+            let t = m.plain_text(a)?
+            match try std.enc.base64_decode_vec(std.bytes.of_str(t), .UrlNoPad) { .Ok(b) => m.str(std.text.from_utf8_lossy(b)), .Err(_) => fail m.throw("Error", "illegal base64 data") }
+        }
+        "sha256" => { let b = m.plain_bytes(a)?; m.digest(name, std.crypto.sha256(b), arg(args, 1))? }
+        "hmacSHA256" => { let b = m.plain_bytes(a)?; let k = m.plain_bytes(arg(args, 1))?; m.digest(name, std.crypto.hmac_sha256(k, b), arg(args, 2))? }
+        "jwtSignHS256" => {
+            let claims = ""
+            if missing(a) || a is .Null { claims = "null" } else { m.sorted_json(a, mut claims)? }
+            let key = m.plain_text(arg(args, 1))?
+            let text = "${std.enc.base64_str(std.bytes.of_str("{\"alg\":\"HS256\",\"typ\":\"JWT\"}"), .UrlNoPad)}.${std.enc.base64_str(std.bytes.of_str(claims), .UrlNoPad)}"
+            m.str("$text.${std.enc.base64_str(signed(std.bytes.of_str(key), text), .UrlNoPad)}")
+        }
+        "volcSignV4" => { if !(a is .Obj(_)) { fail m.wrong("volcSignV4 request must be an object") }; m.volc(a)? }
+        "uuid" => {
+            m.drawn += 1
+            let h = hex_text(std.crypto.sha256(std.bytes.of_str("${m.seed}/${m.drawn}")))
+            m.str("${h[0..8]}-${h[8..12]}-4${h[13..16]}-a${h[17..20]}-${h[20..32]}")
+        }
+        "hasCapability" => .Bool(false),
+        // Files inside a request are not opened by this gateway: a plugin is told of none.
+        "attachments" => m.array([]),
+        "mediaText" => .Null,
+        "keywords" => {
+            let field = m.arg_text(args, 0)?
+            let text = m.arg_text(args, 1)?
+            let o = arg(args, 2)
+            let exact = false
+            if o is .Obj(id) { let k = m.texts.atom("caseSensitive"); if m.own(id, k) is .Some(v) { exact = m.truth(v) } }
+            m.tick(text.len() / 4)?
+            let found: Option<Vec<str>> = .None
+            for l in m.lists { if l.field == field { found = .Some(l.find(text, exact)) } }
+            let .Some(words) = found else { fail m.wrong("utils.keywords: \"$field\" is not a keywords field of the instance config") }
+            let items: Vec<Val> = []
+            for w in words { items.push(m.str(w.clone())) }
+            m.array(move items)
+        }
+        "paramOverride" => {
+            let body = m.json_of(arg(args, 0), p)?
+            let rules = m.json_of(arg(args, 1), p)?
+            m.tick((body.len() + rules.len()) / 4)?
+            match try param_override(body, rules, m.about) { .Ok(t) => m.parse_json(t)?, .Err(e) => fail m.throw("Error", e.message) }
+        }
+        _ => fail m.throw("Error", "utils.$name is not supported by this gateway"),
+    }
+}
+
+// ── The door for the gateway ─────────────────────────────────────────────────
+
+/// A plugin that was read and whose top has run.
+pub struct Plugin { pub program: Program, pub machine: Machine }
+
+/// Why a plugin could not be loaded or a call did not end well.
+pub struct Trouble { pub message: str, pub line: u64 = 0, pub thrown: bool = false }
+
+priv fn Machine.trouble(mut m: Machine, h: Halt) -> Trouble {
+    let message = match h.why {
+        .Thrown => {
+            let v = m.thrown
+            let own: Option<Val> = match v { .Obj(id) => m.own(id, A_MESSAGE), _ => .None }
+            match own { .Some(t) => m.plain_text(t) ?? "plugin hook failed", .None => m.shown(v) ?? "plugin hook failed" }
+        }
+        .TooLong => "plugin call timed out",
+        .TooBig => "plugin memory limit exceeded",
+        .TooDeep => "plugin values are nested too deeply",
+    }
+    let clean = ""
+    let n: u64 = 0
+    for c in message.chars() { if n < 512 { std.text.push_scalar(mut clean, if c < 32 || (c >= 0x80 && c <= 0x9f) { 32 } else { c }); n += 1 } }
+    Trouble { message: if clean.is_empty() { "plugin hook failed" } else { clean }, thrown: h.why == .Thrown }
+}
+
+/// Reads a plugin and runs its top, which only sets things up.
+pub fn Plugin.load(source: str, now: i64) -> Plugin fails { Trouble } {
+    let read = try read(source)
+    match move read {
+        .Err(e) => fail Trouble { message: "compile plugin: ${e.message} (line ${e.line}, column ${e.column})", line: e.line },
+        .Ok(pair) => {
+            let (program, texts) = pair
+            let machine = Machine.new(move texts, now)
+            match try machine.start(program) { .Ok(_) => {}, .Err(h) => fail machine.trouble(h) }
+            Plugin { program, machine }
+        }
+    }
+}
+
+pub fn Plugin.found(mut p: Plugin, path: str) -> Val {
+    let v: Val = .Undef
+    let first = true
+    for name in path.split(".") {
+        if first { v = p.machine.exported(p.program, name) } else { let a = p.machine.texts.atom(name); v = if v is .Obj(_) { p.machine.get(v, a) ?? .Undef } else { .Undef } }
+        first = false
+    }
+    v
+}
+
+/// Whether an export, or a member of one, can be called: `protocols.openai_video.decodeRequest`.
+pub fn Plugin.has(mut p: Plugin, path: str) -> bool { let v = p.found(path); p.machine.type_of(v) == "function" }
+
+/// An export as JSON, or an empty text.
+pub fn Plugin.export_json(mut p: Plugin, path: str) -> str fails { Trouble } {
+    let v = p.found(path)
+    if v is .Undef { return "" }
+    match try p.machine.json_of(v, p.program) { .Ok(t) => t.clone(), .Err(h) => fail p.machine.trouble(h) }
+}
+
+/// Calls a hook with JSON texts and answers with JSON; an empty text stands for `undefined`.
+pub fn Plugin.call(mut p: Plugin, path: str, args: Vec<str>) -> str fails { Trouble } {
+    let f = p.found(path)
+    if p.machine.type_of(f) != "function" { fail Trouble { message: "plugin hook \"$path\" not found" } }
+    p.machine.steps = MOST_STEPS
+    p.machine.deep = 0
+    match try p.machine.run_hook(p.program, f, args) { .Ok(t) => t.clone(), .Err(h) => fail p.machine.trouble(h) }
+}
+
+pub fn Machine.run_hook(mut m: Machine, p: Program, f: Val, args: Vec<str>) -> str fails { Halt } {
+    let list: Vec<Val> = []
+    for a in args { list.push(if a.is_empty() { .Undef } else { m.parse_json(a)? }) }
+    let v = m.call(p, f, .Undef, move list)?
+    m.write_json(v, .Undef, .Undef, p)? ?? ""
+}

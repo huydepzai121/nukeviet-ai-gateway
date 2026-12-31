@@ -1,0 +1,84 @@
+/// How the console looks: colours, letters, corners, density, sidebar and direction, kept in the browser.
+namespace console
+
+/// The parts a person can choose, in the order of the settings.
+pub const D_PRESET: u32 = 0
+pub const D_FONT: u32 = 1
+pub const D_RADIUS: u32 = 2
+pub const D_SCALE: u32 = 3
+pub const D_SIDE: u32 = 4
+/// What a folded sidebar becomes: icons, or nothing.
+pub const D_FOLD: u32 = 5
+pub const D_WIDTH: u32 = 6
+pub const D_DIR: u32 = 7
+
+pub const DRESS_KEYS: [str; 8] = [
+    "newapi:theme:v1:preset", "newapi:theme:v1:font", "newapi:theme:v1:radius", "newapi:theme:v1:scale",
+    "layout_variant", "layout_collapsible", "newapi:theme:v1:content-layout", "dir",
+]
+/// The choice of each part until someone picks another.
+pub const DRESS_USUAL: [u32; 8] = [0, 0, 0, 1, 0, 0, 0, 0]
+
+pub const PRESETS: [(str, str); 10] = [
+    ("linear-gradient(135deg, oklch(0.68 0.2 25) 0%, oklch(0.8 0.17 85) 25%, oklch(0.72 0.18 155) 50%, oklch(0.66 0.19 245) 75%, oklch(0.68 0.2 315) 100%)", "Default"),
+    ("linear-gradient(135deg, oklch(0.984 0.005 95) 0%, oklch(0.685 0.142 38) 100%)", "Anthropic"),
+    ("linear-gradient(135deg, oklch(0.15 0 0) 0%, oklch(0.99 0 0) 100%)", "Simple Large-font"),
+    ("linear-gradient(135deg, oklch(0.5315 0.0694 156.19) 0%, oklch(0.5748 0.0862 336.52) 100%)", "Underground"),
+    ("linear-gradient(135deg, oklch(0.5827 0.2418 12.23) 0%, oklch(0.8131 0.1129 5.67) 100%)", "Rose Garden"),
+    ("linear-gradient(135deg, oklch(0.765 0.177 163.22) 0%, oklch(0.551 0.0899 200.52) 100%)", "Lake View"),
+    ("linear-gradient(135deg, oklch(0.5591 0.1882 25.33) 0%, oklch(0.7938 0.1248 42.42) 100%)", "Sunset Glow"),
+    ("linear-gradient(135deg, oklch(0.5276 0.1072 182.22) 0%, oklch(0.5236 0.0505 250.18) 100%)", "Forest Whisper"),
+    ("linear-gradient(135deg, oklch(0.5461 0.2152 262.88) 0%, oklch(0.5854 0.2041 277.12) 100%)", "Ocean Breeze"),
+    ("linear-gradient(135deg, oklch(0.5709 0.1808 306.89) 0%, oklch(0.811 0.0589 201.14) 100%)", "Lavender Dream"),
+]
+
+/// The names of the choices of a part, as the style sheet and the original's storage spell them.
+pub fn dress_values(part: u32) -> Vec<str> {
+    match part {
+        0 => ["default", "anthropic", "simple-large", "underground", "rose-garden", "lake-view", "sunset-glow", "forest-whisper", "ocean-breeze", "lavender-dream"],
+        1 => ["default", "sans", "serif"],
+        2 => ["default", "none", "sm", "md", "lg", "xl"],
+        3 => ["sm", "default", "lg", "xl"],
+        4 => ["inset", "floating", "sidebar"],
+        5 => ["icon", "offcanvas"],
+        6 => ["full", "centered"],
+        _ => ["ltr", "rtl"],
+    }
+}
+
+pub fn State.dress_value(s: State, part: u32) -> str { dress_values(part)[s.dress[part.to_u64()].to_u64()].clone() }
+
+/// Puts the choice of one part on the page. The sidebar reads its own from the state.
+pub fn wear(s: State, part: u32, mut cmds: web.Cmds<Msg>) {
+    let value = s.dress_value(part)
+    let mark = match part { 0 => "data-theme-preset", 1 => "data-theme-font", 2 => "data-theme-radius", 3 => "data-theme-scale", 6 => "data-theme-content-layout", _ => "" }
+    if part == D_DIR { cmds.set_doc_attr("dir", value) }
+    if part == D_WIDTH { cmds.set_attr_sel("body", mark, value) } else if part < D_SIDE && part != D_FONT {
+        if value == "default" { cmds.remove_attr_sel("body", mark) } else { cmds.set_attr_sel("body", mark, value) }
+    }
+    // Without a choice the preset names the letters, and one of them does.
+    if part == D_FONT || part == D_PRESET { cmds.set_attr_sel("body", "data-theme-font", s.font_worn()) }
+}
+
+pub fn State.font_worn(s: State) -> str {
+    let font = s.dress_value(D_FONT)
+    if font != "default" { font } else if s.dress_value(D_PRESET) == "anthropic" { "serif" } else { "system" }
+}
+
+pub fn choose_dress(mut s: State, part: u32, choice: u32, mut cmds: web.Cmds<Msg>) {
+    if part.to_u64() >= DRESS_KEYS.len() || choice.to_u64() >= dress_values(part).len() { return }
+    s.dress[part.to_u64()] = choice
+    cmds.storage_set(DRESS_KEYS[part.to_u64()], if choice == DRESS_USUAL[part.to_u64()] { "" } else { s.dress_value(part) })
+    wear(s, part, mut cmds)
+}
+
+/// A choice read back from the browser.
+pub fn kept_dress(mut s: State, part: u32, value: str, mut cmds: web.Cmds<Msg>) {
+    let all = dress_values(part)
+    for i in 0..all.len() {
+        if all[i] == value && i.to_u32() != s.dress[part.to_u64()] {
+            s.dress[part.to_u64()] = i.to_u32()
+            wear(s, part, mut cmds)
+        }
+    }
+}

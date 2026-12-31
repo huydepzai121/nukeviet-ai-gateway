@@ -1,0 +1,877 @@
+/// Models: prices and descriptions from elsewhere, compared with the ones here, and models without an entry.
+namespace console
+
+@derive(Copy, Eq, Show)
+pub enum SyncAct {
+    /// The dialog about prices, and the one in it that picks the sources.
+    Prices
+    Choose
+    Leave
+    /// Marks a source, by its place in the list, or all on the page.
+    Mark(u64)
+    MarkAll
+    Way(u64, u32)
+    Ask
+    Kind(u32)
+    All
+    /// Takes the price of a model (its place) from a source (its place), or lets it go.
+    Take(u64, u64)
+    TakeAll(u64)
+    Adjust(u64, u64, u32)
+    AdjustAll(u32)
+    Clear
+    Review
+    Back
+    Save
+    Page(u32, i64)
+    Size(u32, i64)
+    Sort(u32, bool)
+    /// The dialog about descriptions.
+    Facts
+    Lang(u32)
+    Load
+    Scope(bool)
+    Only
+    Pick(u64)
+    PickPage
+    PickAll
+    Drop
+    Field(u64, u64)
+    Fields(bool)
+    Step(u32)
+    Apply
+    Afresh
+    /// The dialog about models without an entry.
+    Missing
+    Seek
+    Turn(i64)
+    Fill(u64)
+}
+
+@derive(Copy, Eq, Show)
+pub enum SyncAsk { Sources, Prices, Save, Facts, Apply, Missing }
+
+@derive(Copy, Eq, Show)
+pub enum SyncField {
+    Source
+    Way(u64)
+    Price
+    Fact
+    Missing
+}
+
+@derive(Copy, Eq, Show)
+pub enum SyncMenu {
+    Way(u64)
+    Kind
+    AdjustAll
+    Adjust(u64, u64)
+    Size(u32)
+    Sort(u32)
+    Lang
+    Scope
+}
+
+pub const PAGE_CHOICES: [i64; 5] = [10, 20, 30, 40, 50]
+pub const SYNC_WAYS: [str; 4] = ["/api/pricing", "/api/ratio_config", "openrouter", "custom"]
+pub const SYNC_WAY_NAMES: [str; 4] = ["pricing", "ratio_config", "OpenRouter", "custom"]
+pub const SYNC_KINDS: [str; 4] = ["All Types", "Expression pricing", "Per-token", "Per-request"]
+pub const SYNC_LANGS: [(str, str); 3] = [("zh", "Chinese"), ("en", "English"), ("ja", "Japanese")]
+pub const FACTS_A_PAGE: u64 = 20
+
+@derive(std.Json)
+pub struct PriceSource {
+    pub id: i64 = 0,
+    pub name: str = "",
+    pub base_url: str = "",
+    pub status: i64 = 0,
+    @std.Json(rename: "type") pub kind: i64 = 0,
+}
+@derive(std.Json)
+priv struct SourcesReply { data: Vec<PriceSource> = [] }
+
+/// What a model costs somewhere, in ratios as New API writes them.
+@derive(std.Json)
+pub struct Quoted {
+    pub model_price: Option<f64> = .None,
+    pub model_ratio: Option<f64> = .None,
+    pub completion_ratio: Option<f64> = .None,
+    pub cache_ratio: Option<f64> = .None,
+    pub create_cache_ratio: Option<f64> = .None,
+    pub billing_mode: str = "",
+    pub billing_expr: str = "",
+}
+@derive(std.Json)
+priv struct PricedReply { data: PricedData = PricedData {} }
+@derive(std.Json)
+priv struct PricedData { prices: Map<str, PricedModel> = Map.new(), test_results: Vec<Tried> = [] }
+@derive(std.Json)
+priv struct PricedModel { current: Quoted = Quoted {}, version: str = "", upstreams: Map<str, Quoted> = Map.new() }
+@derive(std.Json)
+priv struct Tried { name: str = "", status: str = "", error: str = "" }
+@derive(std.Json)
+priv struct KeptReply { data: KeptData = KeptData {} }
+@derive(std.Json)
+priv struct KeptData { versions: Map<str, str> = Map.new() }
+
+/// One model: its price here, what each source asks, and the choice made. `from` is a source's place or -1;
+/// `turn` is 0 to keep its price, 1 to divide it by the exchange rate and 2 to multiply.
+pub struct SyncRow { pub name: str, pub version: str, pub now: Quoted, pub offers: Vec<Option<Quoted>>, pub from: i64 = -1, pub turn: u32 = 0 }
+
+pub struct SyncDesk {
+    pub sources: Vec<PriceSource> = []
+    pub ways: Vec<str> = []
+    pub marked: Vec<i64> = []
+    pub choosing: bool = false
+    pub source_word: str = ""
+    pub source_paging: Paging = Paging { size: 10 }
+    pub loading: bool = false
+    pub ready: bool = false
+    pub problem: str = ""
+    /// The sources that answered, by name.
+    pub names: Vec<str> = []
+    pub rows: Vec<SyncRow> = []
+    pub word: str = ""
+    pub kind: u32 = 0
+    pub all: bool = false
+    pub paging: Paging = Paging { size: 10 }
+    /// Which column sorts, with 0 for the order as it comes; `up` for ascending.
+    pub sort: u32 = 0
+    pub up: bool = true
+    pub asking: bool = false
+    pub refused: str = ""
+}
+
+// ── Prices ───────────────────────────────────────────────────────────────────
+
+pub fn Quoted.kind(q: Quoted) -> u32 {
+    if q.billing_mode == "tiered_expr" && !q.billing_expr.trim().is_empty() { 1 } else if q.model_price.is_some() { 3 } else if q.model_ratio.is_some() { 2 } else { 0 }
+}
+
+priv fn alike(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (.Some(x), .Some(y)) => std.f64.abs(x - y) < 0.000_000_001,
+        (.None, .None) => true,
+        _ => false,
+    }
+}
+
+pub fn Quoted.like(a: Quoted, b: Quoted) -> bool {
+    a.billing_mode == b.billing_mode && a.billing_expr == b.billing_expr && alike(a.model_price, b.model_price) && alike(a.model_ratio, b.model_ratio)
+        && alike(a.completion_ratio, b.completion_ratio) && alike(a.cache_ratio, b.cache_ratio) && alike(a.create_cache_ratio, b.create_cache_ratio)
+}
+
+/// 75 dollars in and out is what New API reports for a model that nobody priced.
+pub fn Quoted.doubtful(q: Quoted) -> bool { alike(q.model_ratio, .Some(37.5)) && alike(q.completion_ratio, .Some(1.0)) }
+
+/// The number in full, without the noise of binary fractions.
+pub fn price_digits(x: f64) -> str {
+    let fine = std.f64.round(x * 100_000_000.0) / 100_000_000.0
+    let shown = if std.f64.abs(x - fine) <= std.f64.max(0.000_000_000_001, std.f64.abs(x) * 0.000_000_000_000_002) { fine } else { std.f64.round(x * 1_000_000_000_000.0) / 1_000_000_000_000.0 }
+    let text = "$shown"
+    if text.ends_with(".0") { text[0..text.len() - 2].clone() } else { text }
+}
+
+/// A currency for prices: how it is named and written, and how much of it a dollar is.
+pub struct Coinage { pub label: str = "USD", pub sign: str = "$$", pub rate: f64 = 1.0 }
+
+priv fn Coinage.text(c: Coinage, usd: f64) -> str {
+    let n = price_digits(usd * c.rate)
+    // As the original does, tiny prices are never shown as nothing.
+    if n == "0" && usd > 0.0 { "${c.sign}${usd * c.rate}" } else { "${c.sign}$n" }
+}
+
+/// The site's currency when it isn't the dollar.
+pub fn State.coinage(s: State) -> Option<Coinage> {
+    let c = match s.site.quota_display_type {
+        "CNY" => Coinage { label: "CNY", sign: "¥", rate: s.site.usd_exchange_rate },
+        "CUSTOM" => {
+            let own = s.site.custom_currency_symbol.trim().clone()
+            let sign = if own.is_empty() { "¤" } else { own }
+            Coinage { label: sign.clone(), sign, rate: s.site.custom_currency_exchange_rate }
+        },
+        _ => return .None,
+    }
+    if c.rate > 0.0 { .Some(c) } else { .None }
+}
+
+pub fn State.rate_text(s: State) -> str { if s.coinage() is .Some(c) { price_digits(c.rate) } else { "—" } }
+
+/// What it costs, by name, in dollars per million tokens or per call.
+pub fn Quoted.lines(q: Quoted, c: Coinage) -> Vec<(str, str)> {
+    if q.model_price is .Some(x) { return [("Per-request", c.text(x))] }
+    let ratio = q.model_ratio ?? return []
+    let input = ratio * 2.0
+    let out: Vec<(str, str)> = [("Input", c.text(input))]
+    if q.completion_ratio is .Some(x) { out.push(("Output", c.text(input * x))) }
+    if q.cache_ratio is .Some(x) { out.push(("Cache Read", c.text(input * x))) }
+    if q.create_cache_ratio is .Some(x) { out.push(("Cache write", c.text(input * x))) }
+    out
+}
+
+pub fn State.price_words(s: State, q: Quoted, c: Coinage) -> str {
+    if q.kind() == 0 { return s.tr("Unset price") }
+    if q.kind() == 1 { return "${s.tr("Expression pricing")}\n${q.billing_expr}" }
+    let out = "${c.label} / ${s.tr(if q.kind() == 3 { "request" } else { "1M token" })}"
+    for (label, value) in q.lines(c) { out.push("\n${s.tr(label)}: $value") }
+    out
+}
+
+/// The offer as it would be saved, or why it can't be.
+pub fn Quoted.turned(q: Quoted, turn: u32, rate: Option<f64>) -> Result<Quoted, str> {
+    if turn == 0 { return .Ok(q.clone()) }
+    let r = rate ?? return .Err("A valid site exchange rate is required.")
+    let old = q.model_price ?? (q.model_ratio ?? 0.0)
+    let new = if turn == 1 { old / r } else { old * r }
+    if !(new < 1_000_000_000_000.0) || (old > 0.0 && new <= 0.0) { return .Err("The adjusted price is outside the supported range.") }
+    let out = q.clone()
+    if q.model_price.is_some() { out.model_price = .Some(new) } else { out.model_ratio = .Some(new) }
+    .Ok(out)
+}
+
+pub fn SyncRow.chosen(r: SyncRow, rate: Option<f64>) -> Result<Quoted, str> {
+    if r.from < 0 { return .Err("") }
+    if r.offers[r.from.to_u64()] is .Some(q) { q.turned(r.turn, rate) } else { .Err("Unset price") }
+}
+
+pub fn State.site_rate(s: State) -> Option<f64> { if s.coinage() is .Some(c) { .Some(c.rate) } else { .None } }
+
+/// The name a source goes by. The two public lists have names of their own in every language.
+pub fn State.source_name(s: State, name: str) -> str {
+    if name.starts_with("官方倍率预设") { s.tr("Official pricing preset") } else if name.starts_with("models.dev 价格预设") { s.tr("models.dev pricing preset") } else { name.clone() }
+}
+
+priv fn lower(text: str) -> str { std.text.ascii_lower_str(text.trim()) }
+
+/// Places of the sources on show, the public lists first.
+pub fn State.sources_shown(s: State) -> Vec<u64> {
+    let word = lower(s.sync.source_word)
+    let first: Vec<u64> = []
+    let rest: Vec<u64> = []
+    for i in 0..s.sync.sources.len() {
+        let one = s.sync.sources[i]
+        if lower(s.source_name(one.name)).contains(word) || lower(one.base_url).contains(word) { if one.id < 0 { first.push(i) } else { rest.push(i) } }
+    }
+    for i in rest { first.push(i) }
+    if s.sync.sort >= 2 {
+        first.sort_by_key({ i =>
+            let one = s.sync.sources[i]
+            match s.sync.sort { 2 => lower(s.source_name(one.name)), 3 => lower(one.base_url), _ => "${one.status}" }
+        })
+        if !s.sync.up { first.reverse() }
+    }
+    first
+}
+
+pub fn page_of(p: Paging, total: u64) -> (u64, u64) {
+    let from = std.num.min(((p.page - 1) * p.size).to_u64(), total)
+    (from, std.num.min(from + p.size.to_u64(), total))
+}
+
+/// Whether this offer can be chosen: the same price as here is only on show when asked for.
+pub fn SyncRow.open(r: SyncRow, at: u64, all: bool) -> bool {
+    if r.offers[at] is .Some(q) { q.kind() != 1 && (all || r.from == at.to_i64() || !q.like(r.now)) } else { false }
+}
+
+/// Places of the models on show.
+pub fn SyncDesk.shown(d: SyncDesk) -> Vec<u64> {
+    let word = lower(d.word)
+    let out: Vec<u64> = []
+    for i in 0..d.rows.len() {
+        let r = d.rows[i]
+        let differs = d.all || r.from >= 0
+        let fits = d.kind == 0
+        for o in r.offers {
+            if o is .Some(q) {
+                if !q.like(r.now) { differs = true }
+                if q.kind() == d.kind { fits = true }
+            }
+        }
+        if differs && fits && lower(r.name).contains(word) { out.push(i) }
+    }
+    if d.sort == 1 && !d.up { out.reverse() }
+    out
+}
+
+/// How many prices of a source can be taken, and how many are.
+pub fn SyncDesk.taken(d: SyncDesk, shown: [u64], at: u64) -> (u64, u64) {
+    let all: u64 = 0
+    let on: u64 = 0
+    for i in shown {
+        if d.rows[i].open(at, d.all) {
+            all += 1
+            if d.rows[i].from == at.to_i64() { on += 1 }
+        }
+    }
+    (on, all)
+}
+
+pub fn SyncDesk.count(d: SyncDesk) -> u64 {
+    let n: u64 = 0
+    for r in d.rows { if r.from >= 0 { n += 1 } }
+    n
+}
+
+pub fn SyncDesk.turned(d: SyncDesk) -> u64 {
+    let n: u64 = 0
+    for r in d.rows { if r.from >= 0 && r.turn > 0 { n += 1 } }
+    n
+}
+
+/// Whether some chosen price can't be saved.
+pub fn State.sync_stuck(s: State) -> bool {
+    for r in s.sync.rows { if r.from >= 0 && r.chosen(s.site_rate()) is .Err(_) { return true } }
+    false
+}
+
+pub fn way_number(way: str) -> u32 {
+    for i in 0..3 { if SYNC_WAYS[i] == way { return i.to_u32() } }
+    3
+}
+
+priv fn usual_way(one: PriceSource) -> str {
+    if one.id == -100 { "/llm-metadata/api/newapi/ratio_config-v1-base.json" } else if one.id == -101 { "https://models.dev/api.json" } else if one.kind == 20 { "openrouter" } else { "/api/pricing" }
+}
+
+priv fn number_json(name: str, x: Option<f64>, mut out: Vec<str>) { if x is .Some(n) { out.push("\"$name\":$n") } }
+
+priv fn save_json(s: State) -> str {
+    let out: Vec<str> = []
+    for r in s.sync.rows {
+        if r.from < 0 { continue }
+        if r.chosen(s.site_rate()) is .Ok(q) {
+            let parts: Vec<str> = []
+            number_json("ModelPrice", q.model_price, mut parts)
+            if q.model_price.is_none() {
+                number_json("ModelRatio", q.model_ratio, mut parts)
+                number_json("CompletionRatio", q.completion_ratio, mut parts)
+                number_json("CacheRatio", q.cache_ratio, mut parts)
+                number_json("CreateCacheRatio", q.create_cache_ratio, mut parts)
+            }
+            out.push("{\"model_name\":${json_text(r.name)},\"expected_version\":${json_text(r.version)},\"pricing\":{${joined(parts, ",")}}}")
+        }
+    }
+    "{\"changes\":[${joined(out, ",")}]}"
+}
+
+priv fn ask_prices(mut s: State, mut cmds: web.Cmds<Msg>) {
+    let ups: Vec<str> = []
+    for i in 0..s.sync.sources.len() {
+        let one = s.sync.sources[i]
+        if s.sync.marked.contains(one.id) {
+            let way = if s.sync.ways[i].trim().is_empty() { usual_way(one) } else { s.sync.ways[i].clone() }
+            ups.push("{\"id\":${one.id},\"name\":${json_text(one.name)},\"base_url\":${json_text(one.base_url)},\"endpoint\":${json_text(way)}}")
+        }
+    }
+    if ups.is_empty() { toast(mut s, false, "Please select at least one channel", mut cmds); return }
+    s.sync.loading = true
+    s.sync.ready = false
+    s.sync.problem = ""
+    s.sync.rows = []
+    s.sync.names = []
+    s.sync.paging.page = 1
+    send(mut s, .Sync(.Prices), "POST", "/api/ratio_sync/fetch", "{\"upstreams\":[${joined(ups, ",")}],\"timeout\":10,\"include_unchanged\":true}", mut cmds)
+}
+
+// ── Descriptions ─────────────────────────────────────────────────────────────
+
+pub const FACT_NAMES: [(str, str); 7] = [
+    ("description", "Description"), ("icon", "Icon"), ("tags", "Tags"), ("vendor", "Vendor"), ("endpoints", "Custom endpoints"), ("name_rule", "Match Type"), ("status", "Model square visibility"),
+]
+
+@derive(std.Json)
+priv struct FactsReply { data: FactsData = FactsData {} }
+@derive(std.Json)
+priv struct FactsData { source: FactsSource = FactsSource {}, candidates: Vec<FactsModel> = [] }
+@derive(std.Json)
+pub struct FactsSource { pub locale: str = "", pub models_url: str = "", pub vendors_url: str = "", pub version: str = "" }
+@derive(std.Json)
+priv struct FactsModel { model_name: str = "", kind: str = "", scope: str = "", record_version: str = "", fields: Vec<FactsField> = [], upstream: Option<FactsUpstream> = .None, vendor_to_create: str = "" }
+@derive(std.Json)
+priv struct FactsField { field: str = "", local: std.json.Value = .Null, upstream: std.json.Value = .Null }
+@derive(std.Json)
+priv struct FactsUpstream { vendor: str = "" }
+@derive(std.Json)
+priv struct DoneReply { data: DoneData = DoneData {} }
+@derive(std.Json)
+pub struct DoneData { pub created_models: Vec<str> = [], pub updated_models: Vec<DoneModel> = [], pub created_vendors: Vec<str> = [] }
+@derive(std.Json)
+pub struct DoneModel { pub model_name: str = "", pub fields: Vec<str> = [] }
+
+pub struct Fact { pub field: str, pub old: str, pub new: str, pub on: bool = false }
+pub struct FactItem { pub name: str, pub kind: str, pub here: bool, pub version: str, pub vendor: str, pub maker: str, pub facts: Vec<Fact>, pub on: bool = false }
+
+pub struct FactsDesk {
+    pub lang: u32 = 0
+    pub loading: bool = false
+    pub problem: str = ""
+    pub ready: bool = false
+    pub source: FactsSource = FactsSource {}
+    pub items: Vec<FactItem> = []
+    /// Everything upstream, not only what this site uses.
+    pub wide: bool = false
+    pub word: str = ""
+    pub only: bool = false
+    pub step: u32 = 0
+    pub page: u64 = 0
+    pub refused: str = ""
+    pub done: DoneData = DoneData {}
+}
+
+pub fn FactItem.open(i: FactItem) -> bool { i.kind == "create" || i.kind == "update" }
+
+/// Places of the models on show, those that can be synced first, and how many of them can.
+pub fn FactsDesk.shown(d: FactsDesk) -> (Vec<u64>, u64, u64) {
+    let word = lower(d.word)
+    let can: Vec<u64> = []
+    let not: Vec<u64> = []
+    for i in 0..d.items.len() {
+        let one = d.items[i]
+        if (d.wide || one.here) && lower(one.name).contains(word) { if one.open() { can.push(i) } else { not.push(i) } }
+    }
+    let open = can.len()
+    let total = open + not.len()
+    if !d.only { for i in not { can.push(i) } }
+    (can, open, total)
+}
+
+pub fn FactsDesk.page_items(d: FactsDesk, shown: [u64]) -> Vec<u64> {
+    let last = if shown.is_empty() { 0 } else { (shown.len() - 1) / FACTS_A_PAGE }
+    let from = std.num.min(d.page, last) * FACTS_A_PAGE
+    shown[from..std.num.min(from + FACTS_A_PAGE, shown.len())].to_vec()
+}
+
+pub fn FactsDesk.count(d: FactsDesk) -> u64 {
+    let n: u64 = 0
+    for i in d.items { if i.on { n += 1 } }
+    n
+}
+
+/// How many fields of entries that exist have changed, and how many of them are chosen.
+pub fn FactsDesk.fields(d: FactsDesk) -> (u64, u64) {
+    let all: u64 = 0
+    let on: u64 = 0
+    for i in d.items { if i.on && i.kind == "update" { for f in i.facts { all += 1; if f.on { on += 1 } } } }
+    (all, on)
+}
+
+/// Whether something of it would be written.
+pub fn FactItem.moves(i: FactItem) -> bool {
+    if !i.on { return false }
+    if i.kind == "create" { return true }
+    for f in i.facts { if f.on { return true } }
+    false
+}
+
+pub fn FactsDesk.moves(d: FactsDesk) -> u64 {
+    let n: u64 = 0
+    for i in d.items { if i.moves() { n += 1 } }
+    n
+}
+
+pub fn FactItem.takes(i: FactItem) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in i.facts { if i.kind == "create" || f.on { out.push(f.field.clone()) } }
+    out
+}
+
+/// Vendors that the changes bring along.
+pub fn FactsDesk.makers(d: FactsDesk) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in d.items { if i.on && !i.maker.is_empty() && i.takes().contains("vendor") && !out.contains(i.maker) { out.push(i.maker.clone()) } }
+    out
+}
+
+pub fn fact_name(field: str) -> str {
+    for (key, name) in FACT_NAMES { if key == field { return name.clone() } }
+    field.clone()
+}
+
+pub fn State.fact_names(s: State, fields: [str]) -> str {
+    let out: Vec<str> = []
+    for f in fields { out.push(s.tr(fact_name(f))) }
+    joined(out, ", ")
+}
+
+pub fn State.fact_text(s: State, field: str, value: str) -> str {
+    match field {
+        "status" => s.tr(if value == "1" { "Shown" } else { "Not shown" }),
+        "name_rule" => s.tr(match value { "0" => "Exact", "1" => "Prefix", "2" => "Contains", _ => "Suffix" }),
+        _ => if value.is_empty() { "—" } else { value.clone() },
+    }
+}
+
+pub fn fact_effect(field: str) -> str {
+    match field {
+        "name_rule" => "Changes which model names inherit this metadata. Prices are not inherited.",
+        "status" => "Changes visibility in the model square. Channel status and existing API access are unchanged.",
+        "endpoints" => "Changes declared endpoint types and custom paths shown to users.",
+        _ => "",
+    }
+}
+
+pub fn fact_kind(kind: str) -> str {
+    match kind {
+        "create" => "New metadata",
+        "update" => "Metadata changes",
+        "unchanged" => "No changes",
+        "blocked" => "Metadata sync disabled",
+        "missing_vendor" => "Upstream vendor missing",
+        _ => "Not found upstream",
+    }
+}
+
+priv fn plain_value(v: std.json.Value) -> str { v.as_str() ?? v.encode() }
+
+/// `on` chooses the model, whatever it had; its fields stay as they were.
+priv fn FactsDesk.set(mut d: FactsDesk, at: u64, on: bool) {
+    if at >= d.items.len() || !d.items[at].open() || d.items[at].on == on { return }
+    d.items[at].on = on
+    for k in 0..d.items[at].facts.len() { d.items[at].facts[k].on = false }
+}
+
+// ── Models without an entry ──────────────────────────────────────────────────
+
+@derive(std.Json)
+priv struct MissingReply { data: Vec<str> = [] }
+
+pub struct MissingDesk { pub loading: bool = false, pub problem: str = "", pub names: Vec<str> = [], pub word: str = "", pub page: i64 = 1 }
+
+pub fn MissingDesk.shown(d: MissingDesk) -> Vec<u64> {
+    let word = lower(d.word)
+    let out: Vec<u64> = []
+    for i in 0..d.names.len() { if lower(d.names[i]).contains(word) { out.push(i) } }
+    out
+}
+
+// ── What happens ─────────────────────────────────────────────────────────────
+
+pub fn State.sync_text(s: State, f: SyncField) -> str {
+    match f {
+        .Source => s.sync.source_word.clone(),
+        .Way(i) => if i < s.sync.ways.len() { s.sync.ways[i].clone() } else { "" },
+        .Price => s.sync.word.clone(),
+        .Fact => s.facts.word.clone(),
+        .Missing => s.missing.word.clone(),
+    }
+}
+
+pub fn sync_typed(mut s: State, f: SyncField, text: str) {
+    match f {
+        .Source => { s.sync.source_word = text.clone(); s.sync.source_paging.page = 1 },
+        .Way(i) => if i < s.sync.ways.len() { s.sync.ways[i] = text.clone() },
+        .Price => { s.sync.word = text.clone(); s.sync.paging.page = 1 },
+        .Fact => { s.facts.word = text.clone(); s.facts.page = 0 },
+        .Missing => { s.missing.word = text.clone(); s.missing.page = 1 },
+    }
+}
+
+pub fn sync_selector(m: SyncMenu) -> str {
+    match m {
+        .Way(i) => "#menu-sync-way-$i",
+        .Kind => "#menu-sync-kind",
+        .AdjustAll => "#menu-sync-all",
+        .Adjust(i, k) => "#menu-sync-turn-$i-$k",
+        .Size(n) => "#menu-sync-size-$n",
+        .Sort(n) => "#menu-sync-sort-$n",
+        .Lang => "#menu-sync-lang",
+        .Scope => "#menu-sync-scope",
+    }
+}
+
+/// Closes the dialog inside the dialog, if there is one.
+pub fn sync_step_back(mut s: State) -> bool {
+    if s.dialog == Dialog.SyncFacts { return s.busy }
+    if s.dialog != Dialog.SyncPrices { return false }
+    if s.busy { return true }
+    if s.sync.asking { s.sync.asking = false; return true }
+    if s.sync.choosing { s.sync.choosing = false; s.sync.sort = 0; return true }
+    false
+}
+
+priv fn sync_take(mut d: SyncDesk, row: u64, at: u64, on: bool) {
+    if row >= d.rows.len() || at >= d.names.len() || !d.rows[row].open(at, d.all) { return }
+    if !on { d.rows[row].from = -1; d.rows[row].turn = 0; return }
+    if d.rows[row].from != at.to_i64() { d.rows[row].from = at.to_i64(); d.rows[row].turn = 0 }
+}
+
+pub fn sync_act(mut s: State, act: SyncAct, mut cmds: web.Cmds<Msg>) {
+    s.menu = .None
+    match act {
+        .Prices => {
+            let marked = s.sync.marked.clone()
+            s.sync = SyncDesk { marked }
+            s.dialog = .SyncPrices
+            cmds.focus_sel("[role=dialog]")
+        }
+        .Choose => {
+            s.sync.choosing = true
+            s.sync.sort = 0
+            s.sync.source_word = ""
+            s.sync.source_paging.page = 1
+            cmds.focus_sel("#sync-source-word")
+            send(mut s, .Sync(.Sources), "GET", "/api/ratio_sync/channels", "", mut cmds)
+        }
+        .Leave => { s.sync.choosing = false; s.sync.sort = 0 }
+        .Mark(i) => if i < s.sync.sources.len() {
+            let id = s.sync.sources[i].id
+            if s.sync.marked.contains(id) { s.sync.marked.retain({ x => x != id }) } else { s.sync.marked.push(id) }
+        },
+        .MarkAll => {
+            let shown = s.sources_shown()
+            let (from, to) = page_of(s.sync.source_paging, shown.len())
+            let ids: Vec<i64> = []
+            let every = true
+            for i in shown[from..to] {
+                ids.push(s.sync.sources[i].id)
+                if !s.sync.marked.contains(s.sync.sources[i].id) { every = false }
+            }
+            for id in ids {
+                if every { s.sync.marked.retain({ x => x != id }) } else if !s.sync.marked.contains(id) { s.sync.marked.push(id) }
+            }
+        }
+        .Way(i, n) => if i < s.sync.ways.len() && n < 4 {
+            let now = way_number(s.sync.ways[i])
+            if n != now { s.sync.ways[i] = if n == 3 { "" } else { SYNC_WAYS[n.to_u64()].clone() } }
+        },
+        .Ask => {
+            s.sync.choosing = false
+            s.sync.sort = 0
+            ask_prices(mut s, mut cmds)
+        }
+        .Kind(n) => { s.sync.kind = n; s.sync.paging.page = 1 },
+        .All => { s.sync.all = !s.sync.all; s.sync.paging.page = 1 },
+        .Take(row, at) => if row < s.sync.rows.len() {
+            let on = s.sync.rows[row].from != at.to_i64()
+            sync_take(mut s.sync, row, at, on)
+        },
+        .TakeAll(at) => {
+            let shown = s.sync.shown()
+            let (on, all) = s.sync.taken(shown, at)
+            for i in shown { if on < all || s.sync.rows[i].from == at.to_i64() { sync_take(mut s.sync, i, at, on < all) } }
+        }
+        .Adjust(row, at, turn) => {
+            sync_take(mut s.sync, row, at, true)
+            if row < s.sync.rows.len() && s.sync.rows[row].from == at.to_i64() { s.sync.rows[row].turn = turn }
+        }
+        .AdjustAll(turn) => for i in 0..s.sync.rows.len() { if s.sync.rows[i].from >= 0 { s.sync.rows[i].turn = turn } },
+        .Clear => for i in 0..s.sync.rows.len() { s.sync.rows[i].from = -1; s.sync.rows[i].turn = 0 },
+        .Review => if s.sync.count() > 0 && !s.sync_stuck() {
+            s.sync.asking = true
+            s.sync.refused = ""
+            cmds.focus_sel("[role=alertdialog]")
+        },
+        .Back => if !s.busy { s.sync.asking = false },
+        .Save => if !s.busy {
+            s.busy = true
+            let body = save_json(s)
+            send(mut s, .Sync(.Save), "POST", "/api/option/model_pricing", body, mut cmds)
+        },
+        .Page(which, n) => if which == 0 { s.sync.paging.page = n } else { s.sync.source_paging.page = n },
+        .Size(which, n) => if which == 0 { s.sync.paging = Paging { size: n } } else { s.sync.source_paging = Paging { size: n } },
+        .Sort(n, up) => { s.sync.sort = n; s.sync.up = up },
+        .Facts => {
+            s.facts = FactsDesk {}
+            s.dialog = .SyncFacts
+            cmds.focus_sel("[role=dialog]")
+        }
+        .Lang(n) => s.facts = FactsDesk { lang: n, wide: s.facts.wide, word: s.facts.word.clone(), only: s.facts.only },
+        .Load => if !s.facts.loading {
+            s.facts = FactsDesk { lang: s.facts.lang, wide: s.facts.wide, word: s.facts.word.clone(), only: s.facts.only, loading: true }
+            send(mut s, .Sync(.Facts), "GET", "/api/models/sync_upstream/preview?locale=${SYNC_LANGS[s.facts.lang.to_u64()].0}", "", mut cmds)
+        },
+        .Scope(wide) => { s.facts.wide = wide; s.facts.page = 0 },
+        .Only => { s.facts.only = !s.facts.only; s.facts.page = 0 },
+        .Pick(i) => if i < s.facts.items.len() { let on = !s.facts.items[i].on; s.facts.set(i, on) },
+        .PickPage => {
+            let (shown, _, _) = s.facts.shown()
+            let here = s.facts.page_items(shown)
+            let every = true
+            for i in here { if s.facts.items[i].open() && !s.facts.items[i].on { every = false } }
+            for i in here { s.facts.set(i, !every) }
+        }
+        .PickAll => {
+            let (shown, _, _) = s.facts.shown()
+            for i in shown { s.facts.set(i, true) }
+        }
+        .Drop => for i in 0..s.facts.items.len() { s.facts.set(i, false) },
+        .Field(i, k) => if i < s.facts.items.len() && k < s.facts.items[i].facts.len() && s.facts.items[i].kind == "update" { s.facts.items[i].facts[k].on = !s.facts.items[i].facts[k].on },
+        .Fields(on) => for i in 0..s.facts.items.len() {
+            if s.facts.items[i].on && s.facts.items[i].kind == "update" { for k in 0..s.facts.items[i].facts.len() { s.facts.items[i].facts[k].on = on } }
+        },
+        .Step(n) => if !s.busy { s.facts.step = n; s.facts.refused = "" },
+        .Turn(n) => if s.dialog == Dialog.Missing { s.missing.page = n } else { s.facts.page = std.num.max(n, 0).to_u64() },
+        .Apply => if !s.busy && s.facts.moves() > 0 {
+            s.busy = true
+            let picks: Vec<str> = []
+            for i in s.facts.items {
+                if i.moves() {
+                    let fields: Vec<str> = []
+                    for f in i.takes() { fields.push(json_text(f)) }
+                    picks.push("{\"model_name\":${json_text(i.name)},\"record_version\":${json_text(i.version)},\"create\":${i.kind == "create"},\"fields\":[${joined(fields, ",")}]}")
+                }
+            }
+            let body = "{\"locale\":${json_text(s.facts.source.locale)},\"source_version\":${json_text(s.facts.source.version)},\"selections\":[${joined(picks, ",")}]}"
+            send(mut s, .Sync(.Apply), "POST", "/api/models/sync_upstream", body, mut cmds)
+        },
+        .Afresh => s.facts = FactsDesk { lang: s.facts.lang, wide: s.facts.wide, word: s.facts.word.clone(), only: s.facts.only },
+        .Missing => {
+            s.missing = MissingDesk {}
+            s.dialog = .Missing
+            cmds.focus_sel("[role=dialog]")
+            sync_act(mut s, .Seek, mut cmds)
+        }
+        .Seek => {
+            s.missing.loading = true
+            s.missing.problem = ""
+            send(mut s, .Sync(.Missing), "GET", "/api/models/missing", "", mut cmds)
+        }
+        .Fill(i) => if i < s.missing.names.len() {
+            let name = s.missing.names[i].clone()
+            s.dialog = .None
+            open_model(mut s, -1, 0)
+            s.model_form.name = name
+            cmds.focus_sel("[role=dialog]")
+        },
+    }
+}
+
+/// The sources that failed, each with its reason.
+priv fn failures(s: State, tried: [Tried]) -> str {
+    let out: Vec<str> = []
+    for t in tried { if t.status == "error" { out.push("${s.source_name(t.name)}: ${t.error}") } }
+    joined(out, ", ")
+}
+
+pub fn sync_answer(mut s: State, ask: SyncAsk, r: Reply, body: str, mut cmds: web.Cmds<Msg>) {
+    match ask {
+        .Sources => {
+            if !r.success { toast(mut s, false, r.message, mut cmds); return }
+            let list = (std.json.decode<SourcesReply>(body) ?? SourcesReply {}).data
+            let ways: Vec<str> = []
+            for one in list {
+                let way = usual_way(one)
+                // What was typed for a source stays when the list is opened again.
+                for i in 0..s.sync.sources.len() { if s.sync.sources[i].id == one.id { way = s.sync.ways[i].clone() } }
+                ways.push(way)
+            }
+            let known: Vec<i64> = []
+            for one in list { if s.sync.marked.contains(one.id) { known.push(one.id) } }
+            s.sync.marked = known
+            s.sync.sources = list
+            s.sync.ways = ways
+        }
+        .Prices => {
+            if !s.sync.loading { return }
+            s.sync.loading = false
+            let d = (std.json.decode<PricedReply>(body) ?? PricedReply {}).data
+            let bad = failures(s, d.test_results)
+            let some = false
+            for t in d.test_results { if t.status != "error" { some = true } }
+            if !r.success || !some {
+                s.sync.problem = if !r.success && !r.message.is_empty() { r.message.clone() } else if bad.is_empty() { "Failed to fetch upstream prices" } else { bad }
+                let why = s.sync.problem.clone()
+                toast(mut s, false, why, mut cmds)
+                return
+            }
+            let names: Vec<str> = []
+            for (_, one) in d.prices.entries() { for (from, _) in one.upstreams.entries() { if !names.contains(from) { names.push(from.clone()) } } }
+            names.sort()
+            let rows: Vec<SyncRow> = []
+            for (name, one) in d.prices.entries() {
+                let offers: Vec<Option<Quoted>> = []
+                for from in names { offers.push((try one.upstreams.get(from)).ok()) }
+                rows.push(SyncRow { name: name.clone(), version: one.version.clone(), now: one.current.clone(), offers })
+            }
+            rows.sort_by_key({ x => lower(x.name) })
+            let none = rows.is_empty()
+            s.sync.names = names
+            s.sync.rows = rows
+            s.sync.ready = true
+            if !bad.is_empty() {
+                let text = s.say("Some channels failed: {{errorMsg}}", [("errorMsg", bad)])
+                toast(mut s, false, text, mut cmds)
+            } else if none { toast(mut s, true, "No price differences found", mut cmds) }
+        }
+        .Save => {
+            s.busy = false
+            if !r.success {
+                s.sync.refused = if r.message.is_empty() { "Failed to sync prices" } else { r.message.clone() }
+                let why = s.sync.refused.clone()
+                toast(mut s, false, why, mut cmds)
+                return
+            }
+            let marks = (std.json.decode<KeptReply>(body) ?? KeptReply {}).data.versions
+            let rate = s.site_rate()
+            for i in 0..s.sync.rows.len() {
+                if s.sync.rows[i].from >= 0 {
+                    if s.sync.rows[i].chosen(rate) is .Ok(q) { s.sync.rows[i].now = q.clone() }
+                    if (try marks.get(s.sync.rows[i].name)).ok() is .Some(v) { s.sync.rows[i].version = v }
+                    s.sync.rows[i].from = -1
+                    s.sync.rows[i].turn = 0
+                }
+            }
+            s.sync.asking = false
+            toast(mut s, true, "Prices synced successfully", mut cmds)
+            load(mut s, mut cmds)
+        }
+        .Facts => {
+            if !s.facts.loading { return }
+            s.facts.loading = false
+            if !r.success {
+                s.facts.problem = if r.message.is_empty() { "Failed to preview metadata" } else { r.message.clone() }
+                let why = s.facts.problem.clone()
+                toast(mut s, false, why, mut cmds)
+                return
+            }
+            let d = (std.json.decode<FactsReply>(body) ?? FactsReply {}).data
+            let items: Vec<FactItem> = []
+            for m in d.candidates {
+                let facts: Vec<Fact> = []
+                for f in m.fields { facts.push(Fact { field: f.field.clone(), old: plain_value(f.local), new: plain_value(f.upstream) }) }
+                let vendor = if m.upstream is .Some(u) { u.vendor.clone() } else { "" }
+                items.push(FactItem { name: m.model_name.clone(), kind: m.kind.clone(), here: m.scope == "site", version: m.record_version.clone(), vendor, maker: m.vendor_to_create.clone(), facts })
+            }
+            s.facts.items = items
+            s.facts.source = d.source
+            s.facts.ready = true
+        }
+        .Apply => {
+            s.busy = false
+            if !r.success {
+                s.facts.refused = if r.message.is_empty() { "Metadata sync failed" } else { r.message.clone() }
+                let why = s.facts.refused.clone()
+                toast(mut s, false, why, mut cmds)
+                return
+            }
+            s.facts.done = (std.json.decode<DoneReply>(body) ?? DoneReply {}).data
+            s.facts.step = 3
+            load(mut s, mut cmds)
+        }
+        .Missing => {
+            s.missing.loading = false
+            if r.success { s.missing.names = (std.json.decode<MissingReply>(body) ?? MissingReply {}).data } else { s.missing.problem = if r.message.is_empty() { "Operation failed" } else { r.message.clone() } }
+        }
+    }
+}
+
+test "prices taken over from a source" {
+    let q = Quoted { model_ratio: .Some(1.25), completion_ratio: .Some(4.0), cache_ratio: .Some(0.5), billing_mode: "ratio" }
+    let lines = q.lines(Coinage {})
+    assert lines.len() == 3 && lines[0].1 == "$$2.5" && lines[1].1 == "$$10" && lines[2].1 == "$$1.25"
+    assert q.lines(Coinage { label: "CNY", sign: "¥", rate: 7.3 })[0].1 == "¥18.25"
+    assert price_digits(0.1 + 0.2) == "0.3" && price_digits(3.0) == "3"
+    let half = if q.turned(1, .Some(2.0)) is .Ok(x) { x.clone() } else { Quoted {} }
+    assert alike(half.model_ratio, .Some(0.625)) && alike(half.completion_ratio, .Some(4.0))
+    assert q.turned(2, .None) is .Err(_)
+    let d = SyncDesk { names: ["a", "b"], rows: [
+        SyncRow { name: "m", version: "", now: q.clone(), offers: [.Some(q.clone()), .Some(half.clone())] },
+        SyncRow { name: "n", version: "", now: q.clone(), offers: [.Some(q.clone()), .None] },
+    ] }
+    assert d.shown() == [0]
+    sync_take(mut d, 0, 0, true)
+    assert d.rows[0].from == -1
+    sync_take(mut d, 0, 1, true)
+    let (on, all) = d.taken(d.shown(), 1)
+    assert d.count() == 1 && on == 1 && all == 1
+}

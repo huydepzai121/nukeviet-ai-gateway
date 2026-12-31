@@ -1,0 +1,4 @@
+Workspace {
+    members: ["js", "web/console", "vendor/blood-web/web"]
+    toolchain: "0.0.23"
+}

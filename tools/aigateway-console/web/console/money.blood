@@ -1,0 +1,181 @@
+/// Amounts as people see them. The gateway counts quota, 500,000 to the dollar; an administrator chooses
+/// whether the pages show dollars, yuan, a currency of the site's own, or plain quota as "tokens".
+namespace console
+
+/// The unit amounts are shown and typed in.
+@derive(Copy, Eq, Show)
+pub enum Coin { Dollar, Yuan, Own, Token }
+
+@derive(Copy)
+pub struct Purse {
+    pub coin: Coin = .Dollar
+    /// Units to the dollar.
+    pub rate: f64 = 1.0
+}
+
+pub fn Site.purse(site: Site) -> Purse {
+    match site.quota_display_type {
+        "CNY" => Purse { coin: .Yuan, rate: if site.usd_exchange_rate > 0.0 { site.usd_exchange_rate } else { 1.0 } },
+        "CUSTOM" => Purse { coin: .Own, rate: if site.custom_currency_exchange_rate > 0.0 { site.custom_currency_exchange_rate } else { 1.0 } },
+        "TOKENS" => Purse { coin: .Token, rate: 1.0 },
+        _ => Purse {},
+    }
+}
+
+/// Quota as the text of a field.
+pub fn Purse.typed(p: Purse, quota: i64) -> str {
+    if p.coin == Coin.Token { "$quota" } else { trim_decimal(quota.to_f64() / QUOTA_PER_UNIT.to_f64() * p.rate, 6) }
+}
+
+/// The quota a typed amount stands for, or nothing when it is no amount.
+pub fn Purse.quota(p: Purse, text: str) -> Option<i64> {
+    let x = std.num.parse_f64(text.trim()) ?? return .None
+    if x < 0.0 || x > 1.0e15 { return .None }
+    let units = if p.coin == Coin.Token { x } else { x / p.rate * QUOTA_PER_UNIT.to_f64() }
+    if units > 5.0e14 { .None } else { .Some((units + 0.5).to_i64()) }
+}
+
+/// A number with thousands apart and up to `large` decimals from 1 up, `small` below; never 0 for a small amount.
+priv fn figure(x: f64, large: u32, small: u32) -> str {
+    let size = if x < 0.0 { 0.0 - x } else { x }
+    let digits = if size >= 1.0 { large } else { small }
+    let least: f64 = 1.0
+    for _ in 0u32..digits { least = least / 10.0 }
+    if size > 0.0 && size < least { size = least }
+    let text = trim_decimal(size, digits)
+    let dot = (try text.find(".")).ok() ?? text.len()
+    "${grouped(std.num.parse_i64(text[0..dot]) ?? 0)}${text[dot..text.len()]}"
+}
+
+/// The sign of the currency; an own one has a space after it.
+priv fn State.sign(s: State) -> str {
+    match s.site.purse().coin {
+        .Yuan => "¥",
+        .Own => "${s.own_sign()} ",
+        _ => "$$",
+    }
+}
+
+priv fn State.own_sign(s: State) -> str {
+    let sign = s.site.custom_currency_symbol.trim()
+    if sign.is_empty() { "¤" } else { sign.clone() }
+}
+
+/// An amount that is in the shown currency already.
+pub fn State.local(s: State, x: f64, large: u32, small: u32) -> str {
+    let text = figure(x, large, small)
+    if x >= 0.0 { return "${s.sign()}$text" }
+    if s.site.purse().coin == Coin.Own { "${s.sign()}-$text" } else { "-${s.sign()}$text" }
+}
+
+/// A price in dollars. Prices are money also where quota is shown as tokens.
+pub fn State.billed(s: State, usd: f64, large: u32, small: u32) -> str {
+    let p = s.site.purse()
+    s.local(usd * p.rate, large, small)
+}
+
+/// A balance or a use, such as `$$1.25`, `¥9.13` or `625k`.
+pub fn State.quota(s: State, quota: i64) -> str {
+    if s.site.purse().coin == Coin.Token { short_tokens(quota) } else { s.billed(quota.to_f64() / QUOTA_PER_UNIT.to_f64(), 2, 4) }
+}
+
+/// The same without the sign, for places that name the currency once.
+pub fn State.bare_quota(s: State, quota: i64) -> str {
+    let p = s.site.purse()
+    if p.coin == Coin.Token { return short_tokens(quota) }
+    let text = figure(quota.to_f64() / QUOTA_PER_UNIT.to_f64() * p.rate, 2, 4)
+    if quota < 0 { "-$text" } else { text }
+}
+
+/// A use as the logs show it: four decimals from one up, six below.
+pub fn State.log_quota(s: State, quota: i64) -> str {
+    if s.site.purse().coin == Coin.Token { "$quota" } else { s.billed(quota.to_f64() / QUOTA_PER_UNIT.to_f64(), 4, 6) }
+}
+
+/// Like `quota`, but without decimals from one up.
+pub fn State.whole_quota(s: State, quota: i64) -> str {
+    if s.site.purse().coin == Coin.Token { short_tokens(quota) } else { s.billed(quota.to_f64() / QUOTA_PER_UNIT.to_f64(), 0, 4) }
+}
+
+/// A sum in dollars that is a balance: tokens where those are shown.
+pub fn State.credit(s: State, usd: f64, large: u32) -> str {
+    if s.site.purse().coin == Coin.Token { "${std.f64.round(usd * QUOTA_PER_UNIT.to_f64()).to_i64()}" } else { s.billed(usd, large, 4) }
+}
+
+/// What the charts write beside a bar: two decimals always, and never 0.00 for a small amount.
+pub fn State.chart_quota(s: State, quota: f64) -> str {
+    let p = s.site.purse()
+    if p.coin == Coin.Token { return grouped(std.f64.round(quota).to_i64()) }
+    let cents = std.f64.round(quota / QUOTA_PER_UNIT.to_f64() * p.rate * 100.0).to_i64()
+    if cents == 0 && quota > 0.0 { cents = 1 }
+    let rest = cents % 100
+    "${s.sign().trim()}${cents / 100}.${if rest < 10 { "0" } else { "" }}$rest"
+}
+
+/// `USD`, `CNY`, the own sign, or `Tokens`.
+pub fn State.coin_name(s: State) -> str {
+    match s.site.purse().coin { .Dollar => "USD", .Yuan => "CNY", .Own => s.own_sign(), .Token => "Tokens" }
+}
+
+/// The currency of prices, which are never in tokens.
+pub fn State.price_coin(s: State) -> str { if s.shows_tokens() { "USD" } else { s.coin_name() } }
+
+pub fn State.shows_tokens(s: State) -> bool { s.site.purse().coin == Coin.Token }
+
+/// What stands in brackets after the title of a quota column.
+pub fn State.coin_mark(s: State) -> str { if s.shows_tokens() { s.tr("Tokens") } else { s.sign().trim().clone() } }
+
+/// A label with the currency in it, such as `Quota ({{currency}})`.
+pub fn State.in_coin(s: State, text: str) -> str { s.say(text, [("currency", s.coin_name())]) }
+
+/// The hint in a field for quota, and the help under it.
+pub fn State.quota_hint(s: State) -> str { if s.shows_tokens() { "Enter quota in tokens" } else { s.in_coin("Enter quota in {{currency}}") } }
+
+pub fn State.quota_help(s: State) -> str { if s.shows_tokens() { "Enter the quota amount in tokens" } else { s.in_coin("Enter the quota amount in {{currency}}") } }
+
+/// `625k` from a thousand up.
+/// `950`, `1.2K` or `3M`: a count in few letters.
+pub fn compact(n: i64) -> str {
+    let size = std.num.max(n, -n).to_f64()
+    // What would round up to a thousand of a unit belongs to the next one.
+    let steps: [(f64, f64, str); 3] = [(999_950_000.0, 1_000_000_000.0, "B"), (999_950.0, 1_000_000.0, "M"), (1000.0, 1000.0, "K")]
+    for (least, unit, mark) in steps {
+        if size >= least { return "${trim_decimal(n.to_f64() / unit, 1)}$mark" }
+    }
+    "$n"
+}
+
+priv fn short_tokens(quota: i64) -> str {
+    if quota >= 1000 || quota <= -1000 { "${if quota < 0 { "-" } else { "" }}${trim_decimal(std.num.max(quota, -quota).to_f64() / 1000.0, 1)}k" } else { "$quota" }
+}
+
+test "amounts follow the display currency" {
+    let s = State {}
+    assert s.quota(5_000_000) == "$$10"
+    assert s.quota(-625_000) == "-$$1.25"
+    assert s.quota(1_234_567_890) == "$$2,469.14"
+    assert s.quota(1) == "$$0.0001"
+    assert s.log_quota(381) == "$$0.000762"
+    assert s.in_coin("Quota ({{currency}})") == "Quota (USD)"
+    s.site.quota_display_type = "CNY"
+    s.site.usd_exchange_rate = 7.0
+    assert s.quota(5_000_000) == "¥70"
+    assert s.bare_quota(250_000) == "3.5"
+    assert (s.site.purse().quota("70") ?? 0) == 5_000_000
+    assert s.site.purse().typed(5_000_000) == "70"
+    s.site.quota_display_type = "CUSTOM"
+    s.site.custom_currency_symbol = "€"
+    s.site.custom_currency_exchange_rate = 0.5
+    assert s.quota(-500_000) == "€ -0.5"
+    s.site.quota_display_type = "TOKENS"
+    assert s.quota(625_000) == "625k"
+    assert s.billed(2.5, 4, 6) == "$$2.5"
+    assert (s.site.purse().quota("1200") ?? 0) == 1200
+}
+
+test "typed dollars" {
+    let p = Purse {}
+    assert (p.quota("1.5") ?? 0) == 750_000
+    assert p.quota("x").is_none()
+    assert p.quota("-1").is_none()
+}

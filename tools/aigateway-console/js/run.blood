@@ -1,0 +1,1080 @@
+/// The machine that runs a plugin. Values are small; texts, objects and scopes live in the machine and end with it.
+namespace js
+
+@derive(Copy)
+pub enum Val { Undef, Null, Bool(bool), Num(f64), Str(u64), Obj(u64), Unset }
+
+/// Whose methods or functions the machine brings along.
+@derive(Copy, Eq, Show)
+pub enum Family { Array, Text, Number, Bool, Object, Func, Regex, Map, Set, Bytes, Encoder, Global, OfObject, OfArray, OfNumber, OfText, OfMath, OfJson, OfDate, Console, Utils, UtilsJson }
+
+@derive(Copy, Eq, Show)
+pub enum Class { Plain, Array, Func, Bound, Native, Space, Regex, Error, Map, Set, Bytes, Encoder }
+
+pub struct Object {
+    pub class: Class, pub family: Family = .Object, pub names: Vec<u64> = [], pub vals: Vec<Val> = [], pub items: Vec<Val> = [], index: Option<Map<u64, u64>> = .None,
+    /// Of a function: its part of the tree and the scope it was made in. Of a native one: its name. Of a pattern: its place in `patterns`.
+    pub node: u64 = NONE, pub scope: u64 = 0, pub proto: u64 = NONE, pub frozen: bool = false,
+}
+
+priv struct Scope { up: u64, names: Vec<u64>, vals: Vec<Val>, fixed: u64 }
+
+/// The kinds of things a script can't go on after.
+@derive(Copy, Eq, Show)
+pub enum Stop { Thrown, TooLong, TooBig, TooDeep }
+
+/// Something was thrown; `Machine.thrown` has it. Or the script was stopped.
+@derive(Copy)
+pub struct Halt { pub why: Stop }
+
+@derive(Copy, Eq)
+priv enum Flow { Next, Break, Continue, Return }
+
+/// A request a script made or a text it logged, kept for the host.
+pub struct Machine {
+    pub texts: Texts, pub objects: Vec<Object>, scopes: Vec<Scope>, patterns: Vec<Pattern>, pub thrown: Val, result: Val, made: u64, deep: u64,
+    pub steps: u64, pub most_bytes: u64, pub used: u64, pub now: i64, pub log: Vec<str>, top: Map<u64, u64>, globals: Map<u64, Val>,
+    /// Random text from the host, which `utils.uuid` draws on.
+    pub seed: str, drawn: u64,
+    /// What a request processing hook runs for, as JSON, and the lists of words of its settings.
+    pub about: str, pub lists: Vec<WordList>,
+}
+
+/// How much one call may do: about five seconds of work, and memory.
+pub const MOST_STEPS: u64 = 60_000_000
+pub const MOST_BYTES: u64 = 256_000_000
+
+pub fn Machine.new(move texts: Texts, now: i64) -> Machine {
+    let m = Machine { texts, objects: [], scopes: [], patterns: [], thrown: .Undef, result: .Undef, made: 0, deep: 0, steps: MOST_STEPS, most_bytes: MOST_BYTES, used: 0, now, log: [], top: Map.new(), globals: Map.new(), seed: "", drawn: 0, about: "", lists: [] }
+    m.scopes.push(Scope { up: NONE, names: [], vals: [], fixed: 0 })
+    m.fill_globals()
+    m
+}
+
+pub fn Machine.tick(mut m: Machine, n: u64) fails { Halt } {
+    if m.steps <= n { m.steps = 0; fail Halt { why: .TooLong } }
+    m.steps -= n
+}
+
+pub fn Machine.check_size(m: Machine) fails { Halt } { if m.texts.bytes + m.used > m.most_bytes { fail Halt { why: .TooBig } } }
+
+// ── Making values ────────────────────────────────────────────────────────────
+
+pub fn Machine.str(mut m: Machine, move text: str) -> Val { if text.is_empty() { return .Str(A_EMPTY) }; .Str(m.texts.add(text)) }
+pub fn Machine.text(m: Machine, id: u64) -> view str { m.texts.all[id].text }
+/// A text of one's own.
+pub fn Machine.word(m: Machine, id: u64) -> str { m.texts.all[id].text.clone() }
+pub fn Machine.make(mut m: Machine, move o: Object) -> Val { m.used += 150 + o.items.len() * 16; m.objects.push(o); .Obj(m.objects.len() - 1) }
+pub fn Machine.array(mut m: Machine, move items: Vec<Val>) -> Val { m.make(Object { class: .Array, items }) }
+pub fn Machine.plain(mut m: Machine) -> Val { m.make(Object { class: .Plain }) }
+pub fn Machine.native(mut m: Machine, family: Family, name: u64) -> Val { m.make(Object { class: .Native, family, node: name }) }
+
+pub fn Machine.error(mut m: Machine, name: str, message: str) -> Val {
+    let kind = m.texts.atom(name)
+    let text = m.str(message.clone())
+    let o = Object { class: .Error, node: kind }
+    o.names = [A_MESSAGE]
+    o.vals = [text]
+    m.make(move o)
+}
+
+pub fn Machine.throw(mut m: Machine, name: str, message: str) -> Halt {
+    m.thrown = m.error(name, message)
+    Halt { why: .Thrown }
+}
+
+/// The error of something that has the wrong type.
+pub fn Machine.wrong(mut m: Machine, message: str) -> Halt { m.throw("TypeError", message) }
+
+// ── Objects ──────────────────────────────────────────────────────────────────
+
+priv fn Object.at(mut o: Object, name: u64) -> u64 {
+    let n = o.names.len()
+    if n <= 10 {
+        for i in 0..n { if o.names[i] == name { return i } }
+        return NONE
+    }
+    if o.index is .None {
+        let index: Map<u64, u64> = Map.new()
+        for i in 0..n { index.insert(o.names[i], i) }
+        o.index = .Some(move index)
+    }
+    match o.index { .Some(index) => match index.get_view(name) { .Some(i) => i + 0, .None => NONE }, .None => NONE }
+}
+
+pub fn Machine.own(mut m: Machine, id: u64, name: u64) -> Option<Val> {
+    let i = m.objects[id].at(name)
+    if i == NONE { .None } else { .Some(m.objects[id].vals[i]) }
+}
+
+/// Sets a member of a plain object by its atom.
+pub fn Machine.put(mut m: Machine, id: u64, name: u64, v: Val) {
+    let i = m.objects[id].at(name)
+    if i != NONE { m.objects[id].vals[i] = v; return }
+    m.used += 24
+    let at = m.objects[id].names.len()
+    m.objects[id].names.push(name)
+    m.objects[id].vals.push(v)
+    if m.objects[id].index is .Some(_) {
+        let index = std.mem.take(mut m.objects[id].index) ?? Map.new()
+        index.insert(name, at)
+        m.objects[id].index = .Some(move index)
+    }
+}
+
+pub fn Machine.put_named(mut m: Machine, o: Val, name: str, v: Val) { if o is .Obj(id) { let a = m.texts.atom(name); m.put(id, a, v) } }
+
+pub fn Machine.take_out(mut m: Machine, id: u64, name: u64) {
+    let i = m.objects[id].at(name)
+    if i == NONE { return }
+    let _ = try m.objects[id].names.remove(i)
+    let _ = try m.objects[id].vals.remove(i)
+    m.objects[id].index = .None
+}
+
+/// The place in a list that a name stands for.
+pub fn place_of(name: str) -> Option<u64> {
+    let n = name.len()
+    if n == 0 || n > 9 || (n > 1 && name.byte(0) == '0') { return .None }
+    let v: u64 = 0
+    for b in std.bytes.of_str(name) { if b < '0' || b > '9' { return .None }; v = v * 10 + (b - '0').to_u64() }
+    .Some(v)
+}
+
+/// The names of an object's own members: numbers first and in order, then the others as they came.
+pub fn Machine.names(mut m: Machine, v: Val) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if v is .Str(s) { for i in 0..m.texts.all[s].units { out.push(m.texts.atom("$i")) } }
+    let .Obj(id) = v else { return out }
+    let class = m.objects[id].class
+    if class == .Array { for i in 0..m.objects[id].items.len() { if m.objects[id].items[i] is .Unset { continue }; out.push(m.texts.atom("$i")) } }
+    if class == .Bytes { for i in 0..m.objects[id].items.len() { out.push(m.texts.atom("$i")) } }
+    let numbers: Vec<(u64, u64)> = []
+    let rest: Vec<u64> = []
+    for i in 0..m.objects[id].names.len() {
+        let name = m.objects[id].names[i]
+        if class == .Error { continue }
+        if place_of(m.text(name)) is .Some(n) { numbers.push((n, name)) } else { rest.push(name) }
+    }
+    if numbers.len() > 1 { numbers.sort_by { a, b => a.0.cmp(b.0) } }
+    for pair in numbers { out.push(pair.1) }
+    for r in rest { out.push(r) }
+    out
+}
+
+/// Reads a member. Members that the machine brings along come as native functions.
+pub fn Machine.get(mut m: Machine, v: Val, name: u64) -> Val fails { Halt } {
+    match v {
+        .Obj(id) => {
+            let class = m.objects[id].class
+            if class == .Array || class == .Bytes {
+                if name == A_LENGTH { return .Num(m.objects[id].items.len().to_f64()) }
+                if place_of(m.text(name)) is .Some(i) { return m.item(id, i) }
+            }
+            if m.own(id, name) is .Some(found) { return found }
+            let up = m.objects[id].proto
+            while up != NONE {
+                if m.own(up, name) is .Some(found) { return found }
+                up = m.objects[up].proto
+            }
+            if (class == .Map || class == .Set) && name == A_SIZE { return .Num((if class == .Map { m.objects[id].items.len() / 2 } else { m.objects[id].items.len() }).to_f64()) }
+            if class == .Error && name == A_NAME { return .Str(m.objects[id].node) }
+            if class == .Error && name == A_STACK { let t = m.shown(v)?; return m.str(t) }
+            if class == .Func && name == A_NAME { return .Str(A_EMPTY) }
+            if class == .Regex {
+                if name == A_SOURCE { return m.objects[id].items[0] }
+                if name == A_LAST_INDEX { return m.objects[id].items[1] }
+                if name == A_FLAGS { return .Str(m.objects[id].node) }
+                if name == A_GLOBAL { return .Bool(m.patterns[m.objects[id].scope].global) }
+            }
+            if class == .Space || class == .Native {
+                let family: Option<Family> = if class == .Space { .Some(m.objects[id].family) } else { static_family(m.text(m.objects[id].node)) }
+                if class == .Native && m.objects[id].family == .Global && name == A_PROTOTYPE { return m.prototype(m.objects[id].node) }
+                if family is .Some(f) { if constant(f, m.text(name)) is .Some(n) { return .Num(n) }; if has_native(f, m.text(name)) { return m.native(f, name) } }
+                if class == .Space { return if m.objects[id].scope == 1 { m.native_member(.Object, name) } else { .Undef } }
+            }
+            let own = m.native_member(family_of(class), name)
+            if own is .Undef { m.native_member(.Object, name) } else { own }
+        }
+        .Str(s) => {
+            if name == A_LENGTH { return .Num(m.texts.all[s].units.to_f64()) }
+            if place_of(m.text(name)) is .Some(i) { return m.letter(s, i) }
+            m.native_member(.Text, name)
+        }
+        .Num(_) => m.native_member(.Number, name),
+        .Bool(_) => m.native_member(.Bool, name),
+        .Null => fail m.no_member("null", name),
+        _ => fail m.no_member("undefined", name),
+    }
+}
+
+pub fn Machine.no_member(mut m: Machine, what: str, name: u64) -> Halt { let t = "Cannot read properties of $what (reading '${m.text(name)}')"; m.wrong(t) }
+
+pub fn Machine.native_member(mut m: Machine, family: Family, name: u64) -> Val { if has_native(family, m.text(name)) { m.native(family, name) } else { .Undef } }
+
+pub fn Machine.prototype(mut m: Machine, name: u64) -> Val {
+    let family: Family = match m.text(name) { "Array" => .Array, "String" => .Text, "Number" => .Number, "Boolean" => .Bool, "Function" => .Func, "RegExp" => .Regex, "Map" => .Map, "Set" => .Set, _ => .Object }
+    m.make(Object { class: .Space, family, scope: 1 })
+}
+
+pub fn Machine.item(m: Machine, id: u64, i: u64) -> Val { if i < m.objects[id].items.len() { let v = m.objects[id].items[i]; if v is .Unset { .Undef } else { v } } else { .Undef } }
+
+/// A member by a value, as in `a[b]`.
+pub fn Machine.get_at(mut m: Machine, v: Val, key: Val) -> Val fails { Halt } {
+    if key is .Num(n) {
+        if n >= 0.0 && n < 4e9 && n.floor() == n {
+            if v is .Obj(id) { if m.objects[id].class == .Array || m.objects[id].class == .Bytes { return m.item(id, n.to_u64()) } }
+            if v is .Str(s) { return m.letter(s, n.to_u64()) }
+        }
+    }
+    if v is .Undef || v is .Null || v is .Unset { let t = m.to_str(key)?; let a = m.texts.name_of(t); return m.get(v, a)? }
+    let a = m.key(key)?
+    m.get(v, a)?
+}
+
+/// The atom that a value names as a key.
+pub fn Machine.key(mut m: Machine, v: Val) -> u64 fails { Halt } { let t = m.to_str(v)?; m.texts.name_of(t) }
+
+pub fn Machine.set(mut m: Machine, v: Val, name: u64, to: Val) fails { Halt } {
+    match v {
+        .Obj(id) => {
+            if m.objects[id].frozen { let t = "Cannot assign to read only property '${m.text(name)}' of object"; fail m.wrong(t) }
+            let class = m.objects[id].class
+            if class == .Array || class == .Bytes {
+                if place_of(m.text(name)) is .Some(i) { m.set_item(id, i, to)?; return }
+                if name == A_LENGTH && class == .Array {
+                    let n = m.to_num(to)?.to_u64()
+                    if n > 10_000_000 { fail m.throw("RangeError", "Invalid array length") }
+                    m.objects[id].items.truncate(n)
+                    while m.objects[id].items.len() < n { m.objects[id].items.push(.Unset) }
+                    return
+                }
+            }
+            if class == .Regex && name == A_LAST_INDEX { m.objects[id].items[1] = to; return }
+            if class == .Space { fail m.wrong("Cannot add a property to a built-in object") }
+            m.put(id, name, to)
+            m.check_size()?
+        }
+        .Undef | .Null | .Unset => { let what = if v is .Null { "null" } else { "undefined" }; let t = "Cannot set properties of $what (setting '${m.text(name)}')"; fail m.wrong(t) }
+        _ => { let t = "Cannot create property '${m.text(name)}' on a primitive value"; fail m.wrong(t) }
+    }
+}
+
+pub fn Machine.set_item(mut m: Machine, id: u64, i: u64, to: Val) fails { Halt } {
+    if m.objects[id].frozen { fail m.wrong("Cannot assign to read only property '$i' of object '[object Array]'") }
+    if m.objects[id].class == .Bytes { if i < m.objects[id].items.len() { let n = m.to_num(to)?; m.objects[id].items[i] = .Num((int32(n) & 255).to_f64()) }; return }
+    let n = m.objects[id].items.len()
+    if i < n { m.objects[id].items[i] = to; return }
+    if i > n + 1_000_000 { fail m.throw("RangeError", "The array has too many holes") }
+    m.used += (i + 1 - n) * 16
+    m.check_size()?
+    while m.objects[id].items.len() < i { m.objects[id].items.push(.Unset) }
+    m.objects[id].items.push(to)
+}
+
+pub fn Machine.set_at(mut m: Machine, v: Val, key: Val, to: Val) fails { Halt } {
+    if v is .Obj(id) { if key is .Num(n) { if m.objects[id].class == .Array && n >= 0.0 && n < 4e9 && n.floor() == n { m.set_item(id, n.to_u64(), to)?; return } } }
+    let a = m.key(key)?
+    m.set(v, a, to)?
+}
+
+pub fn Machine.has(mut m: Machine, id: u64, name: u64) -> bool {
+    if m.objects[id].class == .Array || m.objects[id].class == .Bytes {
+        if name == A_LENGTH { return true }
+        if place_of(m.text(name)) is .Some(i) { return i < m.objects[id].items.len() && !(m.objects[id].items[i] is .Unset) }
+    }
+    m.objects[id].at(name) != NONE
+}
+
+// ── Conversions ──────────────────────────────────────────────────────────────
+
+pub fn Machine.truth(m: Machine, v: Val) -> bool {
+    match v { .Undef | .Null | .Unset => false, .Bool(b) => b, .Num(n) => n != 0.0 && !n.is_nan(), .Str(s) => m.texts.all[s].units > 0, .Obj(_) => true }
+}
+
+priv fn number_of(text: str) -> f64 {
+    let t = text.trim().clone()
+    if t.is_empty() { return 0.0 }
+    if t == "Infinity" || t == "+Infinity" { return std.f64.INFINITY }
+    if t == "-Infinity" { return std.f64.NEG_INFINITY }
+    if t.len() > 2 && t.byte(0) == '0' {
+        let mark = t.byte(1) | 32
+        let base: f64 = if mark == 'x' { 16.0 } else if mark == 'b' { 2.0 } else if mark == 'o' { 8.0 } else { 0.0 }
+        if base > 0.0 {
+            let v: f64 = 0.0
+            for i in 2..t.len() { let d = hex_of(t.byte(i).to_u32()).to_f64(); if d >= base { return std.f64.NAN }; v = v * base + d }
+            return v
+        }
+    }
+    let minus = t.starts_with("-")
+    if minus || t.starts_with("+") { t = t[1..t.len()].clone() }
+    for b in std.bytes.of_str(t) { if !(is_digit(b) || b == '.' || b == 'e' || b == 'E' || b == '-' || b == '+') { return std.f64.NAN } }
+    let v = number_in(t) ?? return std.f64.NAN
+    if minus { -v } else { v }
+}
+
+pub fn Machine.to_num(mut m: Machine, v: Val) -> f64 fails { Halt } {
+    match v {
+        .Num(n) => n,
+        .Undef | .Unset => std.f64.NAN,
+        .Null => 0.0,
+        .Bool(b) => if b { 1.0 } else { 0.0 },
+        .Str(s) => number_of(m.text(s)),
+        .Obj(_) => { let t = m.to_str(v)?; number_of(m.text(t)) }
+    }
+}
+
+/// The number of a text for `to_str`.
+pub fn Machine.to_str(mut m: Machine, v: Val) -> u64 fails { Halt } {
+    match v {
+        .Str(s) => s,
+        .Undef | .Unset => A_UNDEFINED,
+        .Null => A_NULL,
+        .Bool(b) => if b { A_TRUE } else { A_FALSE },
+        .Num(n) => {
+            if n >= 0.0 && n < 1000.0 && n.floor() == n { return m.texts.atom("${n.to_u64()}") }
+            m.texts.add(number_text(n))
+        }
+        .Obj(id) => {
+            match m.objects[id].class {
+                .Array | .Bytes => {
+                    m.deep += 1
+                    if m.deep > 150 { fail Halt { why: .TooDeep } }
+                    let t = m.joined(id, ",")?
+                    m.deep -= 1
+                    m.texts.add(t)
+                }
+                .Error => { let t = m.shown(v)?; m.texts.add(t) }
+                .Regex => { let p = m.objects[id].node; m.texts.add("/${m.text(match m.objects[id].items[0] { .Str(s) => s, _ => A_EMPTY })}/${m.text(p)}") }
+                .Func | .Native | .Bound => m.texts.add("function () { [native code] }"),
+                .Map => m.texts.add("[object Map]"),
+                .Set => m.texts.add("[object Set]"),
+                _ => A_OBJECT,
+            }
+        }
+    }
+}
+
+pub fn Machine.joined(mut m: Machine, id: u64, by: str) -> str fails { Halt } {
+    let out = ""
+    let i: u64 = 0
+    while i < m.objects[id].items.len() {
+        if i > 0 { out.push(by) }
+        let v = m.objects[id].items[i]
+        if !(v is .Undef || v is .Null || v is .Unset) { let t = m.to_str(v)?; out.push(m.text(t)) }
+        i += 1
+    }
+    m.tick(i)?
+    out
+}
+
+/// An error as text: its name and message.
+pub fn Machine.shown(mut m: Machine, v: Val) -> str fails { Halt } {
+    let .Obj(id) = v else { let t = m.to_str(v)?; return m.word(t) }
+    let name = m.own(id, A_NAME) ?? .Str(m.objects[id].node)
+    let message = m.own(id, A_MESSAGE) ?? .Str(A_EMPTY)
+    let a = m.to_str(name)?
+    let b = m.to_str(message)?
+    if m.text(b).is_empty() { m.word(a) } else { "${m.text(a)}: ${m.text(b)}" }
+}
+
+pub fn int32(x: f64) -> i64 {
+    if !x.is_finite() { return 0 }
+    let t = x.trunc()
+    let n = if t.abs() < 9e18 { t.to_i64() } else { (t - (t / 4294967296.0).floor() * 4294967296.0).to_i64() }
+    let low = n & 0xffff_ffff
+    if low >= 0x8000_0000 { low - 0x1_0000_0000 } else { low }
+}
+
+pub fn Machine.same(m: Machine, a: Val, b: Val) -> bool {
+    match a {
+        .Undef | .Unset => b is .Undef || b is .Unset,
+        .Null => b is .Null,
+        .Bool(x) => match b { .Bool(y) => x == y, _ => false },
+        .Num(x) => match b { .Num(y) => x == y, _ => false },
+        .Str(x) => match b { .Str(y) => x == y || (m.texts.all[x].text.len() == m.texts.all[y].text.len() && m.texts.all[x].text == m.texts.all[y].text), _ => false },
+        .Obj(x) => match b { .Obj(y) => x == y, _ => false },
+    }
+}
+
+pub fn Machine.alike(mut m: Machine, a: Val, b: Val) -> bool fails { Halt } {
+    let none_a = a is .Undef || a is .Null || a is .Unset
+    let none_b = b is .Undef || b is .Null || b is .Unset
+    if none_a || none_b { return none_a && none_b }
+    if a is .Str(_) && b is .Str(_) { return m.same(a, b) }
+    if a is .Obj(_) && b is .Obj(_) { return m.same(a, b) }
+    if (a is .Obj(_) && b is .Str(_)) || (a is .Str(_) && b is .Obj(_)) { let x = m.to_str(a)?; let y = m.to_str(b)?; return m.same(.Str(x), .Str(y)) }
+    let x = m.to_num(a)?
+    let y = m.to_num(b)?
+    x == y
+}
+
+pub fn Machine.type_of(m: Machine, v: Val) -> str {
+    match v {
+        .Undef | .Unset => "undefined", .Null => "object", .Bool(_) => "boolean", .Num(_) => "number", .Str(_) => "string",
+        .Obj(id) => match m.objects[id].class { .Func | .Bound | .Native => "function", _ => "object" },
+    }
+}
+
+// ── Scopes ───────────────────────────────────────────────────────────────────
+
+pub fn Machine.enter(mut m: Machine, up: u64) -> u64 { m.used += 100; m.scopes.push(Scope { up, names: [], vals: [], fixed: 0 }); m.scopes.len() - 1 }
+
+/// Lets go of a scope and those after it, unless a function made since may still use them.
+pub fn Machine.leave(mut m: Machine, scope: u64, made: u64) { if m.made == made { m.used = std.num.max(m.used, 100 * (m.scopes.len() - scope)) - 100 * (m.scopes.len() - scope); m.scopes.truncate(scope) } }
+
+pub fn Machine.declare(mut m: Machine, scope: u64, name: u64, v: Val, fixed: bool) {
+    if scope == 0 {
+        if m.top.get_view(name) is .Some(i) { m.scopes[0].vals[i + 0] = v; return }
+        m.top.insert(name, m.scopes[0].vals.len())
+        m.scopes[0].names.push(name)
+        m.scopes[0].vals.push(v)
+        return
+    }
+    for i in 0..m.scopes[scope].names.len() {
+        if m.scopes[scope].names[i] == name { m.scopes[scope].vals[i] = v; if fixed && i < 64 { m.scopes[scope].fixed |= 1 << i }; return }
+    }
+    let i = m.scopes[scope].names.len()
+    m.scopes[scope].names.push(name)
+    m.scopes[scope].vals.push(v)
+    if fixed && i < 64 { m.scopes[scope].fixed |= 1 << i }
+}
+
+/// Where a name is kept: its scope and its place there.
+pub fn Machine.seek(m: Machine, scope: u64, name: u64) -> (u64, u64) {
+    let s = scope
+    while s != 0 {
+        let n = m.scopes[s].names.len()
+        for i in 0..n { if m.scopes[s].names[i] == name { return (s, i) } }
+        s = m.scopes[s].up
+    }
+    match m.top.get_view(name) { .Some(i) => (0, i + 0), .None => (NONE, 0) }
+}
+
+pub fn Machine.read_name(mut m: Machine, scope: u64, name: u64) -> Val fails { Halt } {
+    let (s, i) = m.seek(scope, name)
+    if s == NONE {
+        if name < 6 { return match name { A_UNDEFINED => .Undef, A_NULL => .Null, A_TRUE => .Bool(true), A_FALSE => .Bool(false), _ => .Undef } }
+        if name == A_THIS { return .Undef }
+        if m.globals.get_view(name) is .Some(_) { return m.globals.lookup(name) ?? .Undef }
+        let t = "${m.text(name)} is not defined"
+        fail m.throw("ReferenceError", t)
+    }
+    let v = m.scopes[s].vals[i]
+    if v is .Unset { let t = "Cannot access '${m.text(name)}' before initialization"; fail m.throw("ReferenceError", t) }
+    v
+}
+
+pub fn Machine.write_name(mut m: Machine, scope: u64, name: u64, v: Val) fails { Halt } {
+    let (s, i) = m.seek(scope, name)
+    if s == NONE { let t = "${m.text(name)} is not defined"; fail m.throw("ReferenceError", t) }
+    if m.scopes[s].vals[i] is .Unset { let t = "Cannot access '${m.text(name)}' before initialization"; fail m.throw("ReferenceError", t) }
+    if i < 64 && (m.scopes[s].fixed >> i) & 1 == 1 { fail m.wrong("Assignment to constant variable.") }
+    m.scopes[s].vals[i] = v
+}
+
+// ── Statements ───────────────────────────────────────────────────────────────
+
+/// Runs the top of a module.
+pub fn Machine.start(mut m: Machine, p: Program) fails { Halt } {
+    let _ = m.block(p, p.top, 0)?
+}
+
+/// What a module exports under a name.
+pub fn Machine.exported(mut m: Machine, p: Program, name: str) -> Val {
+    let id = m.texts.atom(name)
+    for (out, own) in p.exports { if out == id { let (s, i) = m.seek(0, own); if s != NONE { return m.scopes[s].vals[i] } } }
+    .Undef
+}
+
+/// Runs the statements of a block in the given scope.
+pub fn Machine.block(mut m: Machine, p: Program, n: u64, scope: u64) -> Flow fails { Halt } {
+    let node: view Node = p.nodes[n]
+    if node.b != NONE {
+        for name in p.nodes[node.b].list { m.declare(scope, name, .Unset, false) }
+        for s in node.list { m.hoist(p, s, scope) }
+    }
+    for s in node.list {
+        let f = m.statement(p, s, scope)?
+        if f != .Next { return f }
+    }
+    .Next
+}
+
+pub fn Machine.hoist(mut m: Machine, p: Program, s: u64, scope: u64) {
+    let x: view Node = p.nodes[s]
+    if x.kind == .Function { let f = m.closure(x.b, scope); m.declare(scope, x.a, f, false) }
+}
+
+pub fn Machine.closure(mut m: Machine, node: u64, scope: u64) -> Val { m.made += 1; m.make(Object { class: .Func, node, scope }) }
+
+pub fn Machine.inner_block(mut m: Machine, p: Program, n: u64, scope: u64) -> Flow fails { Halt } {
+    if p.nodes[n].b == NONE { return m.block(p, n, scope)? }
+    let made = m.made
+    let s = m.enter(scope)
+    let f = m.block(p, n, s)?
+    m.leave(s, made)
+    f
+}
+
+pub fn Machine.statement(mut m: Machine, p: Program, n: u64, scope: u64) -> Flow fails { Halt } {
+    let x: view Node = p.nodes[n]
+    m.tick(1)?
+    match x.kind {
+        .Expr => { let _ = m.eval(p, x.a, scope)?; .Next }
+        .Var => {
+            for d in x.list {
+                let one: view Node = p.nodes[d]
+                if one.b == NONE && x.op == .Void { continue }
+                let v: Val = .Undef
+                if one.b != NONE { v = m.eval(p, one.b, scope)? }
+                if p.nodes[one.a].kind == .Name && x.op != .Void { m.declare(scope, p.nodes[one.a].a, v, x.flag) } else { m.bind(p, one.a, v, scope, if x.op == .Void { .Keep } else if x.flag { .Fixed } else { .Fresh })? }
+            }
+            .Next
+        }
+        .Return => { m.result = if x.a == NONE { .Undef } else { m.eval(p, x.a, scope)? }; .Return }
+        .If => {
+            let v = m.eval(p, x.a, scope)?
+            if m.truth(v) { m.statement(p, x.b, scope)? } else if x.c != NONE { m.statement(p, x.c, scope)? } else { .Next }
+        }
+        .Block => m.inner_block(p, n, scope)?,
+        .Function | .Empty => .Next,
+        .Throw => { m.thrown = m.eval(p, x.a, scope)?; fail Halt { why: .Thrown } }
+        .Break => .Break,
+        .Continue => .Continue,
+        .While | .DoWhile => m.while_loop(p, n, scope)?,
+        .For => m.for_loop(p, n, scope)?,
+        .ForOf | .ForIn => m.for_each(p, n, scope)?,
+        .Try => m.try_block(p, n, scope)?,
+        .Switch => m.switch_block(p, n, scope)?,
+        _ => .Next,
+    }
+}
+
+pub fn Machine.while_loop(mut m: Machine, p: Program, n: u64, scope: u64) -> Flow fails { Halt } {
+    let x: view Node = p.nodes[n]
+    let first = x.kind == .DoWhile
+    loop {
+        if !first { let v = m.eval(p, x.a, scope)?; if !m.truth(v) { break } }
+        first = false
+        let f = m.statement(p, x.b, scope)?
+        if f == .Break { break }
+        if f == .Return { return f }
+    }
+    .Next
+}
+
+pub fn Machine.for_loop(mut m: Machine, p: Program, n: u64, scope: u64) -> Flow fails { Halt } {
+    let x: view Node = p.nodes[n]
+    let s = m.enter(scope)
+    if x.a != NONE { if p.nodes[x.a].kind == .Var { let _ = m.statement(p, x.a, s)? } else { let _ = m.eval(p, x.a, s)? } }
+    let own = x.a != NONE && p.nodes[x.a].kind == .Var && p.nodes[x.a].op != .Void
+    loop {
+        if x.b != NONE { let v = m.eval(p, x.b, s)?; if !m.truth(v) { break } }
+        let made = m.made
+        let f = m.statement(p, x.d, s)?
+        if f == .Break { break }
+        if f == .Return { return f }
+        // A function made in this round keeps the round's own variables.
+        if own && m.made != made {
+            let names = m.scopes[s].names.clone()
+            let vals = m.scopes[s].vals.clone()
+            s = m.enter(scope)
+            m.scopes[s].names = names
+            m.scopes[s].vals = vals
+        }
+        if x.c != NONE { let _ = m.eval(p, x.c, s)? }
+    }
+    .Next
+}
+
+pub fn Machine.for_each(mut m: Machine, p: Program, n: u64, scope: u64) -> Flow fails { Halt } {
+    let x: view Node = p.nodes[n]
+    let over = m.eval(p, x.b, scope)?
+    let items: Vec<Val> = []
+    if x.kind == .ForOf { items = m.listed(over)? } else { for name in m.names(over) { items.push(.Str(name)) } }
+    let first: view Node = p.nodes[x.a]
+    let declares = first.kind == .Var
+    let target = if declares { p.nodes[first.list[0]].a } else { x.a }
+    let way: Way = if !declares || first.op == .Void { .Keep } else if first.flag { .Fixed } else { .Fresh }
+    for v in items {
+        if x.kind == .ForIn { if over is .Obj(id) { if v is .Str(a) { if !m.has(id, a) { continue } } } }
+        let made = m.made
+        let s = m.enter(scope)
+        m.bind(p, target, v, s, way)?
+        let f = m.statement(p, x.c, s)?
+        m.leave(s, made)
+        if f == .Break { break }
+        if f == .Return { return f }
+    }
+    .Next
+}
+
+pub fn Machine.try_block(mut m: Machine, p: Program, n: u64, scope: u64) -> Flow fails { Halt } {
+    let x: view Node = p.nodes[n]
+    let deep = m.deep
+    let got = try m.inner_block(p, x.a, scope)
+    if x.b != NONE {
+        let caught = match got { .Err(e) => e.why == .Thrown, .Ok(_) => false }
+        if caught {
+            m.deep = deep
+            let v = m.thrown
+            let s = m.enter(scope)
+            got = try m.catch_block(p, x.b, x.d, v, s)
+        }
+    }
+    if x.c != NONE {
+        let stopped = match got { .Err(e) => e.why != .Thrown, .Ok(_) => false }
+        if !stopped {
+            m.deep = deep
+            let thrown = m.thrown
+            let result = m.result
+            let f = m.inner_block(p, x.c, scope)?
+            if f != .Next { return f }
+            m.thrown = thrown
+            m.result = result
+        }
+    }
+    match got { .Ok(f) => f, .Err(e) => fail Halt { why: e.why } }
+}
+
+pub fn Machine.catch_block(mut m: Machine, p: Program, body: u64, target: u64, v: Val, scope: u64) -> Flow fails { Halt } {
+    if target != NONE { m.bind(p, target, v, scope, .Fresh)? }
+    m.block(p, body, scope)?
+}
+
+pub fn Machine.switch_block(mut m: Machine, p: Program, n: u64, scope: u64) -> Flow fails { Halt } {
+    let x: view Node = p.nodes[n]
+    let v = m.eval(p, x.a, scope)?
+    let s = m.enter(scope)
+    if x.b != NONE {
+        for name in p.nodes[x.b].list { m.declare(s, name, .Unset, false) }
+        for c in x.list { for one in p.nodes[c].list { m.hoist(p, one, s) } }
+    }
+    let from = NONE
+    for i in 0..x.list.len() {
+        let c = p.nodes[x.list[i]].a
+        if c == NONE { continue }
+        let w = m.eval(p, c, s)?
+        if m.same(v, w) { from = i; break }
+    }
+    if from == NONE { for i in 0..x.list.len() { if p.nodes[x.list[i]].a == NONE { from = i } } }
+    if from == NONE { return .Next }
+    for i in from..x.list.len() {
+        for one in p.nodes[x.list[i]].list {
+            let f = m.statement(p, one, s)?
+            if f == .Break { return .Next }
+            if f != .Next { return f }
+        }
+    }
+    .Next
+}
+
+/// How a pattern puts its values: into names that are there, or into new ones.
+@derive(Copy, Eq)
+priv enum Way { Keep, Fresh, Fixed }
+
+pub fn Machine.bind(mut m: Machine, p: Program, target: u64, v: Val, scope: u64, way: Way) fails { Halt } {
+    let x: view Node = p.nodes[target]
+    match x.kind {
+        .Name => if way == .Keep { m.write_name(scope, x.a, v)? } else { m.declare(scope, x.a, v, way == .Fixed) },
+        .Member => { let o = m.eval(p, x.a, scope)?; m.set(o, x.b, v)? }
+        .Index => { let o = m.eval(p, x.a, scope)?; let k = m.eval(p, x.b, scope)?; m.set_at(o, k, v)? }
+        .Set => {
+            let w = v
+            if v is .Undef || v is .Unset { w = m.eval(p, x.b, scope)? }
+            m.bind(p, x.a, w, scope, way)?
+        }
+        .Array => {
+            let items = m.listed(v)?
+            for i in 0..x.list.len() {
+                let one: view Node = p.nodes[x.list[i]]
+                if one.kind == .Hole { continue }
+                if one.kind == .Spread {
+                    let rest: Vec<Val> = []
+                    for j in i..items.len() { rest.push(items[j]) }
+                    let list = m.array(move rest)
+                    m.bind(p, one.a, list, scope, way)?
+                } else { m.bind(p, x.list[i], if i < items.len() { items[i] } else { .Undef }, scope, way)? }
+            }
+        }
+        .Object => {
+            if v is .Undef || v is .Null || v is .Unset { let t = "Cannot destructure '${if v is .Null { "null" } else { "undefined" }}' as it is ${if v is .Null { "null" } else { "undefined" }}."; fail m.wrong(t) }
+            let seen: Vec<u64> = []
+            for i in x.list {
+                let one: view Node = p.nodes[i]
+                if one.kind == .Spread {
+                    let rest = m.plain()
+                    let .Obj(id) = rest else { continue }
+                    for name in m.names(v) { if !seen.contains(name) { let w = m.get(v, name)?; m.put(id, name, w) } }
+                    m.bind(p, one.a, rest, scope, way)?
+                } else {
+                    let name = one.a
+                    if name == NONE { let k = m.eval(p, one.c, scope)?; name = m.key(k)? }
+                    seen.push(name)
+                    let w = m.get(v, name)?
+                    m.bind(p, one.b, w, scope, way)?
+                }
+            }
+        }
+        _ => fail m.wrong("Invalid assignment target"),
+    }
+}
+
+/// Everything that `for…of` or a spread takes out of a value.
+pub fn Machine.listed(mut m: Machine, v: Val) -> Vec<Val> fails { Halt } {
+    match v {
+        .Obj(id) => {
+            let class = m.objects[id].class
+            if class == .Array || class == .Bytes || class == .Set {
+                let out: Vec<Val> = []
+                for i in 0..m.objects[id].items.len() { out.push(m.item(id, i)) }
+                m.tick(out.len())?
+                return out
+            }
+            if class == .Map {
+                let out: Vec<Val> = []
+                for i in 0..m.objects[id].items.len() / 2 { let pair: Vec<Val> = [m.objects[id].items[i * 2], m.objects[id].items[i * 2 + 1]]; out.push(m.array(move pair)) }
+                return out
+            }
+        }
+        .Str(s) => {
+            let out: Vec<Val> = []
+            let text = m.word(s)
+            for c in text.chars() { out.push(.Str(m.texts.atom(std.text.from_scalar(c)))) }
+            m.tick(out.len())?
+            return out
+        }
+        _ => {}
+    }
+    let t = "${m.type_of(v)} is not iterable"
+    fail m.wrong(t)
+}
+
+// ── Expressions ──────────────────────────────────────────────────────────────
+
+pub fn Machine.eval(mut m: Machine, p: Program, n: u64, scope: u64) -> Val fails { Halt } {
+    let x: view Node = p.nodes[n]
+    m.tick(1)?
+    match x.kind {
+        .Num => .Num(x.num),
+        .Str => .Str(x.a),
+        .Name => m.read_name(scope, x.a)?,
+        .Member => {
+            let o = m.eval(p, x.a, scope)?
+            if x.flag && (o is .Undef || o is .Null) { return .Unset }
+            if o is .Unset && chained(p, x.a) { return .Unset }
+            m.get(o, x.b)?
+        }
+        .Index => {
+            let o = m.eval(p, x.a, scope)?
+            if x.flag && (o is .Undef || o is .Null) { return .Unset }
+            if o is .Unset && chained(p, x.a) { return .Unset }
+            let k = m.eval(p, x.b, scope)?
+            m.get_at(o, k)?
+        }
+        .Chain => { let v = m.eval(p, x.a, scope)?; if v is .Unset { .Undef } else { v } }
+        .And => { let v = m.eval(p, x.a, scope)?; if m.truth(v) { m.eval(p, x.b, scope)? } else { v } }
+        .Or => { let v = m.eval(p, x.a, scope)?; if m.truth(v) { v } else { m.eval(p, x.b, scope)? } }
+        .Nullish => { let v = m.eval(p, x.a, scope)?; if v is .Undef || v is .Null { m.eval(p, x.b, scope)? } else { v } }
+        .Cond => { let v = m.eval(p, x.a, scope)?; if m.truth(v) { m.eval(p, x.b, scope)? } else { m.eval(p, x.c, scope)? } }
+        .Call => m.call_node(p, n, scope)?,
+        .Binary => { let a = m.eval(p, x.a, scope)?; let b = m.eval(p, x.b, scope)?; m.combine(x.op, a, b)? }
+        .Unary => m.unary(p, n, scope)?,
+        .Func => m.closure(n, scope),
+        .Set => {
+            // The target of an assignment is looked at first, as JavaScript does.
+            let t: view Node = p.nodes[x.a]
+            match t.kind {
+                .Member => { let o = m.eval(p, t.a, scope)?; let v = m.eval(p, x.b, scope)?; m.set(o, t.b, v)?; v }
+                .Index => { let o = m.eval(p, t.a, scope)?; let k = m.eval(p, t.b, scope)?; let v = m.eval(p, x.b, scope)?; m.set_at(o, k, v)?; v }
+                _ => { let v = m.eval(p, x.b, scope)?; m.bind(p, x.a, v, scope, .Keep)?; v }
+            }
+        }
+        .SetAs | .SetIf | .Update => m.change(p, n, scope)?,
+        .Object => m.object_node(p, n, scope)?,
+        .Array => { let items = m.values(p, x.list, scope)?; m.array(move items) }
+        .Tpl => {
+            let out = ""
+            for one in x.list { let v = m.eval(p, one, scope)?; let t = m.to_str(v)?; out.push(m.text(t)) }
+            m.check_size()?
+            m.str(out)
+        }
+        .Regex => { let a = m.word(x.a); let b = m.word(x.b); m.pattern(a, b)? }
+        .New => m.new_node(p, n, scope)?,
+        .Seq => { let v: Val = .Undef; for one in x.list { v = m.eval(p, one, scope)? }; v }
+        .Hole => .Unset,
+        _ => fail m.wrong("Unexpected part of the program"),
+    }
+}
+
+/// Whether a part belongs to a chain of links that `?.` may have ended.
+priv fn chained(p: Program, n: u64) -> bool { match p.nodes[n].kind { .Member | .Index | .Call => true, _ => false } }
+
+pub fn Machine.values(mut m: Machine, p: Program, list: Vec<u64>, scope: u64) -> Vec<Val> fails { Halt } {
+    let out: Vec<Val> = Vec.with_capacity<Val>(list.len())
+    for one in list {
+        if p.nodes[one].kind == .Spread { let v = m.eval(p, p.nodes[one].a, scope)?; for w in m.listed(v)? { out.push(w) } } else { out.push(m.eval(p, one, scope)?) }
+    }
+    out
+}
+
+pub fn Machine.object_node(mut m: Machine, p: Program, n: u64, scope: u64) -> Val fails { Halt } {
+    let out = m.plain()
+    let .Obj(id) = out else { return out }
+    for one in p.nodes[n].list {
+        let x: view Node = p.nodes[one]
+        if x.kind == .Spread {
+            let v = m.eval(p, x.a, scope)?
+            for name in m.names(v) { let w = m.get(v, name)?; m.put(id, name, w) }
+            continue
+        }
+        let name = x.a
+        if name == NONE { let k = m.eval(p, x.c, scope)?; name = m.key(k)? }
+        let v = m.eval(p, x.b, scope)?
+        m.put(id, name, v)
+    }
+    m.check_size()?
+    out
+}
+
+pub fn Machine.unary(mut m: Machine, p: Program, n: u64, scope: u64) -> Val fails { Halt } {
+    let x: view Node = p.nodes[n]
+    if x.op == .TypeOf && p.nodes[x.a].kind == .Name {
+        let (s, _) = m.seek(scope, p.nodes[x.a].a)
+        if s == NONE && !m.globals.contains(p.nodes[x.a].a) && p.nodes[x.a].a > 6 { return .Str(A_UNDEFINED) }
+    }
+    if x.op == .Delete {
+        let t: view Node = p.nodes[if p.nodes[x.a].kind == .Chain { p.nodes[x.a].a } else { x.a }]
+        if t.kind != .Member && t.kind != .Index { return .Bool(true) }
+        let o = m.eval(p, t.a, scope)?
+        let .Obj(id) = o else { return .Bool(true) }
+        let name = t.b
+        if t.kind == .Index { let k = m.eval(p, t.b, scope)?; name = m.key(k)? }
+        if m.objects[id].frozen { fail m.wrong("Cannot delete property of a frozen object") }
+        if m.objects[id].class == .Array { if place_of(m.text(name)) is .Some(i) { if i < m.objects[id].items.len() { m.objects[id].items[i] = .Unset }; return .Bool(true) } }
+        m.take_out(id, name)
+        return .Bool(true)
+    }
+    let v = m.eval(p, x.a, scope)?
+    match x.op {
+        .Not => .Bool(!m.truth(v)),
+        .Neg => { let a = m.to_num(v)?; .Num(-a) }
+        .Plus => .Num(m.to_num(v)?),
+        .BitNot => { let a = m.to_num(v)?; .Num((-int32(a) - 1).to_f64()) }
+        .TypeOf => .Str(m.texts.atom(m.type_of(v))),
+        _ => .Undef,
+    }
+}
+
+pub fn Machine.combine(mut m: Machine, op: Sum, a: Val, b: Val) -> Val fails { Halt } {
+    match op {
+        .Same => return .Bool(m.same(a, b)),
+        .Differs => return .Bool(!m.same(a, b)),
+        .Eq => return .Bool(m.alike(a, b)?),
+        .Ne => return .Bool(!m.alike(a, b)?),
+        .Add => {
+            if a is .Num(x) { if b is .Num(y) { return .Num(x + y) } }
+            if a is .Str(_) || b is .Str(_) || a is .Obj(_) || b is .Obj(_) {
+                let x = m.to_str(a)?
+                let y = m.to_str(b)?
+                let out = "${m.text(x)}${m.text(y)}"
+                m.check_size()?
+                m.tick(out.len() / 64)?
+                return m.str(out)
+            }
+        }
+        .In => {
+            let .Obj(id) = b else { let t = "Cannot use 'in' operator to search for a key in ${m.type_of(b)}"; fail m.wrong(t) }
+            let k = m.key(a)?
+            return .Bool(m.has(id, k))
+        }
+        .InstanceOf => return .Bool(m.made_by(a, b)?),
+        .Lt | .Gt | .Le | .Ge => {
+            if a is .Str(x) { if b is .Str(y) {
+                let c = m.texts.all[x].text.cmp(m.texts.all[y].text)
+                return .Bool(match op { .Lt => c is .Less, .Gt => c is .Greater, .Le => !(c is .Greater), _ => !(c is .Less) })
+            } }
+        }
+        _ => {}
+    }
+    let x = m.to_num(a)?
+    let y = m.to_num(b)?
+    match op {
+        .Add => .Num(x + y), .Sub => .Num(x - y), .Mul => .Num(x * y), .Div => .Num(x / y), .Mod => .Num(remainder(x, y)), .Pow => .Num(x.pow(y)),
+        .Lt => .Bool(x < y), .Gt => .Bool(x > y), .Le => .Bool(x <= y), .Ge => .Bool(x >= y),
+        .Shl => .Num(int32((((int32(x) & 0xffff_ffff) << (int32(y) & 31)) & 0xffff_ffff).to_f64()).to_f64()),
+        .Shr => .Num((int32(x) >> (int32(y) & 31)).to_f64()),
+        .UShr => .Num(((int32(x) & 0xffff_ffff) >> (int32(y) & 31)).to_f64()),
+        .BitAnd => .Num((int32(x) & int32(y)).to_f64()), .BitOr => .Num((int32(x) | int32(y)).to_f64()), .BitXor => .Num((int32(x) ^ int32(y)).to_f64()),
+        _ => .Undef,
+    }
+}
+
+priv fn remainder(x: f64, y: f64) -> f64 {
+    if y == 0.0 || !x.is_finite() || y.is_nan() { return std.f64.NAN }
+    if !y.is_finite() { return x }
+    let q = x / y
+    if q.abs() < 9e15 { x - q.trunc() * y } else { 0.0 }
+}
+
+pub fn Machine.made_by(mut m: Machine, a: Val, b: Val) -> bool fails { Halt } {
+    let .Obj(maker) = b else { fail m.wrong("Right-hand side of 'instanceof' is not callable") }
+    let .Obj(id) = a else { return false }
+    if m.objects[maker].class == .Func {
+        let proto = m.own(maker, A_PROTOTYPE) ?? .Undef
+        let up = m.objects[id].proto
+        while up != NONE { if proto is .Obj(x) { if x == up { return true } }; up = m.objects[up].proto }
+        return false
+    }
+    let class = m.objects[id].class
+    let kind = m.word(if m.objects[id].node == NONE { A_EMPTY } else { m.objects[id].node })
+    match m.text(m.objects[maker].node) {
+        "Object" => true, "Array" => class == .Array, "Function" => class == .Func || class == .Native || class == .Bound, "RegExp" => class == .Regex, "Map" => class == .Map, "Set" => class == .Set,
+        "Uint8Array" => class == .Bytes, "Error" => class == .Error, "TypeError" | "RangeError" | "SyntaxError" | "ReferenceError" => class == .Error && m.text(m.objects[maker].node) == kind, _ => false,
+    }
+}
+
+/// `a += b`, `a ||= b`, `a++` and their kin.
+pub fn Machine.change(mut m: Machine, p: Program, n: u64, scope: u64) -> Val fails { Halt } {
+    let x: view Node = p.nodes[n]
+    let t: view Node = p.nodes[x.a]
+    let holder: Val = .Undef
+    let key: Val = .Undef
+    let old: Val = .Undef
+    match t.kind {
+        .Name => { old = m.read_name(scope, t.a)? }
+        .Member => { holder = m.eval(p, t.a, scope)?; key = .Str(t.b); old = m.get(holder, t.b)? }
+        .Index => { holder = m.eval(p, t.a, scope)?; key = m.eval(p, t.b, scope)?; old = m.get_at(holder, key)? }
+        _ => fail m.wrong("Invalid assignment target"),
+    }
+    let new: Val = .Undef
+    let answer: Val = .Undef
+    if x.kind == .Update {
+        let was = m.to_num(old)?
+        new = .Num(if x.op == .Add { was + 1.0 } else { was - 1.0 })
+        answer = if x.flag { new } else { .Num(was) }
+    } else {
+        if x.kind == .SetIf {
+            let keep = match x.op { .And => !m.truth(old), .Or => m.truth(old), _ => !(old is .Undef || old is .Null) }
+            if keep { return old }
+            new = m.eval(p, x.b, scope)?
+        } else { let b = m.eval(p, x.b, scope)?; new = m.combine(x.op, old, b)? }
+        answer = new
+    }
+    if t.kind == .Name { m.write_name(scope, t.a, new)? } else { m.set_at(holder, key, new)? }
+    answer
+}
+
+// ── Calls ────────────────────────────────────────────────────────────────────
+
+pub fn Machine.call_node(mut m: Machine, p: Program, n: u64, scope: u64) -> Val fails { Halt } {
+    let x: view Node = p.nodes[n]
+    let c: view Node = p.nodes[x.a]
+    let this: Val = .Undef
+    let f: Val = .Undef
+    if c.kind == .Member || c.kind == .Index {
+        this = m.eval(p, c.a, scope)?
+        if (c.flag && (this is .Undef || this is .Null)) || (this is .Unset && chained(p, c.a)) { return .Unset }
+        // Methods the machine brings along are run without making a value of them first.
+        if c.kind == .Member {
+            let family: Option<Family> = match this {
+                .Str(_) => .Some(.Text),
+                .Obj(id) => if m.objects[id].class == .Array && m.objects[id].names.is_empty() { .Some(.Array) } else if m.objects[id].class == .Space { .Some(m.objects[id].family) } else { .None },
+                _ => .None,
+            }
+            if family is .Some(fam) { if has_native(fam, m.text(c.b)) {
+                let name = m.word(c.b)
+                let args = m.values(p, x.list, scope)?
+                return m.run_native(p, fam, name, this, move args)?
+            } }
+            f = m.get(this, c.b)?
+        } else { let k = m.eval(p, c.b, scope)?; f = m.get_at(this, k)? }
+    } else {
+        f = m.eval(p, x.a, scope)?
+        if f is .Unset && chained(p, x.a) { return .Unset }
+    }
+    if x.flag && (f is .Undef || f is .Null) { return .Unset }
+    if !(f is .Obj(_)) {
+        let what = m.called(p, x.a)
+        fail m.wrong("$what is not a function")
+    }
+    let args = m.values(p, x.list, scope)?
+    m.call(p, f, this, move args)?
+}
+
+/// The words of the source that name what was called.
+pub fn Machine.called(m: Machine, p: Program, n: u64) -> str {
+    let x: view Node = p.nodes[n]
+    match x.kind { .Name => m.word(x.a), .Member => "${m.called(p, x.a)}.${m.text(x.b)}", .Index => "${m.called(p, x.a)}[...]", .Call => "${m.called(p, x.a)}(...)", _ => "(intermediate value)" }
+}
+
+pub fn Machine.call(mut m: Machine, p: Program, f: Val, this: Val, move args: Vec<Val>) -> Val fails { Halt } {
+    let .Obj(id) = f else { let t = "${m.type_of(f)} is not a function"; fail m.wrong(t) }
+    let class = m.objects[id].class
+    if class == .Native { let family = m.objects[id].family; let name = m.word(m.objects[id].node); return m.run_native(p, family, name, this, move args)? }
+    if class == .Bound {
+        let all: Vec<Val> = []
+        for i in 2..m.objects[id].items.len() { all.push(m.objects[id].items[i]) }
+        for a in args { all.push(a) }
+        let target = m.objects[id].items[0]
+        let own = m.objects[id].items[1]
+        return m.call(p, target, own, move all)?
+    }
+    if class != .Func { fail m.wrong("object is not a function") }
+    m.deep += 1
+    if m.deep > 150 { fail m.throw("RangeError", "Maximum call stack size exceeded") }
+    let x: view Node = p.nodes[m.objects[id].node]
+    let made = m.made
+    let s = m.enter(m.objects[id].scope)
+    if !x.flag { m.declare(s, A_THIS, this, false); if p.has_arguments { let list = m.array(args.clone()); m.declare(s, A_ARGUMENTS, list, false) } }
+    for i in 0..x.list.len() {
+        let one: view Node = p.nodes[x.list[i]]
+        if one.kind == .Spread {
+            let rest: Vec<Val> = []
+            for j in i..args.len() { rest.push(args[j]) }
+            let list = m.array(move rest)
+            m.bind(p, one.a, list, s, .Fresh)?
+        } else {
+            let v = arg(args, i)
+            if one.kind == .Name { m.declare(s, one.a, v, false) } else { m.bind(p, x.list[i], v, s, .Fresh)? }
+        }
+    }
+    if x.c != NONE { for name in p.nodes[x.c].list { let (at, _) = m.seek(s, name); if at != s { m.declare(s, name, .Undef, false) } } }
+    let flow = m.block(p, x.b, s)?
+    m.leave(s, made)
+    m.deep -= 1
+    if flow == .Return { m.result } else { .Undef }
+}
+
+pub fn Machine.new_node(mut m: Machine, p: Program, n: u64, scope: u64) -> Val fails { Halt } {
+    let x: view Node = p.nodes[n]
+    let f = m.eval(p, x.a, scope)?
+    let args = m.values(p, x.list, scope)?
+    let .Obj(id) = f else { let what = m.called(p, x.a); fail m.wrong("$what is not a constructor") }
+    if m.objects[id].class == .Func && !p.nodes[m.objects[id].node].flag {
+        let proto = m.own(id, A_PROTOTYPE) ?? .Undef
+        let made = m.make(Object { class: .Plain, proto: match proto { .Obj(x) => x, _ => NONE } })
+        let got = m.call(p, f, made, move args)?
+        return if got is .Obj(_) { got } else { made }
+    }
+    if m.objects[id].class == .Native && m.objects[id].family == .Global {
+        let name = m.word(m.objects[id].node)
+        if m.construct(p, name, move args)? is .Some(v) { return v }
+    }
+    let what = m.called(p, x.a)
+    fail m.wrong("$what is not a constructor")
+}
+
+pub fn Machine.pattern(mut m: Machine, source: str, flags: str) -> Val fails { Halt } {
+    let read = try Pattern.read(source, flags)
+    match move read {
+        .Ok(p) => {
+            m.patterns.push(p)
+            let a = m.texts.atom(source)
+            let b = m.texts.atom(flags)
+            m.make(Object { class: .Regex, node: b, scope: m.patterns.len() - 1, items: [.Str(a), .Num(0.0)] })
+        }
+        .Err(e) => { let t = e.message.clone(); fail m.throw("SyntaxError", t) }
+    }
+}

@@ -1,0 +1,936 @@
+/// The parts of the payment settings that are more than single lines: Creem's products, Waffo's ways to pay and the shop in Waffo Pancake.
+namespace console
+
+priv fn hook_box(kind: str, mut v: web.View<Msg>) {
+    box(mut v, "rounded-md bg-blue-50 p-4 text-sm text-blue-900 dark:bg-blue-950 dark:text-blue-100") { v =>
+        leaf(mut v, "p", "mb-2 font-medium", "Webhook Configuration:")
+        v.ul { v =>
+            v.class("list-inside list-disc space-y-1")
+            if kind == "creem" {
+                v.li { v =>
+                    v.text("Webhook URL:")
+                    v.text(" ")
+                    leaf(mut v, "code", HOOK_CODE, "<ServerAddress>/api/creem/webhook")
+                }
+                leaf(mut v, "li", "", "Configure in your Creem dashboard")
+            } else {
+                v.li { v =>
+                    v.text("Webhook URL (Test):")
+                    v.text(" ")
+                    leaf(mut v, "code", HOOK_CODE, "<ServerAddress>/api/waffo-pancake/webhook/test")
+                }
+                v.li { v =>
+                    v.text("Webhook URL (Production):")
+                    v.text(" ")
+                    leaf(mut v, "code", HOOK_CODE, "<ServerAddress>/api/waffo-pancake/webhook/prod")
+                }
+                leaf(mut v, "li", "", "Register each URL into the matching Test Mode / Production Mode webhook slot in the Pancake dashboard. Separate endpoints prevent test traffic from accidentally crediting production accounts.")
+                v.li { v =>
+                    v.text("Configure at:")
+                    v.text(" ")
+                    v.a("https://pancake.waffo.ai/merchant/dashboard") { v =>
+                        v.class("underline hover:no-underline")
+                        v.attr("target", "_blank")
+                        v.attr("rel", "noreferrer")
+                        v.text("Waffo Pancake Dashboard")
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_gate_part(s: State, item: Item, i: u64, mut v: web.View<Msg>) {
+    match item.key {
+        "creem-hook" => {
+            hook_box("creem", mut v)
+        }
+        "pancake-hook" => {
+            box(mut v, "lg:col-span-2") { v =>
+                hook_box("pancake", mut v)
+            }
+        }
+        "waffo-note" => {
+            v.div { v =>
+                v.class(ALERT_PLAIN)
+                v.attr("data-slot", "alert")
+                v.attr("role", "alert")
+                v.div { v =>
+                    v.class(PLAN_ALERT_TEXT)
+                    v.attr("data-slot", "alert-description")
+                    v.text("Obtain the API key, merchant ID, and RSA key pair from the Waffo dashboard, and configure the callback URL.")
+                }
+            }
+        }
+        "CreemProducts" => {
+            creem_products_box(s, item, i, mut v)
+        }
+        "WaffoPayMethods" => {
+            waffo_ways_box(s, i, mut v)
+        }
+        "WaffoPancakeStoreID" => {
+            pancake_box(s, mut v)
+        }
+        "model_deployment.ionet.api_key" => {
+            draw_rig_key(s, i, mut v)
+        }
+        _ => {},
+    }
+}
+
+priv fn gate_empty(text: str, class: str, mut v: web.View<Msg>) {
+    leaf(mut v, "div", class, text)
+}
+
+/// The buttons of one line: change it, and a menu with Delete.
+priv fn gate_buttons(n: u64, mut v: web.View<Msg>) {
+    box(mut v, "flex justify-end gap-1") { v =>
+        v.button { v =>
+            v.class(GATE_ACT)
+            v.attr("type", "button")
+            v.attr("data-slot", "button")
+            v.attr("aria-label", "Edit")
+            v.on_click(.GateEdit(n.to_i64()))
+            icon(mut v, "pencil", "24", "")
+        }
+        v.button { v =>
+            v.class(GATE_ACT)
+            v.attr("type", "button")
+            v.attr("id", "menu-gate-$n")
+            v.attr("data-slot", "dropdown-menu-trigger")
+            v.attr("aria-label", "Open menu")
+            v.attr("aria-haspopup", "menu")
+            v.on_click(.OpenMenu(.GateRow(n)))
+            icon(mut v, "ellipsis", "24", "")
+        }
+    }
+}
+
+pub fn draw_gate_menu(s: State, n: u64, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("isolate z-50 outline-none")
+        v.attr("style", s.popup_style(true, false))
+        v.div { v =>
+            v.class(MENU_SMALL)
+            v.attr("role", "menu")
+            if true { v.attr("data-open", "") }
+            v.attr("data-side", "bottom")
+            v.attr("data-slot", "dropdown-menu-content")
+            v.div { v =>
+                v.class(MENU_ITEM)
+                v.attr("role", "menuitem")
+                v.attr("tabindex", "-1")
+                v.attr("data-slot", "dropdown-menu-item")
+                v.attr("data-variant", "destructive")
+                v.on_click(.GateDrop(n))
+                v.text("Delete")
+            }
+        }
+    }
+}
+
+// ── Creem ────────────────────────────────────────────────────────────────────
+
+priv fn creem_products_box(s: State, item: Item, i: u64, mut v: web.View<Msg>) {
+    let all = creem_of(s.option_text(i))
+    let word = s.gates.find.trim().lower()
+    v.div { v =>
+        v.class("grid gap-2")
+        v.attr("data-slot", "form-item")
+        box(mut v, "mb-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between") { v =>
+            v.label { v =>
+                v.class(LABEL)
+                v.attr("data-slot", "form-label")
+                v.text("Products")
+            }
+            v.button { v =>
+                v.class("$BTN_SMALL w-full sm:w-auto")
+                v.attr("type", "button")
+                v.attr("id", "creem-json")
+                v.attr("data-slot", "button")
+                v.on_click(.GateJson)
+                if s.gates.json {
+                    icon(mut v, "eye", "24", "mr-2 h-3 w-3")
+                    v.text("Visual Editor")
+                } else {
+                    icon(mut v, "code-xml", "24", "mr-2 h-3 w-3")
+                    v.text("JSON Editor")
+                }
+            }
+        }
+        if s.gates.json {
+            json_editor(s, Item { part: .Json, key: item.key.clone(), rows: 1 }, i, s.option_text(i), mut v)
+        } else {
+            box(mut v, "space-y-4") { v =>
+                box(mut v, "flex flex-col gap-3 sm:flex-row sm:items-center") { v =>
+                    box(mut v, "relative flex-1") { v =>
+                        icon(mut v, "search", "24", "text-muted-foreground absolute top-2.5 left-2.5 h-4 w-4")
+                        v.input { v =>
+                            v.class("$INPUT pl-9")
+                            v.attr("id", "creem-find")
+                            v.attr("type", "text")
+                            v.attr("autocomplete", "off")
+                            v.attr("data-slot", "input")
+                            v.attr("placeholder", "Search products...")
+                            v.prop_str("value", s.gates.find)
+                            v.on_input(.Type(.GateFind))
+                        }
+                    }
+                    v.button { v =>
+                        v.class("$BTN_PRIMARY flex-1 sm:flex-none")
+                        v.attr("type", "button")
+                        v.attr("id", "creem-add")
+                        v.attr("data-slot", "button")
+                        v.on_click(.GateEdit(-1))
+                        icon(mut v, "plus", "24", "h-4 w-4 sm:mr-2")
+                        leaf(mut v, "span", "sm:inline", "Add product")
+                    }
+                }
+                let shown: Vec<u64> = []
+                for n in 0..all.len() {
+                    if word.is_empty() || all[n].name.lower().contains(word) || all[n].id.lower().contains(word) {
+                        shown.push(n)
+                    }
+                }
+                if shown.is_empty() {
+                    gate_empty(if word.is_empty() { "No products configured. Click \"Add product\" to get started." } else { "No products match your search" }, "text-muted-foreground rounded-lg border border-dashed p-8 text-center text-sm", mut v)
+                } else {
+                    box(mut v, "rounded-md border") { v =>
+                        box(mut v, "hidden rounded-none border-0 md:block") { v =>
+                            v.div { v =>
+                                v.class("relative w-full overflow-x-auto")
+                                v.attr("data-slot", "table-container")
+                                v.table { v =>
+                                    v.class(TABLE)
+                                    v.attr("data-slot", "table")
+                                    v.thead { v =>
+                                        v.class("[&_tr]:border-b")
+                                        v.attr("data-slot", "table-header")
+                                        v.tr { v =>
+                                            v.class(HEAD_ROW)
+                                            v.attr("data-slot", "table-row")
+                                            for label in ["Name", "Product ID", "Price", "Quota"] {
+                                                v.th { v =>
+                                                    v.class(GATE_HEAD)
+                                                    v.attr("data-slot", "table-head")
+                                                    v.text(label)
+                                                }
+                                            }
+                                            v.th { v =>
+                                                v.class("$GATE_HEAD text-right")
+                                                v.attr("data-slot", "table-head")
+                                                v.text("Actions")
+                                            }
+                                        }
+                                    }
+                                    v.tbody { v =>
+                                        v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+                                        v.attr("data-slot", "table-body")
+                                        for n in shown {
+                                            let p = all[n]
+                                            v.tr { v =>
+                                                v.class(HEAD_ROW)
+                                                v.attr("data-slot", "table-row")
+                                                v.attr("translate", "no")
+                                                v.td { v =>
+                                                    v.class("p-2 align-middle whitespace-nowrap font-medium")
+                                                    v.attr("data-slot", "table-cell")
+                                                    v.text(p.name)
+                                                }
+                                                v.td { v =>
+                                                    v.class("p-2 align-middle whitespace-nowrap")
+                                                    v.attr("data-slot", "table-cell")
+                                                    leaf(mut v, "code", "bg-muted rounded px-1.5 py-0.5 text-sm", p.id)
+                                                }
+                                                v.td { v =>
+                                                    v.class("p-2 align-middle whitespace-nowrap")
+                                                    v.attr("data-slot", "table-cell")
+                                                    leaf(mut v, "span", "font-mono text-sm", p.cost())
+                                                }
+                                                v.td { v =>
+                                                    v.class("p-2 align-middle whitespace-nowrap")
+                                                    v.attr("data-slot", "table-cell")
+                                                    leaf(mut v, "span", "font-mono text-sm", short_quota(p.quota))
+                                                }
+                                                v.td { v =>
+                                                    v.class("p-2 align-middle whitespace-nowrap text-right")
+                                                    v.attr("data-slot", "table-cell")
+                                                    gate_buttons(n, mut v)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        box(mut v, "divide-y md:hidden") { v =>
+                            for n in shown {
+                                let p = all[n]
+                                box(mut v, "p-4") { v =>
+                                    box(mut v, "mb-3 flex items-start justify-between") { v =>
+                                        box(mut v, "flex-1") { v =>
+                                            v.div { v =>
+                                                v.class("mb-1 font-medium")
+                                                v.attr("translate", "no")
+                                                v.text(p.name)
+                                            }
+                                            v.code { v =>
+                                                v.class("bg-muted rounded px-1.5 py-0.5 text-xs")
+                                                v.attr("translate", "no")
+                                                v.text(p.id)
+                                            }
+                                        }
+                                        box(mut v, "flex gap-1") { v =>
+                                            v.button { v =>
+                                                v.class(BTN_SMALL_GHOST)
+                                                v.attr("type", "button")
+                                                v.attr("data-slot", "button")
+                                                v.attr("aria-label", "Edit")
+                                                v.on_click(.GateEdit(n.to_i64()))
+                                                icon(mut v, "pencil", "24", "h-4 w-4")
+                                            }
+                                            v.button { v =>
+                                                v.class(BTN_SMALL_GHOST)
+                                                v.attr("type", "button")
+                                                v.attr("data-slot", "button")
+                                                v.attr("aria-label", "Delete")
+                                                v.on_click(.GateDrop(n))
+                                                icon(mut v, "trash2", "24", "h-4 w-4")
+                                            }
+                                        }
+                                    }
+                                    box(mut v, "space-y-2 text-sm") { v =>
+                                        box(mut v, "flex items-center gap-2") { v =>
+                                            leaf(mut v, "span", "text-muted-foreground min-w-16", "${s.tr("Price")}:")
+                                            leaf(mut v, "span", "font-mono", p.cost())
+                                        }
+                                        box(mut v, "flex items-center gap-2") { v =>
+                                            leaf(mut v, "span", "text-muted-foreground min-w-16", "${s.tr("Quota")}:")
+                                            leaf(mut v, "span", "font-mono", short_quota(p.quota))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        v.p { v =>
+            v.class("text-muted-foreground text-sm")
+            v.attr("data-slot", "form-description")
+            v.text("Configure Creem products. Provide a JSON array.")
+        }
+    }
+}
+
+priv fn gate_line(s: State, n: u32, label: str, hint: str, kind: str, off: bool, problem: str, help: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("grid gap-2")
+        v.attr("data-slot", "form-item")
+        v.label { v =>
+            v.class(LABEL)
+            v.attr("data-slot", "form-label")
+            v.attr("for", "gate-$n")
+            v.text(label)
+        }
+        v.input { v =>
+            v.class(INPUT)
+            v.attr("id", "gate-$n")
+            v.attr("type", kind)
+            v.attr("step", "any")
+            v.attr("autocomplete", "off")
+            v.attr("data-slot", "form-control")
+            v.disabled(off)
+            v.attr("aria-label", label)
+            v.attr("aria-invalid", if problem.is_empty() { "false" } else { "true" })
+            v.attr("placeholder", hint)
+            v.prop_str("value", s.gates.part(n.to_u64()))
+            v.on_input(.Type(.GatePart(n)))
+        }
+        if !help.is_empty() {
+            v.p { v =>
+                v.class("text-muted-foreground text-sm")
+                v.attr("data-slot", "form-description")
+                v.text(help)
+            }
+        }
+        if !problem.is_empty() {
+            v.p { v =>
+                v.class("text-destructive text-sm")
+                v.attr("data-slot", "form-message")
+                v.text(problem)
+            }
+        }
+    }
+}
+
+pub fn draw_creem_form(s: State, mut v: web.View<Msg>) {
+    let g = s.gates
+    let old = g.at >= 0
+    let title = if old { "Edit product" } else { "Add product" }
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.form { v =>
+        v.class(GATE_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", title)
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--dialog-content-height: auto;")
+        v.on_submit(.GateKeep)
+        dialog_head("", title, "Configure a Creem product for user recharge options.", mut v)
+        box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+            box(mut v, DIALOG_BODY_WIDE) { v =>
+                box(mut v, "space-y-4") { v =>
+                    gate_line(s, 0, "Product Name", "e.g., Basic Package", "text", false, g.creem_problem(0), "Display name shown to users.", mut v)
+                    gate_line(s, 1, "Product ID", "e.g., prod_xxx", "text", old, g.creem_problem(1), "Creem product ID from your Creem dashboard.", mut v)
+                    box(mut v, "grid gap-4 sm:grid-cols-2") { v =>
+                        v.div { v =>
+                            v.class("grid gap-2")
+                            v.attr("data-slot", "form-item")
+                            v.label { v =>
+                                v.class(LABEL)
+                                v.attr("data-slot", "form-label")
+                                v.attr("for", "menu-creem-money")
+                                v.text("Currency")
+                            }
+                            v.button { v =>
+                                v.class(SELECT_FIT)
+                                v.attr("type", "button")
+                                v.attr("id", "menu-creem-money")
+                                v.attr("role", "combobox")
+                                v.attr("aria-label", "Currency")
+                                v.attr("data-slot", "form-control")
+                                v.attr("data-size", "default")
+                                v.on_click(.OpenMenu(.CreemMoney))
+                                v.span { v =>
+                                    v.class("flex flex-1 text-left")
+                                    v.attr("data-slot", "select-value")
+                                    v.text(if g.part(2) == "EUR" { CREEM_MONEY[1].1 } else { CREEM_MONEY[0].1 })
+                                }
+                                icon(mut v, "caret", "24", "text-muted-foreground pointer-events-none size-4")
+                            }
+                        }
+                        gate_line(s, 3, "Price", "10.00", "number", false, g.creem_problem(3), "", mut v)
+                    }
+                    gate_line(s, 4, "Quota", "e.g., 500000", "number", false, g.creem_problem(4), "Amount of quota to credit to user account.", mut v)
+                }
+            }
+        }
+        v.div { v =>
+            v.class(DIALOG_BAR)
+            v.attr("data-slot", "dialog-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.on_click(.CloseDialog)
+                v.text("Cancel")
+            }
+            v.button { v =>
+                v.class(BTN_PRIMARY)
+                v.attr("type", "submit")
+                v.attr("id", "gate-keep")
+                v.attr("data-slot", "button")
+                v.text(if old { "Update" } else { "Add" })
+            }
+        }
+        v.button { v =>
+            v.class(DIALOG_X)
+            v.attr("type", "button")
+            v.attr("data-slot", "dialog-close")
+            v.on_click(.CloseDialog)
+            icon(mut v, "close", "24", "")
+            leaf(mut v, "span", "sr-only", "Close")
+        }
+    }
+}
+
+pub fn draw_gate_choices(s: State, mut v: web.View<Msg>) {
+    let g = s.gates
+    v.div { v =>
+        v.class("isolate z-50")
+        v.attr("style", s.popup_style(false, false))
+        if s.menu == Menu.CreemMoney {
+            v.div { v =>
+                v.class(SELECT_POPUP)
+                if true { v.attr("data-open", "") }
+                v.attr("role", "presentation")
+                v.attr("data-slot", "select-content")
+                v.attr("data-side", "bottom")
+                v.div { v =>
+                    v.class("scroll-my-1 p-1")
+                    v.attr("role", "listbox")
+                    v.attr("aria-label", "Currency")
+                    for n in 0..2u64 {
+                        select_row(.GatePick(n), CREEM_MONEY[n].1, g.part(2) == CREEM_MONEY[n].0, mut v)
+                    }
+                }
+            }
+        } else {
+            v.div { v =>
+                v.class(COMBO_POPUP)
+                if true { v.attr("data-open", "") }
+                v.attr("data-side", "bottom")
+                v.attr("data-align", "start")
+                v.attr("role", "presentation")
+                v.attr("data-slot", "combobox-content")
+                v.attr("data-chips", "true")
+                v.div { v =>
+                    v.class(COMBO_LIST)
+                    v.attr("role", "listbox")
+                    v.attr("data-slot", "combobox-list")
+                    if s.menu == Menu.Shop {
+                        for n in 0..g.shops.len() {
+                            gate_choice(n, shop_label(g.shops, g.shops[n].id), g.shops[n].id == s.gate("WaffoPancakeStoreID"), mut v)
+                        }
+                    } else {
+                        let items = g.items(s.gate("WaffoPancakeStoreID"))
+                        for n in 0..items.len() {
+                            gate_choice(n, item_label(items, items[n].id), items[n].id == s.gate("WaffoPancakeProductID"), mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn gate_choice(n: u64, label: str, on: bool, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(COMBO_ITEM)
+        v.attr("role", "option")
+        v.attr("aria-selected", if on { "true" } else { "false" })
+        v.attr("data-slot", "combobox-item")
+        v.on_click(.GatePick(n))
+        leaf(mut v, "span", "min-w-0 break-words", label)
+    }
+}
+
+// ── Waffo ────────────────────────────────────────────────────────────────────
+
+priv fn waffo_ways_box(s: State, i: u64, mut v: web.View<Msg>) {
+    let all = waffo_of(s.option_text(i))
+    box(mut v, "flex items-center justify-between") { v =>
+        leaf(mut v, "h4", "font-medium", "Payment Methods")
+        v.button { v =>
+            v.class(BTN_SMALL)
+            v.attr("type", "button")
+            v.attr("id", "waffo-add")
+            v.attr("data-slot", "button")
+            v.on_click(.GateEdit(-1))
+            icon(mut v, "plus", "24", "mr-1 h-3 w-3")
+            v.text("Add payment method")
+        }
+    }
+    box(mut v, "overflow-hidden rounded-md border") { v =>
+        v.div { v =>
+            v.class("relative w-full overflow-x-auto")
+            v.attr("data-slot", "table-container")
+            v.table { v =>
+                v.class(TABLE)
+                v.attr("data-slot", "table")
+                v.thead { v =>
+                    v.class("[&_tr]:border-b")
+                    v.attr("data-slot", "table-header")
+                    v.tr { v =>
+                        v.class(HEAD_ROW)
+                        v.attr("data-slot", "table-row")
+                        for label in ["Display name", "Icon", "Payment method type", "Payment method name"] {
+                            v.th { v =>
+                                v.class(GATE_HEAD)
+                                v.attr("data-slot", "table-head")
+                                v.text(label)
+                            }
+                        }
+                        v.th { v =>
+                            v.class("$GATE_HEAD text-right")
+                            v.attr("data-slot", "table-head")
+                            v.text("Actions")
+                        }
+                    }
+                }
+                v.tbody { v =>
+                    v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+                    v.attr("data-slot", "table-body")
+                    if all.is_empty() {
+                        v.tr { v =>
+                            v.class(HEAD_ROW)
+                            v.attr("data-slot", "table-row")
+                            v.td { v =>
+                                v.class("p-2 align-middle whitespace-nowrap h-24 text-center text-muted-foreground py-8")
+                                v.attr("data-slot", "table-cell")
+                                v.attr("colspan", "5")
+                                v.text("No payment methods configured")
+                            }
+                        }
+                    }
+                    for n in 0..all.len() {
+                        let w = all[n]
+                        v.tr { v =>
+                            v.class(HEAD_ROW)
+                            v.attr("data-slot", "table-row")
+                            v.attr("translate", "no")
+                            v.td { v =>
+                                v.class("p-2 align-middle whitespace-nowrap")
+                                v.attr("data-slot", "table-cell")
+                                v.text(w.name)
+                            }
+                            v.td { v =>
+                                v.class("p-2 align-middle whitespace-nowrap")
+                                v.attr("data-slot", "table-cell")
+                                if is_picture(w.icon) {
+                                    v.el("img") { v =>
+                                        v.class("h-6 w-6 rounded object-contain")
+                                        v.attr("src", w.icon)
+                                        v.attr("data-icon", w.icon)
+                                        v.attr("data-bw-hook", "icon")
+                                        v.attr("alt", w.name)
+                                    }
+                                } else {
+                                    leaf(mut v, "span", "text-muted-foreground", "-")
+                                }
+                            }
+                            v.td { v =>
+                                v.class("p-2 align-middle whitespace-nowrap")
+                                v.attr("data-slot", "table-cell")
+                                v.text(if w.kind.is_empty() { "-" } else { w.kind.clone() })
+                            }
+                            v.td { v =>
+                                v.class("p-2 align-middle whitespace-nowrap")
+                                v.attr("data-slot", "table-cell")
+                                v.text(if w.method.is_empty() { "-" } else { w.method.clone() })
+                            }
+                            v.td { v =>
+                                v.class("p-2 align-middle whitespace-nowrap text-right")
+                                v.attr("data-slot", "table-cell")
+                                gate_buttons(n, mut v)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether an icon can be shown as a picture: from https, from this site, or stored in the setting itself.
+pub fn is_picture(icon: str) -> bool { icon.starts_with("https://") || icon.starts_with("/") && !icon.starts_with("//") || icon.starts_with("data:image/") }
+
+priv fn tight_line(s: State, n: u32, label: str, hint: str, mut v: web.View<Msg>) {
+    box(mut v, "grid gap-1.5") { v =>
+        v.label { v =>
+            v.class(LABEL)
+            v.attr("data-slot", "label")
+            v.attr("for", "gate-$n")
+            v.text(label)
+            if n == 0 {
+                v.span { v =>
+                    v.class("text-destructive")
+                    v.attr("aria-hidden", "true")
+                    v.text("*")
+                }
+            }
+        }
+        v.input { v =>
+            v.class(INPUT)
+            v.attr("id", "gate-$n")
+            v.attr("type", "text")
+            v.attr("autocomplete", "off")
+            v.attr("data-slot", "input")
+            v.attr("placeholder", hint)
+            v.attr("aria-label", label)
+            v.prop_str("value", s.gates.part(n.to_u64()))
+            v.on_input(.Type(.GatePart(n)))
+        }
+    }
+}
+
+pub fn draw_waffo_form(s: State, mut v: web.View<Msg>) {
+    let g = s.gates
+    let title = if g.at >= 0 { "Edit payment method" } else { "Add payment method" }
+    let icon_now = g.part(1)
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.form { v =>
+        v.class(WAFFO_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", title)
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--dialog-content-height: auto;")
+        v.on_submit(.GateKeep)
+        v.div { v =>
+            v.class("flex flex-col gap-2 flex-shrink-0 text-start")
+            v.attr("data-slot", "dialog-header")
+            v.h2 { v =>
+                v.class("text-base leading-none font-medium")
+                v.attr("data-slot", "dialog-title")
+                v.text(title)
+            }
+        }
+        box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+            box(mut v, DIALOG_BODY_WIDE) { v =>
+                box(mut v, "space-y-3") { v =>
+                    tight_line(s, 0, "Display name", "", mut v)
+                    box(mut v, "grid gap-2") { v =>
+                        v.label { v =>
+                            v.class(LABEL)
+                            v.attr("data-slot", "label")
+                            v.text("Icon")
+                        }
+                        box(mut v, "flex items-center gap-3") { v =>
+                            if is_picture(icon_now) {
+                                v.el("img") { v =>
+                                    v.class("h-10 w-10 rounded border object-contain p-1")
+                                    v.attr("src", icon_now)
+                                    v.attr("data-icon", icon_now)
+                                    v.attr("data-bw-hook", "icon")
+                                    v.attr("alt", "Icon")
+                                }
+                            } else {
+                                leaf(mut v, "div", "bg-muted text-muted-foreground flex h-10 w-10 items-center justify-center rounded border text-xs", "Icon")
+                            }
+                            v.input { v =>
+                                v.class("hidden")
+                                v.attr("id", "gate-file")
+                                v.attr("type", "file")
+                                v.attr("accept", "image/png,image/jpeg,image/svg+xml,image/webp")
+                                v.attr("data-bw-hook", "picture")
+                                v.attr("aria-label", "Icon")
+                            }
+                            v.label { v =>
+                                v.class("$BTN_OUTLINE cursor-pointer")
+                                v.attr("for", "gate-file")
+                                v.attr("data-slot", "button")
+                                v.text("Upload")
+                            }
+                            if !icon_now.is_empty() {
+                                v.button { v =>
+                                    v.class(BTN_OUTLINE)
+                                    v.attr("type", "button")
+                                    v.attr("data-slot", "button")
+                                    v.on_click(.GateBare)
+                                    v.text("Clear")
+                                }
+                            }
+                        }
+                        leaf(mut v, "p", "text-muted-foreground text-xs", "Supports PNG, JPG, SVG, or WebP. Recommended size: 128×128 or smaller.")
+                    }
+                    tight_line(s, 2, "Payment method type", "CREDITCARD,DEBITCARD", mut v)
+                    tight_line(s, 3, "Payment method name", "", mut v)
+                }
+            }
+        }
+        v.div { v =>
+            v.class(DIALOG_BAR)
+            v.attr("data-slot", "dialog-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.on_click(.CloseDialog)
+                v.text("Cancel")
+            }
+            v.button { v =>
+                v.class(BTN_PRIMARY)
+                v.attr("type", "submit")
+                v.attr("id", "gate-keep")
+                v.attr("data-slot", "button")
+                v.text("Confirm")
+            }
+        }
+        v.button { v =>
+            v.class(DIALOG_X)
+            v.attr("type", "button")
+            v.attr("data-slot", "dialog-close")
+            v.on_click(.CloseDialog)
+            icon(mut v, "close", "24", "")
+            leaf(mut v, "span", "sr-only", "Close")
+        }
+    }
+}
+
+// ── Waffo Pancake ────────────────────────────────────────────────────────────
+
+priv fn pancake_box(s: State, mut v: web.View<Msg>) {
+    let g = s.gates
+    let ready = s.pancake_ready()
+    let shop = s.gate("WaffoPancakeStoreID")
+    let product = s.gate("WaffoPancakeProductID")
+    let bound_shop = s.saved_gate("WaffoPancakeStoreID")
+    let bound_product = s.saved_gate("WaffoPancakeProductID")
+    let stuck = g.making || g.looking || !ready
+    box(mut v, "space-y-4 pt-2 lg:col-span-2") { v =>
+        box(mut v, "") { v =>
+            leaf(mut v, "h4", "font-medium", "Bind a Pancake store + product")
+            v.p { v =>
+                v.class("text-muted-foreground text-xs")
+                v.attr("id", "pancake-state")
+                v.text(if !ready { "Fill in the credentials above to begin." } else if g.looking { "Verifying credentials and pulling stores from your Pancake account..." } else if !g.shops.is_empty() { "Mint a fresh pair below — or pick an existing one further down. Click Save when ready." } else { "No stores on this merchant yet. Set a return URL and click Create to mint your first pair." })
+            }
+        }
+        box(mut v, "rounded-md border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-100") { v =>
+            leaf(mut v, "p", "mb-1 font-medium", "Why only one store + product?")
+            v.ul { v =>
+                v.class("list-inside list-disc space-y-1")
+                leaf(mut v, "li", "", "The bound Store is the parent container for every Pancake product new-api creates from this admin — both the wallet top-up product and any subscription-plan products. One store is enough; pin a different one only if you genuinely run separate Pancake catalogs.")
+                leaf(mut v, "li", "", "The bound Product powers wallet top-ups: when a user enters any amount, new-api runs the checkout against this single Pancake product and overrides the price per session — no need to pre-create $$1 / $$5 / $$10 SKUs.")
+                leaf(mut v, "li", "", "Subscription plans do NOT use the bound Product — each plan has its own dedicated Pancake product, set in the Subscriptions admin (or auto-minted via the \"+ Create\" button there).")
+            }
+        }
+        box(mut v, "space-y-1.5") { v =>
+            v.label { v =>
+                v.class(LABEL)
+                v.attr("data-slot", "label")
+                v.attr("for", "pancake-return")
+                v.text("Payment return URL")
+            }
+            box(mut v, "flex gap-2") { v =>
+                let at = s.option_place("WaffoPancakeReturnURL")
+                v.input { v =>
+                    v.class("$INPUT flex-1")
+                    v.attr("id", "pancake-return")
+                    v.attr("type", "text")
+                    v.attr("autocomplete", "off")
+                    v.attr("data-slot", "input")
+                    v.attr("placeholder", "https://example.com/wallet")
+                    v.prop_str("value", s.option_text(at))
+                    v.on_input(.Type(.Option(at)))
+                }
+                v.button { v =>
+                    v.class(BTN_OUTLINE)
+                    v.attr("type", "button")
+                    v.attr("id", "pancake-make")
+                    v.attr("data-slot", "button")
+                    v.disabled(stuck)
+                    v.on_click(.PancakeMake(false))
+                    v.text(if g.making { s.tr("Creating...") } else { "+ ${s.tr("Create")} new-api-store + new-api-charge-product" })
+                }
+            }
+            leaf(mut v, "p", "text-muted-foreground text-xs", "Used as SuccessURL on the new product. You'll be prompted to confirm if left blank.")
+        }
+        if !g.shops.is_empty() {
+            box(mut v, "relative flex items-center py-1") { v =>
+                leaf(mut v, "div", "flex-1 border-t", "")
+                leaf(mut v, "span", "text-muted-foreground px-3 text-[10px] font-medium tracking-[0.2em] uppercase", "or pick existing")
+                leaf(mut v, "div", "flex-1 border-t", "")
+            }
+            box(mut v, "grid grid-cols-2 gap-3") { v =>
+                box(mut v, "grid gap-1.5") { v =>
+                    v.label { v =>
+                        v.class(LABEL)
+                        v.attr("data-slot", "label")
+                        v.text("Store")
+                    }
+                    combo_box("menu-shop", "Store", shop_label(g.shops, shop), "Select a store", .Shop, false, mut v)
+                }
+                box(mut v, "grid gap-1.5") { v =>
+                    v.label { v =>
+                        v.class(LABEL)
+                        v.attr("data-slot", "label")
+                        v.text("Product")
+                    }
+                    let items = g.items(shop)
+                    combo_box("menu-shop-item", "Product", item_label(items, product), "Select a product", .ShopItem, items.is_empty(), mut v)
+                }
+            }
+        }
+        box(mut v, "flex items-center gap-3") { v =>
+            if !bound_shop.is_empty() || !bound_product.is_empty() {
+                box(mut v, "text-muted-foreground flex flex-wrap gap-x-3 gap-y-1 text-xs") { v =>
+                    if !bound_shop.is_empty() {
+                        span(mut v, "") { v =>
+                            v.text("Bound store:")
+                            v.text(" ")
+                            v.code { v =>
+                                v.class("bg-muted rounded px-1 py-0.5")
+                                v.attr("translate", "no")
+                                v.text(bound_shop)
+                            }
+                        }
+                    }
+                    if !bound_product.is_empty() {
+                        span(mut v, "") { v =>
+                            v.text("Bound product:")
+                            v.text(" ")
+                            v.code { v =>
+                                v.class("bg-muted rounded px-1 py-0.5")
+                                v.attr("translate", "no")
+                                v.text(bound_product)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_pancake_bare(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "alert-dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "alertdialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Create")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "alert-dialog-content")
+        v.attr("data-size", "default")
+        v.div { v =>
+            v.class(DIALOG_HEAD)
+            v.attr("data-slot", "alert-dialog-header")
+            v.h2 { v =>
+                v.class(DIALOG_TITLE)
+                v.attr("data-slot", "alert-dialog-title")
+                v.text("Create")
+            }
+            v.div { v =>
+                v.class(DIALOG_TEXT)
+                v.attr("data-slot", "alert-dialog-description")
+                v.text("Payment return URL is empty. Create the product without a SuccessURL redirect?")
+            }
+        }
+        v.div { v =>
+            v.class(DIALOG_FOOT)
+            v.attr("data-slot", "alert-dialog-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "alert-dialog-cancel")
+                v.on_click(.CloseDialog)
+                v.text("Cancel")
+            }
+            v.button { v =>
+                v.class(BTN_PRIMARY)
+                v.attr("type", "button")
+                v.attr("id", "confirm-delete")
+                v.attr("data-slot", "button")
+                v.on_click(.PancakeMake(true))
+                v.text("Confirm")
+            }
+        }
+    }
+}

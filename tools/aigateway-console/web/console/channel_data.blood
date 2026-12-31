@@ -1,0 +1,460 @@
+/// What the page "Channels" remembers beside its list: the open tool, models fetched from a provider, and tests.
+namespace console
+
+/// What the buttons of the channel tools do.
+@derive(Copy, Eq, Show)
+pub enum Tool {
+    /// Filters: a kind of provider or -1, and a group by its place in `State.groups`, 0 for all.
+    Kind(i64)
+    Group(u64)
+    TestAll
+    WeighAll
+    /// The dialogs about one channel.
+    Balance(i64)
+    Copy(i64)
+    Fetch(i64)
+    Test(i64)
+    Weigh
+    /// The state of a vLLM or SGLang server: open it, ask again, by itself every five seconds, and as a file.
+    Look(i64)
+    LookAgain
+    LookAuto
+    LookSave
+    KeepUsed
+    MakeCopy
+    /// Models for the open form.
+    FetchForm
+    Refetch
+    Tab(u32)
+    Fold(u64)
+    Shelf(u64)
+    /// A shelf and a place on it.
+    Model(u64, u64)
+    /// Everything the search matches.
+    Matching
+    SaveModels
+    /// The test dialog: an endpoint, a model by its place in the list, and pages of them.
+    End(u32)
+    Stream
+    One(u64)
+    Mark(u64)
+    MarkAll
+    Unmark
+    Every
+    Stop
+    Good
+    CopyMarked
+    AskDrop
+    Why(u64)
+    CopyWhy
+    HideWhy
+    Page(i64)
+    Size(i64)
+}
+
+pub struct ChannelDesk {
+    pub kind: i64 = -1
+    pub group: str = ""
+    /// How many channels there are of each kind.
+    pub counts: Map<str, i64> = Map.new()
+    /// The channel the open dialog is about.
+    pub of: ChannelRow = ChannelRow {}
+    pub weighing: bool = false
+    pub suffix: str = "_copy"
+    pub reset: bool = true
+    pub pick: Pick = Pick {}
+    pub trial: Trial = Trial {}
+    /// The balance update being watched, how far it was, and the number of the timer that looks again.
+    pub task: str = ""
+    pub seen: i64 = 0
+    pub turn: u32 = 0
+}
+
+/// The columns of the table that can be hidden, as the original lists them. Two start hidden.
+pub const CHANNEL_COLUMNS: [str; 12] = ["ID", "Name", "Type", "Status", "Models", "Groups", "Tag", "Priority", "Weight", "Used / Remaining", "Response", "Last Tested"]
+
+@derive(std.Json)
+pub struct WeighReply { pub data: WeighNews = WeighNews {} }
+
+@derive(std.Json)
+pub struct WeighNews { pub started: bool = false, pub task_id: str = "", pub status: str = "", pub state: Option<WeighState> = .None }
+
+@derive(std.Json)
+pub struct WeighState { pub processed: i64 = 0 }
+
+@derive(std.Json)
+pub struct BalanceReply { pub balance: f64 = 0.0 }
+
+@derive(std.Json)
+pub struct FixReply { pub data: Fixed = Fixed {} }
+
+@derive(std.Json)
+pub struct Fixed { pub success: i64 = 0, pub fails: i64 = 0 }
+
+@derive(std.Json)
+pub struct ListReply { pub data: Vec<str> = [] }
+
+/// The kinds of provider in use, by name.
+pub fn ChannelDesk.kinds(d: ChannelDesk) -> Vec<(str, i64, i64)> {
+    let out: Vec<(str, i64, i64)> = []
+    for (key, n) in d.counts.entries() {
+        let kind = std.num.parse_i64(key) ?? continue
+        let name = provider_name(kind)
+        let at = 0
+        while at < out.len() && out[at].0 < name { at += 1 }
+        let _ = try out.insert(at, (name, kind, n))
+    }
+    out
+}
+
+pub fn ChannelDesk.count(d: ChannelDesk) -> i64 {
+    let n: i64 = 0
+    for (_, one) in d.counts.entries() { n += one }
+    n
+}
+
+/// Kinds of provider that can be asked for their models.
+pub fn lists_models(kind: i64) -> bool {
+    match kind {
+        1 | 4 | 14 | 17 | 20 | 23 | 24 | 25 | 26 | 27 | 31 | 34 | 35 | 40 | 42 | 43 | 45 | 47 | 48 | 59 | 60 | 64 => true,
+        _ => false,
+    }
+}
+
+// ── Makers of models ─────────────────────────────────────────────────────────
+
+/// The makers in the order they are looked for, with parts of model names. The order matters: 360gpt comes
+/// before GPT, and NVIDIA's Nemotron before Llama.
+priv const MAKERS: [(str, str); 39] = [
+    ("360 AI", "360gpt 360zhinao"),
+    ("Perplexity", "perplexity sonar-"),
+    ("NVIDIA", "nvidia/ nvidia. nemotron nv-embed nv-rerank riva- parakeet- canary- nemoretriever"),
+    ("Cloudflare", "clef"),
+    ("OpenAI", "openai/ openai. gpt- chatgpt- codex- dall-e- whisper- omni-moderation- text-moderation- text-embedding-ada- text-embedding-3- text-ada- text-babbage- text-curie- davinci- babbage- computer-use-preview sora"),
+    ("Anthropic", "anthropic claude"),
+    ("Gemini", "gemini gemma learnlm imagen veo nano-banana palm-"),
+    ("xAI", "x-ai/ xai/ xai- grok"),
+    ("DeepSeek", "deepseek"),
+    ("Qwen", "qwen qwq- qvq- tongyi gte-"),
+    ("Wan", ""),
+    ("Moonshot", "moonshot kimi-"),
+    ("MiniMax", "minimax abab hailuo"),
+    ("Doubao", "doubao volcengine seedance seedream seed-1-"),
+    ("Zhipu", "zhipu zai-org thudm chatglm cogview cogvideo"),
+    ("Baidu", "baidu wenxin ernie"),
+    ("Yi", "01-ai/"),
+    ("iFlytek", "iflytek sparkdesk"),
+    ("Tencent", "tencent hunyuan"),
+    ("Baichuan", "baichuan"),
+    ("InternLM", "internlm"),
+    ("StepFun", "stepfun step-"),
+    ("MiMo", "xiaomi mimo-"),
+    ("Mistral", "mistral mixtral codestral ministral pixtral magistral"),
+    ("Meta", "meta-llama meta/ muse- llama- llama2 llama3"),
+    ("Cohere", "cohere command- c4ai-aya aya-"),
+    ("Jina", "jinaai jina-"),
+    ("BAAI", "baai/ bge-"),
+    ("Black Forest Labs", "black-forest-labs flux."),
+    ("Microsoft", "microsoft/"),
+    ("Amazon", "amazon/ amazon. nova- titan-"),
+    ("AI21 Labs", "ai21 jamba"),
+    ("Stability AI", "stabilityai stable-diffusion stable-image sdxl-"),
+    ("Nous Research", "nousresearch hermes-"),
+    ("Midjourney", "midjourney mj_ mj- swap_face"),
+    ("Kling", "kling"),
+    ("Vidu", "vidu"),
+    ("Suno", "suno"),
+    ("Jimeng", "jimeng"),
+]
+
+/// Wider parts of names, tried when nothing above fits.
+priv const WIDER: [(str, str); 5] = [
+    ("OpenAI", "text-embedding- omni-moderation dall-e whisper tts-"), ("Zhipu", "glm-"), ("Yi", "yi-"), ("iFlytek", "spark"), ("Meta", "meta-"),
+]
+
+priv fn has_any(model: str, parts: str) -> bool {
+    for p in parts.split(" ") { if !p.is_empty() && model.contains(p) { return true } }
+    false
+}
+
+/// Whether `word` starts a part of `model`, after one of `before`, and is followed by one of `after` or the end.
+/// `*` stands for anything.
+priv fn stands(model: str, word: str, before: str, after: str) -> bool {
+    let at: u64 = 0
+    while at + word.len() <= model.len() {
+        let i = (try model.find_from(word, at)).ok() ?? return false
+        let end = i + word.len()
+        let opens = i == 0 || before.contains(model[i - 1..i])
+        let closes = after == "*" || end == model.len() || after.contains(model[end..end + 1])
+        if opens && closes { return true }
+        at = i + 1
+    }
+    false
+}
+
+/// `model` without the digits right after `word`, so that `hy3-` reads as `hy-`.
+priv fn no_digits(model: str, word: str) -> str {
+    let i = (try model.find(word)).ok() ?? return model.clone()
+    let end = i + word.len()
+    while end < model.len() && "0123456789".contains(model[end..end + 1]) { end += 1 }
+    "${model[0..i + word.len()]}${model[end..model.len()]}"
+}
+
+priv fn has_shape(maker: str, m: str) -> bool {
+    let cut = "/.:"
+    match maker {
+        "OpenAI" => stands(m, "o1", cut, "-.:") || stands(m, "o3", cut, "-.:") || stands(m, "o4", cut, "-.:") || stands(m, "tts-", cut, "*"),
+        "Gemini" => stands(m, "aqa", cut, ""),
+        "Qwen" => (m.contains("text-embedding-v") && stands(no_digits(m, "text-embedding-v"), "text-embedding-v", cut, "-_.:")) || stands(m, "gui-plus", cut, "-_.:") || stands(m, "z-image", cut, "-_.:"),
+        "Wan" => stands(m, "wanx", cut, "0123456789") || stands(m, "wan", cut, "0123456789-_"),
+        "MiniMax" => m.starts_with("t2v-01") || m.starts_with("i2v-01") || m.starts_with("s2v-01"),
+        "Zhipu" => stands(m, "glm", "/._-", "-._"),
+        "Yi" => stands(m, "yi", cut, "-_"),
+        "Tencent" => stands(no_digits(m, "hy"), "hy", cut, "-_.:"),
+        "Cohere" => stands(m, "command", cut, ""),
+        "Microsoft" => stands(m, "phi", cut, "-._"),
+        _ => false,
+    }
+}
+
+/// Who makes this model, or "Other".
+pub fn maker_of(model: str) -> str {
+    let m = std.text.ascii_lower_str(model.trim())
+    for (name, parts) in MAKERS { if has_any(m, parts) || has_shape(name, m) { return name.clone() } }
+    for (name, parts) in WIDER { if has_any(m, parts) { return name.clone() } }
+    "Other"
+}
+
+test "makers of models" {
+    for (model, maker) in [
+        ("gpt-4o", "OpenAI"), ("o3-mini", "OpenAI"), ("openrouter/o1", "OpenAI"), ("360gpt-pro", "360 AI"), ("claude-sonnet-4-5", "Anthropic"), ("text-embedding-v3", "Qwen"),
+        ("text-embedding-x", "OpenAI"), ("step-tts-mini", "StepFun"), ("wan2.1-t2v", "Wan"), ("wander", "Other"), ("glm-4.5", "Zhipu"), ("hy3-t", "Tencent"), ("hyper", "Other"),
+        ("yi-large", "Yi"), ("phi-4", "Microsoft"), ("nvidia/llama-3.1-nemotron", "NVIDIA"), ("llama3.1", "Meta"), ("my-own-model", "Other"), ("command", "Cohere"),
+    ] {
+        assert maker_of(model) == maker
+    }
+}
+
+// ── Models of a provider ─────────────────────────────────────────────────────
+
+pub struct Pick {
+    pub busy: bool = false
+    /// The provider has answered.
+    pub ready: bool = false
+    pub problem: str = ""
+    /// The list is part of the channel form, not a dialog.
+    pub inside: bool = false
+    /// The models to compare with are split into new, existing and removed ones.
+    pub compares: bool = true
+    pub fetched: Vec<str> = []
+    pub had: Vec<str> = []
+    /// Models that were chosen at any time, so that a removed one can be chosen again.
+    pub seen: Vec<str> = []
+    pub picked: Vec<str> = []
+    pub word: str = ""
+    /// 0 new, 1 existing, 2 removed.
+    pub tab: u32 = 0
+    pub folded: Vec<str> = []
+}
+
+pub struct Shelf { pub name: str = "", pub models: Vec<str> = [] }
+
+/// The models of `list`, trimmed, each once.
+pub fn clean_names(list: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in list {
+        let name = one.trim()
+        if !name.is_empty() && !out.contains(name) { out.push(name.clone()) }
+    }
+    out
+}
+
+/// The models of a tab that the search matches.
+pub fn Pick.names(p: Pick, tab: u32) -> Vec<str> {
+    let word = std.text.ascii_lower_str(p.word.trim())
+    let out: Vec<str> = []
+    for one in if tab == 2 { p.seen } else { p.fetched } {
+        let fits = match tab { 0 => !p.compares || !p.had.contains(one), 1 => p.compares && p.had.contains(one), _ => !p.fetched.contains(one) }
+        if fits && std.text.ascii_lower_str(one).contains(word) { out.push(one.clone()) }
+    }
+    out
+}
+
+/// The open tab: the chosen one, or another while that one is empty.
+pub fn Pick.open_tab(p: Pick) -> u32 {
+    if !p.compares { return 0 }
+    if !p.names(p.tab).is_empty() { return p.tab }
+    if !p.names(1).is_empty() { 1 } else if !p.names(2).is_empty() { 2 } else { 0 }
+}
+
+pub fn Pick.shelves(p: Pick) -> Vec<Shelf> {
+    let tab = p.open_tab()
+    let names = p.names(tab)
+    let out: Vec<Shelf> = []
+    if tab == 2 { return [Shelf { name: "Removed", models: names }] }
+    for one in names {
+        let maker = maker_of(one)
+        let at = 0
+        while at < out.len() && (out[at].name != "Other" && (maker == "Other" || std.text.ascii_lower_str(out[at].name) < std.text.ascii_lower_str(maker))) { at += 1 }
+        if at < out.len() && out[at].name == maker {
+            out[at].models.push(one.clone())
+        } else {
+            let _ = try out.insert(at, Shelf { name: maker, models: [one.clone()] })
+        }
+    }
+    out
+}
+
+/// Nothing to choose from.
+pub fn Pick.is_bare(p: Pick) -> bool { p.fetched.is_empty() && p.names(2).is_empty() }
+
+pub fn Pick.take(mut p: Pick, list: [str]) {
+    p.fetched = clean_names(list)
+    p.ready = true
+    p.busy = false
+    p.tab = 0
+    if !p.names(0).is_empty() { return }
+    p.tab = if p.names(2).is_empty() { 1 } else { 2 }
+}
+
+/// Chooses all of `list`, or none of them when all are chosen already.
+pub fn Pick.flip(mut p: Pick, list: Vec<str>) {
+    let all = true
+    for one in list { if !p.picked.contains(one) { all = false } }
+    let left: Vec<str> = []
+    for one in p.picked { if !(all && list.contains(one)) { left.push(one.clone()) } }
+    if !all { for one in list { if !left.contains(one) { left.push(one.clone()) } } }
+    p.picked = left
+    for one in p.picked { if !p.seen.contains(one) { p.seen.push(one.clone()) } }
+}
+
+test "models to choose from" {
+    let p = Pick { had: ["gpt-4o", "old"], seen: ["gpt-4o", "old"], picked: ["gpt-4o", "old"] }
+    p.take(["gpt-4o", " o3 ", "claude-3", "o3", "zz"])
+    assert p.open_tab() == 0
+    let s = p.shelves()
+    assert s.len() == 3 && s[0].name == "Anthropic" && s[1].models.len() == 1 && s[2].name == "Other"
+    p.flip(["o3", "zz"])
+    assert p.picked.len() == 4
+    p.flip(["o3", "zz", "old"])
+    assert p.picked.len() == 1 && p.names(2).len() == 1
+    p.word = "GPT"
+    assert p.open_tab() == 1
+}
+
+// ── Tests of the models of a channel ─────────────────────────────────────────
+
+/// The endpoints a model can be tested on.
+pub const ENDS: [(str, str); 9] = [
+    ("", "Auto detect (default)"),
+    ("openai", "OpenAI (/v1/chat/completions)"),
+    ("openai-response", "OpenAI Responses (/v1/responses)"),
+    ("openai-response-compact", "OpenAI Response Compaction (/v1/responses/compact)"),
+    ("anthropic", "Anthropic (/v1/messages)"),
+    ("gemini", "Gemini (/v1beta/models/{model}:generateContent)"),
+    ("jina-rerank", "Jina Rerank (/v1/rerank)"),
+    ("image-generation", "Image Generation (/v1/images/generations)"),
+    ("embeddings", "Embeddings (/v1/embeddings)"),
+]
+
+/// Tests sent at once when many models are tested.
+pub const TESTS_AT_ONCE: u64 = 5
+
+@derive(Copy, Eq, Show)
+pub enum TestState { Idle, Going, Fine, Bad }
+
+pub struct ModelTest {
+    pub name: str = ""
+    pub state: TestState = .Idle
+    pub ms: i64 = 0
+    pub why: str = ""
+    pub marked: bool = false
+}
+
+pub struct Trial {
+    pub models: Vec<ModelTest> = []
+    pub end: u32 = 0
+    pub stream: bool = false
+    pub word: str = ""
+    pub page: i64 = 1
+    pub size: i64 = 30
+    /// Models still to test, by name.
+    pub queue: Vec<str> = []
+    /// How many the running batch has, and how far it is. `total` is 0 while none runs.
+    pub total: i64 = 0
+    pub good: i64 = 0
+    pub bad: i64 = 0
+    pub stopping: bool = false
+    pub asking: bool = false
+    /// The failure whose details are open.
+    pub why: Option<u64> = .None
+    /// Replies to an older dialog are ignored.
+    pub turn: u32 = 0
+}
+
+pub fn Trial.of(models: str, turn: u32) -> Trial {
+    let list: Vec<ModelTest> = []
+    for one in clean_names(words(models)) { list.push(ModelTest { name: one.clone() }) }
+    Trial { models: list, turn }
+}
+
+/// Endpoints without a streaming form.
+pub fn Trial.is_still(t: Trial) -> bool { t.end == 3 || t.end >= 6 }
+
+/// The places of the models that the filter matches.
+pub fn Trial.found(t: Trial) -> Vec<u64> {
+    let word = std.text.ascii_lower_str(t.word)
+    let out: Vec<u64> = []
+    for i in 0..t.models.len() { if std.text.ascii_lower_str(t.models[i].name).contains(word) { out.push(i) } }
+    out
+}
+
+pub fn Trial.count(t: Trial, state: TestState) -> i64 {
+    let n: i64 = 0
+    for one in t.models { if one.state == state { n += 1 } }
+    n
+}
+
+pub fn Trial.marked(t: Trial) -> i64 {
+    let n: i64 = 0
+    for i in t.found() { if t.models[i].marked { n += 1 } }
+    n
+}
+
+/// The models that did not fail, for saving.
+pub fn Trial.left(t: Trial) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in t.models { if one.state != TestState.Bad { out.push(one.name.clone()) } }
+    out
+}
+
+/// The first line of a failure, cut when it is long.
+pub fn short_why(text: str) -> str {
+    let first = ""
+    for line in text.split("\n") { if first.is_empty() { first = joined(spaced(line), " ") } }
+    if first.is_empty() { return "Test failed" }
+    if first.len() <= 96 { return first }
+    let end: u64 = 96
+    // Not in the middle of a letter.
+    let b = std.bytes.of_str(first)
+    while end > 0 && (b[end] & 192) == 128 { end -= 1 }
+    "${first[0..end].trim_end()}..."
+}
+
+priv fn spaced(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in line.replace("\t", " ").replace("\r", " ").split(" ") { if !w.is_empty() { out.push(w.clone()) } }
+    out
+}
+
+/// Whether the details of a failure say more than its short form.
+pub fn has_more(text: str) -> bool { short_why(text) != joined(spaced(text.replace("\n", " ")), " ") && !text.trim().is_empty() }
+
+test "failures in short" {
+    assert short_why("  \n the  model\tis gone\nask again") == "the model is gone"
+    assert has_more("one\ntwo") && !has_more("one two") && !has_more("")
+    assert short_why("").len() == 11
+    let long = ""
+    for _ in 0..40 { long.push("lỗi ") }
+    assert short_why(long).len() <= 99
+}

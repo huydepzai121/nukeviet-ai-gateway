@@ -1,0 +1,1558 @@
+/// The page "Channels" for many channels at once: the bar for marked ones, rows of tags, their dialogs, and the editor of model names.
+namespace console
+
+priv fn bar_button(icon_name: str, label: str, class: str, msg: Msg, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(class)
+        v.attr("type", "button")
+        v.attr("data-slot", "tooltip-trigger")
+        v.attr("aria-label", label)
+        v.attr("title", label)
+        v.on_click(msg)
+        icon(mut v, icon_name, "24", "")
+        leaf(mut v, "span", "sr-only", label)
+    }
+}
+
+pub fn draw_flock_bar(s: State, mut v: web.View<Msg>) {
+    let n = s.flock.picked.len()
+    if n > 0 {
+        v.div { v =>
+            v.class(BULK_BAR)
+            v.attr("role", "toolbar")
+            v.attr("aria-label", "Bulk actions for $n selected records")
+            box(mut v, BULK_BOX) { v =>
+                v.button { v =>
+                    v.class(BULK_CLEAR)
+                    v.attr("type", "button")
+                    v.attr("data-slot", "tooltip-trigger")
+                    v.attr("aria-label", "Clear selection")
+                    v.attr("title", "Clear selection (Escape)")
+                    v.on_click(.Flock(.Clear))
+                    icon(mut v, "x", "24", "")
+                    leaf(mut v, "span", "sr-only", "Clear selection")
+                }
+                v.div { v =>
+                    v.class(BULK_LINE)
+                    v.attr("role", "separator")
+                    v.attr("data-orientation", "vertical")
+                    v.attr("data-vertical", "")
+                    v.attr("data-slot", "separator")
+                    v.attr("aria-hidden", "true")
+                }
+                box(mut v, "flex items-center gap-x-1 text-sm") { v =>
+                    v.span { v =>
+                        v.class(BULK_COUNT)
+                        v.attr("data-slot", "badge")
+                        v.attr("data-variant", "default")
+                        v.text("$n")
+                    }
+                    leaf(mut v, "span", "hidden sm:inline", if n == 1 { "channel" } else { "channels" })
+                    v.text("selected")
+                }
+                v.div { v =>
+                    v.class(BULK_LINE)
+                    v.attr("role", "separator")
+                    v.attr("data-orientation", "vertical")
+                    v.attr("data-vertical", "")
+                    v.attr("data-slot", "separator")
+                    v.attr("aria-hidden", "true")
+                }
+                bar_button("power", "Enable selected channels", ICON_OUTLINE, .Flock(.Power(true)), mut v)
+                bar_button("power-off", "Disable selected channels", ICON_OUTLINE, .Flock(.Power(false)), mut v)
+                bar_button("tag", "Set tag for selected channels", ICON_OUTLINE, .Flock(.AskTag), mut v)
+                bar_button("trash2", "Delete selected channels", ICON_DANGER, .Flock(.AskDrop), mut v)
+            }
+        }
+    }
+}
+
+// ── Rows of tags ─────────────────────────────────────────────────────────────
+
+pub fn flock_tools(f: Flock, mut v: web.View<Msg>) {
+    box(mut v, "-ml-1.5 flex items-center gap-1") { v =>
+        v.button { v =>
+            v.class(ROW_ICON)
+            v.attr("type", "button")
+            v.attr("data-slot", "tooltip-trigger")
+            v.attr("aria-label", "Edit Tag")
+            v.attr("title", "Edit Tag")
+            v.on_click(.Flock(.Edit(f.head)))
+            icon(mut v, "square-pen", "24", "")
+        }
+        v.button { v =>
+            v.class(KEY_MENU)
+            v.attr("type", "button")
+            v.attr("id", "menu-flock-${f.head}")
+            v.attr("data-slot", "dropdown-menu-trigger")
+            v.attr("aria-haspopup", "menu")
+            v.attr("aria-label", "Open menu")
+            v.on_click(.OpenMenu(.FlockRow(f.head)))
+            icon(mut v, "ellipsis", "24", "")
+        }
+    }
+}
+
+priv fn flock_name(s: State, f: Flock, class: str, mut v: web.View<Msg>) {
+    let open = s.flock.open.contains(f.tag)
+    let count = s.say("{{count}} channels", [("count", "${f.rows.len()}")])
+    box(mut v, "flex items-center gap-2") { v =>
+        v.button { v =>
+            v.class(FLOCK_FOLD)
+            v.attr("type", "button")
+            v.attr("data-slot", "button")
+            v.attr("aria-expanded", if open { "true" } else { "false" })
+            v.attr("aria-label", if open { "Collapse" } else { "Expand" })
+            v.on_click(.Flock(.Unfold(f.head)))
+            icon(mut v, if open { "chevron-down" } else { "chevron-right" }, "24", "h-4 w-4")
+        }
+        box(mut v, "flex items-center gap-1.5") { v =>
+            v.span { v =>
+                v.class("font-semibold")
+                v.attr("translate", "no")
+                v.text("Tag：${f.tag}")
+            }
+            badge(class, count, mut v)
+        }
+    }
+}
+
+priv fn flock_state(s: State, f: Flock, mut v: web.View<Msg>) {
+    let n = f.active()
+    if n > 0 {
+        badge(BADGE_SUCCESS, s.say("Active ({{count}})", [("count", "$n")]), mut v)
+    } else {
+        badge(BADGE_MUTED, s.say("Inactive ({{count}})", [("count", "${f.rows.len()}")]), mut v)
+    }
+}
+
+pub fn flock_card(s: State, f: Flock, mut v: web.View<Msg>) {
+    let t = f.total()
+    v.div { v =>
+        v.class(if t.status == 1 { CHANNEL_CARD } else { CHANNEL_CARD_OFF })
+        v.key("tag-${f.tag}")
+        v.attr("data-slot", "data-table-card")
+        box(mut v, "flex min-w-0 flex-col gap-3") { v =>
+            box(mut v, "flex items-center justify-between gap-2") { v =>
+                box(mut v, "flex min-w-0 flex-1 items-center gap-2") { v =>
+                    box(mut v, "min-w-0 overflow-hidden") { v =>
+                        badge(BADGE_FLOCK, "Tag Aggregate", mut v)
+                    }
+                }
+                box(mut v, "flex shrink-0 items-center gap-1.5") { v =>
+                    flock_state(s, f, mut v)
+                    flock_tools(f, mut v)
+                }
+            }
+            box(mut v, "grid grid-cols-[minmax(0,1fr)_auto_auto] items-start gap-3") { v =>
+                box(mut v, "min-w-0 overflow-hidden text-sm") { v =>
+                    flock_name(s, f, FLOCK_COUNT, mut v)
+                }
+                box(mut v, "flex min-w-0 flex-col gap-1") { v =>
+                    leaf(mut v, "span", "text-muted-foreground text-[11px] font-medium select-none", "Priority")
+                    spinner(s, t, true, mut v)
+                }
+                box(mut v, "flex min-w-0 flex-col gap-1") { v =>
+                    leaf(mut v, "span", "text-muted-foreground text-[11px] font-medium select-none", "Weight")
+                    spinner(s, t, false, mut v)
+                }
+                v.el("dl") { v =>
+                    v.class("col-span-3 grid grid-cols-subgrid gap-y-1")
+                    box(mut v, "row-span-2 grid min-w-0 grid-rows-subgrid") { v =>
+                        leaf(mut v, "dt", "text-muted-foreground text-[11px] font-medium select-none", "Used / Remaining")
+                        v.el("dd") { v =>
+                            v.class(BALANCE_DD)
+                            badge(FLOCK_USED, "${s.tr("Used:")} ${s.bare_quota(t.used_quota)}", mut v)
+                        }
+                    }
+                    box(mut v, "row-span-2 grid min-w-0 grid-rows-subgrid") { v =>
+                        leaf(mut v, "dt", "text-muted-foreground text-[11px] font-medium select-none", "Response")
+                        v.el("dd") { v =>
+                            v.class(RESPONSE_DD)
+                            badge(haste_class(RESPONSE_TEXT, t.response_time), response_text(t), mut v)
+                        }
+                    }
+                    box(mut v, "row-span-2 grid min-w-0 grid-rows-subgrid") { v =>
+                        leaf(mut v, "dt", "text-muted-foreground text-[11px] font-medium select-none", "Last Tested")
+                        v.el("dd") { v =>
+                            v.class("min-w-0 text-sm [&_[data-slot=status-badge]]:!ml-0")
+                            leaf(mut v, "span", "text-muted-foreground text-xs", "-")
+                        }
+                    }
+                }
+            }
+            box(mut v, "min-w-0") { v =>
+                box(mut v, "-ml-1.5 flex min-w-0 flex-wrap gap-1") { v =>
+                    channel_groups(t, mut v)
+                }
+            }
+        }
+    }
+}
+
+pub fn flock_cell(s: State, f: Flock, t: ChannelRow, name: str, mut v: web.View<Msg>) {
+    match name {
+        "ID" => leaf(mut v, "span", "text-muted-foreground inline-block font-mono tabular-nums", f.tag),
+        "Name" => flock_name(s, f, FLOCK_COUNT_CELL, mut v),
+        "Type" => badge(BADGE_FLOCK, "Tag Aggregate", mut v),
+        "Status" => flock_state(s, f, mut v),
+        "Groups" => channel_group_cell(t, mut v),
+        "Tag" => badge(BADGE_MUTED.replace("text-muted-foreground", tint(f.tag)), f.tag, mut v),
+        "Priority" => spinner(s, t, true, mut v),
+        "Weight" => spinner(s, t, false, mut v),
+        "Used / Remaining" => badge(FLOCK_USED_CELL, "${s.tr("Used:")} ${s.quota(t.used_quota)}", mut v),
+        "Response" => badge(haste_class(BADGE_MUTED, t.response_time), response_text(t), mut v),
+        _ => leaf(mut v, "span", "text-muted-foreground text-xs", "-"),
+    }
+}
+
+// ── Menus ────────────────────────────────────────────────────────────────────
+
+pub fn draw_flock_menu(s: State, mut v: web.View<Msg>) {
+    match s.menu {
+        .FlockRow(head) => {
+            v.div { v =>
+                v.class("isolate z-50 outline-none")
+                v.attr("style", s.popup_style(true, false))
+                v.div { v =>
+                    v.class(MENU_192)
+                    v.attr("role", "menu")
+                    if true { v.attr("data-open", "") }
+                    v.attr("data-side", "bottom")
+                    v.attr("data-slot", "dropdown-menu-content")
+                    menu_item(.Flock(.EditMany(head)), "Batch Edit", "pencil", MENU_ITEM, mut v)
+                    menu_line(mut v)
+                    menu_item(.Flock(.All(head, true)), "Enable All", "power", MENU_ITEM, mut v)
+                    menu_item(.Flock(.All(head, false)), "Disable All", "power-off", MENU_ITEM, mut v)
+                }
+            }
+        }
+        .MapRule => {
+            v.div { v =>
+                v.class("isolate z-50")
+                v.attr("style", s.popup_style(false, false))
+                v.div { v =>
+                    v.class(SELECT_POPUP)
+                    if true { v.attr("data-open", "") }
+                    v.attr("role", "presentation")
+                    v.attr("data-slot", "select-content")
+                    v.attr("data-side", "bottom")
+                    v.div { v =>
+                        v.class("scroll-my-1 p-1")
+                        v.attr("role", "listbox")
+                        for n in 0u32..5u32 {
+                            select_row(.Flock(.Rule(n)), MAP_RULES[n.to_u64()], s.flock.rule == n, mut v)
+                        }
+                    }
+                }
+            }
+        }
+        .MapCell(id, left) => {
+            let list = s.map_choices(id, left)
+            let typed = s.flock.typed(if left { .From(id) } else { .To(id) })
+            v.div { v =>
+                v.class("isolate z-50")
+                v.attr("style", s.popup_style(false, false))
+                v.div { v =>
+                    v.class(MAP_LIST)
+                    v.attr("data-side", "bottom")
+                    if list.is_empty() {
+                        leaf(mut v, "p", "text-muted-foreground py-6 text-center text-sm", "No matching items")
+                    } else {
+                        v.ul { v =>
+                            v.class("overflow-y-auto p-1")
+                            v.attr("role", "listbox")
+                            v.attr("style", "max-height: 200px;")
+                            for i in 0..list.len() {
+                                v.li { v =>
+                                    v.class("relative flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm select-none hover:bg-accent hover:text-accent-foreground")
+                                    v.key("choice-$i")
+                                    v.attr("role", "option")
+                                    v.attr("aria-selected", if list[i] == typed { "true" } else { "false" })
+                                    v.on_click(.Flock(.Take(id, left, i)))
+                                    icon(mut v, "check", "24", if list[i] == typed { "size-4 shrink-0 opacity-100" } else { "size-4 shrink-0 opacity-0" })
+                                    v.span { v =>
+                                        v.class("truncate")
+                                        v.attr("translate", "no")
+                                        v.text(list[i])
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .MapHelp => {
+            let pairs = mapping_of(s.channel_form.mapping)
+            let place = s.popup_style(false, true)
+            v.div { v =>
+                v.class("isolate z-50")
+                v.attr("style", if s.mobile { place.replace("left: ${s.anchor.left}px", "left: 16px") } else { place.clone() })
+                v.div { v =>
+                    v.class(MAP_POPOVER)
+                    if true { v.attr("data-open", "") }
+                    v.attr("role", "dialog")
+                    v.attr("aria-label", "Request flow")
+                    v.attr("data-slot", "popover-content")
+                    v.h2 { v =>
+                        v.class("font-medium text-foreground")
+                        v.attr("data-slot", "popover-title")
+                        v.text("Request flow")
+                    }
+                    box(mut v, "space-y-2 font-mono") { v =>
+                        if pairs.is_empty() {
+                            map_flow("client-model", "upstream-model", mut v)
+                        }
+                        for i in 0..std.num.min(pairs.len(), 3u64) {
+                            map_flow(pairs[i].0, pairs[i].1, mut v)
+                        }
+                        if pairs.len() > 3 {
+                            leaf(mut v, "div", "", "+${pairs.len() - 3} ${s.tr("more mapping")}${if pairs.len() > 4 { "s" } else { "" }}")
+                        }
+                    }
+                    v.p { v =>
+                        v.class("text-muted-foreground leading-6")
+                        v.attr("data-slot", "popover-description")
+                        v.text("Users call the model on the left. The platform forwards the request to the upstream model on the right.")
+                    }
+                }
+            }
+        }
+        _ => {
+            v.div { v =>
+                v.class("isolate z-50")
+                v.attr("style", s.popup_style(false, false))
+                v.div { v =>
+                    v.class(COMBO_POPUP)
+                    if true { v.attr("data-open", "") }
+                    v.attr("data-side", "bottom")
+                    v.attr("data-align", "start")
+                    v.attr("role", "presentation")
+                    v.attr("data-slot", "combobox-content")
+                    v.attr("data-chips", "true")
+                    v.div { v =>
+                        v.class(COMBO_LIST)
+                        v.attr("role", "listbox")
+                        v.attr("data-slot", "combobox-list")
+                        if s.menu == Menu.FlockKnown {
+                            let list = s.known_left()
+                            for i in 0..std.num.min(list.len(), 200u64) {
+                                rig_choice(.Flock(.AddKnown(i)), list[i], false, mut v)
+                            }
+                            if list.is_empty() {
+                                rig_no_choice(mut v)
+                            }
+                        } else {
+                            let list = s.group_choices()
+                            let word = s.flock.group_word.trim()
+                            for i in 0..list.len() {
+                                if list[i].contains(word) {
+                                    rig_choice(.Flock(.Group(i)), list[i], s.flock.groups.contains(list[i]), mut v)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn map_flow(from: str, to: str, mut v: web.View<Msg>) {
+    box(mut v, "grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-start gap-3") { v =>
+        v.span { v =>
+            v.class("min-w-0 wrap-anywhere")
+            v.attr("translate", "no")
+            v.text(from)
+        }
+        icon(mut v, "arrow-right", "24", "mt-1 size-4 shrink-0")
+        v.span { v =>
+            v.class("min-w-0 wrap-anywhere")
+            v.attr("translate", "no")
+            v.text(to)
+        }
+    }
+}
+
+// ── Dialogs ──────────────────────────────────────────────────────────────────
+
+priv fn flock_head(title: str, text: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("flex flex-col gap-2 flex-shrink-0 text-start")
+        v.attr("data-slot", "dialog-header")
+        v.h2 { v =>
+            v.class("text-base leading-none font-medium")
+            v.attr("data-slot", "dialog-title")
+            v.text(title)
+        }
+        v.p { v =>
+            v.class("text-muted-foreground *:[a]:hover:text-foreground text-sm *:[a]:underline *:[a]:underline-offset-3")
+            v.attr("data-slot", "dialog-description")
+            v.text(text)
+        }
+    }
+}
+
+priv fn flock_foot(s: State, action: str, msg: Msg, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(DIALOG_BAR)
+        v.attr("data-slot", "dialog-footer")
+        v.button { v =>
+            v.class(BTN_OUTLINE)
+            v.attr("type", "button")
+            v.attr("data-slot", "button")
+            v.disabled(s.busy)
+            v.on_click(.CloseDialog)
+            v.text("Cancel")
+        }
+        v.button { v =>
+            v.class(BTN_PRIMARY)
+            v.attr("id", "flock-save")
+            v.attr("type", "button")
+            v.attr("data-slot", "button")
+            v.disabled(s.busy)
+            v.on_click(msg)
+            if s.busy {
+                icon(mut v, "loader-circle", "24", "mr-2 h-4 w-4 animate-spin")
+            }
+            v.text(action)
+        }
+    }
+}
+
+pub fn draw_flock_dialog(s: State, mut v: web.View<Msg>) {
+    match s.dialog {
+        .FlockTag => {
+            v.div { v =>
+                v.class(OVERLAY_DIALOG)
+                if true { v.attr("data-open", "") }
+                v.attr("role", "presentation")
+                v.attr("data-slot", "dialog-overlay")
+                v.on_click(.CloseDialog)
+            }
+            v.div { v =>
+                v.class(DIALOG_QUOTA)
+                if true { v.attr("data-open", "") }
+                v.attr("role", "dialog")
+                v.attr("aria-modal", "true")
+                v.attr("aria-label", "Set Tag")
+                v.attr("tabindex", "-1")
+                v.attr("data-slot", "dialog-content")
+                v.attr("style", "--dialog-content-height: auto;")
+                flock_head("Set Tag", "${s.tr("Set a tag for")} ${s.flock.picked.len()} ${s.tr("selected channel(s). Leave empty to remove tag.")}", mut v)
+                box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+                    box(mut v, DIALOG_BODY_WIDE) { v =>
+                        v.form { v =>
+                            v.class("grid gap-4 py-4")
+                            v.on_submit(.Flock(.SaveTag))
+                            box(mut v, "grid gap-2") { v =>
+                                v.label { v =>
+                                    v.class(LABEL_LINE)
+                                    v.attr("data-slot", "label")
+                                    v.attr("for", "flock-tag")
+                                    v.text("Tag")
+                                }
+                                v.input { v =>
+                                    v.class(INPUT)
+                                    v.attr("id", "flock-tag")
+                                    v.attr("type", "text")
+                                    v.attr("autocomplete", "off")
+                                    v.attr("data-slot", "input")
+                                    v.attr("placeholder", "Enter tag name (optional)")
+                                    v.prop_str("value", s.flock.name)
+                                    v.on_input(.Type(.Flock(.Tag)))
+                                }
+                            }
+                        }
+                    }
+                }
+                flock_foot(s, "Set Tag", .Flock(.SaveTag), mut v)
+                dialog_cross(.CloseDialog, mut v)
+            }
+        }
+        .FlockDrop => {
+            v.div { v =>
+                v.class(OVERLAY_DIALOG)
+                if true { v.attr("data-open", "") }
+                v.attr("role", "presentation")
+                v.attr("data-slot", "dialog-overlay")
+                v.on_click(.CloseDialog)
+            }
+            v.div { v =>
+                v.class(DIALOG_QUOTA)
+                if true { v.attr("data-open", "") }
+                v.attr("role", "dialog")
+                v.attr("aria-modal", "true")
+                v.attr("aria-label", "Delete Channels?")
+                v.attr("tabindex", "-1")
+                v.attr("data-slot", "dialog-content")
+                v.attr("style", "--dialog-content-height: auto;")
+                flock_head("Delete Channels?", "${s.tr("Are you sure you want to delete")} ${s.flock.picked.len()} ${s.tr("channel(s)? This action cannot be undone.")}", mut v)
+                box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+                    leaf(mut v, "div", DIALOG_BODY, "")
+                }
+                v.div { v =>
+                    v.class(DIALOG_BAR)
+                    v.attr("data-slot", "dialog-footer")
+                    v.button { v =>
+                        v.class(BTN_OUTLINE)
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.disabled(s.busy)
+                        v.on_click(.CloseDialog)
+                        v.text("Cancel")
+                    }
+                    v.button { v =>
+                        v.class(BTN_DANGER)
+                        v.attr("id", "confirm-delete")
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.disabled(s.busy)
+                        v.on_click(.ConfirmDelete)
+                        v.text("Delete")
+                    }
+                }
+                dialog_cross(.CloseDialog, mut v)
+            }
+        }
+        .FlockStep => {
+            let text = if s.flock.first { "This will update the priority to {{value}} for all {{count}} channel(s) with tag \"{{tag}}\". Continue?" } else { "This will update the weight to {{value}} for all {{count}} channel(s) with tag \"{{tag}}\". Continue?" }
+            ask_dialog(s, "Confirm Batch Update", s.say(text, [("value", "${s.flock.value}"), ("count", "${s.flock.count}"), ("tag", s.flock.tag.clone())]), "Update", false, mut v)
+        }
+        .FlockEdit => draw_flock_edit(s, mut v),
+        .FlockMany => draw_flock_many(s, mut v),
+        .MapAdd => draw_map_add(s, mut v),
+        _ => draw_map_missing(s, mut v),
+    }
+}
+
+priv fn edit_label(name: str, hint: str, at: str, mut v: web.View<Msg>) {
+    v.label { v =>
+        v.class(LABEL_LINE)
+        v.attr("data-slot", "label")
+        v.attr("for", at)
+        v.text(name)
+        leaf(mut v, "span", "text-muted-foreground ml-2 text-xs", hint)
+    }
+}
+
+priv fn edit_line(mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("bg-border shrink-0 h-px w-full")
+        v.attr("role", "separator")
+        v.attr("data-slot", "separator")
+    }
+}
+
+priv fn draw_flock_edit(s: State, mut v: web.View<Msg>) {
+    let d = s.flock
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(FLOCK_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Edit Tag")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--dialog-content-height: auto;")
+        flock_head("${s.tr("Edit Tag:")}${d.tag}", "Batch edit all channels with this tag. Leave fields empty to keep current values.", mut v)
+        box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+            box(mut v, DIALOG_BODY_WIDE) { v =>
+                v.div { v =>
+                    v.class("relative max-h-[60vh] overflow-y-auto py-1 pr-5 pl-1")
+                    v.attr("data-slot", "scroll-area")
+                    box(mut v, "space-y-6") { v =>
+                        box(mut v, "space-y-2") { v =>
+                            edit_label("Tag Name", "(Leave empty to dissolve tag)", "new-tag", mut v)
+                            v.input { v =>
+                                v.class(INPUT)
+                                v.attr("id", "new-tag")
+                                v.attr("type", "text")
+                                v.attr("autocomplete", "off")
+                                v.attr("data-slot", "input")
+                                v.attr("placeholder", "Enter new tag name or leave empty")
+                                v.prop_str("value", d.name)
+                                v.on_input(.Type(.Flock(.Name)))
+                            }
+                        }
+                        edit_line(mut v)
+                        box(mut v, "space-y-2") { v =>
+                            edit_label("Models", "(Override all channels' models)", "flock-known-word", mut v)
+                            if !d.ready {
+                                box(mut v, "flex items-center gap-2 py-4") { v =>
+                                    icon(mut v, "loader-circle", "24", "h-4 w-4 animate-spin")
+                                    leaf(mut v, "span", "text-muted-foreground text-sm", "Loading current models...")
+                                }
+                            } else {
+                                box(mut v, "flex min-h-[60px] flex-wrap gap-2 rounded-md border p-3") { v =>
+                                    for i in 0..d.models.len() {
+                                        v.span { v =>
+                                            v.class(MODEL_CHIP)
+                                            v.key("chip-${d.models[i]}")
+                                            v.attr("data-slot", "status-badge")
+                                            v.attr("role", "button")
+                                            v.attr("tabindex", "0")
+                                            v.attr("translate", "no")
+                                            v.attr("aria-label", "Remove ${d.models[i]}")
+                                            v.on_click(.Flock(.DropModel(i)))
+                                            v.text("${d.models[i]} ×")
+                                        }
+                                    }
+                                    if d.models.is_empty() {
+                                        leaf(mut v, "span", "text-muted-foreground text-sm", "No models selected")
+                                    }
+                                }
+                                box(mut v, "flex gap-2") { v =>
+                                    box(mut v, "min-w-0 flex-1") { v =>
+                                        v.div { v =>
+                                            v.class(PICK_BOX)
+                                            v.attr("id", "menu-flock-known")
+                                            v.attr("data-slot", "input-group")
+                                            v.attr("role", "group")
+                                            v.input { v =>
+                                                v.class(PICK_INPUT)
+                                                v.attr("id", "flock-known-word")
+                                                v.attr("type", "text")
+                                                v.attr("role", "combobox")
+                                                v.attr("autocomplete", "off")
+                                                v.attr("data-slot", "input-group-control")
+                                                v.attr("aria-label", "Add from available models...")
+                                                v.attr("placeholder", "Add from available models...")
+                                                v.prop_str("value", d.known_word)
+                                                v.on_input(.Type(.Flock(.Known)))
+                                                v.on_click(.OpenMenu(.FlockKnown))
+                                            }
+                                            v.div { v =>
+                                                v.class(PICK_END)
+                                                v.attr("role", "group")
+                                                v.attr("data-slot", "input-group-addon")
+                                                v.attr("data-align", "inline-end")
+                                                v.button { v =>
+                                                    v.class(PICK_BUTTON)
+                                                    v.attr("type", "button")
+                                                    v.attr("data-slot", "input-group-button")
+                                                    v.attr("aria-label", "Open")
+                                                    v.attr("data-size", "icon-xs")
+                                                    v.on_click(.OpenMenu(.FlockKnown))
+                                                    icon(mut v, "svg-1687", "24", "text-muted-foreground pointer-events-none size-4")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                v.form { v =>
+                                    v.class("flex gap-2")
+                                    v.on_submit(.Flock(.AddExtra))
+                                    v.input { v =>
+                                        v.class(INPUT)
+                                        v.attr("id", "flock-extra")
+                                        v.attr("type", "text")
+                                        v.attr("autocomplete", "off")
+                                        v.attr("data-slot", "input")
+                                        v.attr("aria-label", "Custom model (comma-separated)")
+                                        v.attr("placeholder", "Custom model (comma-separated)")
+                                        v.prop_str("value", d.extra)
+                                        v.on_input(.Type(.Flock(.Extra)))
+                                    }
+                                    v.button { v =>
+                                        v.class(BTN_SOFT)
+                                        v.attr("type", "submit")
+                                        v.attr("data-slot", "button")
+                                        v.text("Add")
+                                    }
+                                }
+                            }
+                        }
+                        edit_line(mut v)
+                        box(mut v, "space-y-2") { v =>
+                            edit_label("Model Mapping (JSON)", "(Optional: redirect model names)", "flock-mapping", mut v)
+                            json_code(d.mapping, "flock-mapping", "", "{\n  \"gpt-3.5-turbo\": \"gpt-3.5-turbo-0125\"\n}", true, s.copied == 1, .Flock(.CopyMap), .Flock(.TidyMap), .Flock(.Map), mut v)
+                            box(mut v, "flex gap-2") { v =>
+                                v.button { v =>
+                                    v.class(BTN_SMALL)
+                                    v.attr("type", "button")
+                                    v.attr("data-slot", "button")
+                                    v.on_click(.Flock(.Example))
+                                    v.text("Example")
+                                }
+                                v.button { v =>
+                                    v.class(BTN_SMALL)
+                                    v.attr("type", "button")
+                                    v.attr("data-slot", "button")
+                                    v.on_click(.Flock(.ClearMap))
+                                    v.text("Clear Mapping")
+                                }
+                                v.button { v =>
+                                    v.class(BTN_SMALL)
+                                    v.attr("type", "button")
+                                    v.attr("data-slot", "button")
+                                    v.on_click(.Flock(.KeepMap))
+                                    v.text("No Change")
+                                }
+                            }
+                        }
+                        edit_line(mut v)
+                        box(mut v, "space-y-2") { v =>
+                            edit_label("Groups", "(Override all channels' groups)", "", mut v)
+                            let all = s.group_choices()
+                            box(mut v, "flex min-h-[60px] flex-wrap gap-2 rounded-md border p-3") { v =>
+                                for i in 0..all.len() {
+                                    let on = d.groups.contains(all[i])
+                                    let class = group_ink(GROUP_CHOICE, all[i])
+                                    v.span { v =>
+                                        v.class(if on { "$class bg-muted/70 px-1" } else { class })
+                                        v.key("group-$i")
+                                        v.attr("role", "button")
+                                        v.attr("tabindex", "0")
+                                        v.attr("aria-pressed", if on { "true" } else { "false" })
+                                        v.attr("data-slot", "status-badge")
+                                        v.attr("title", group_label(all[i]))
+                                        v.on_click(.Flock(.Group(i)))
+                                        leaf(mut v, "span", "min-w-0 truncate leading-normal", group_label(all[i]))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        flock_foot(s, "Save Changes", .Flock(.SaveEdit), mut v)
+        dialog_cross(.CloseDialog, mut v)
+    }
+}
+
+priv fn draw_flock_many(s: State, mut v: web.View<Msg>) {
+    let d = s.flock
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(FLOCK_BATCH_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Batch Edit by Tag")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--dialog-content-height: auto;")
+        tool_head("Batch Edit by Tag", "Edit all channels with tag:", d.tag, mut v)
+        box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+            box(mut v, DIALOG_BODY_WIDE) { v =>
+                if !d.ready {
+                    box(mut v, "flex items-center justify-center py-12") { v =>
+                        icon(mut v, "loader-circle", "24", "text-muted-foreground h-8 w-8 animate-spin")
+                    }
+                } else {
+                    box(mut v, "space-y-4 py-4") { v =>
+                        v.div { v =>
+                            v.class(ALERT_PLAIN)
+                            v.attr("data-slot", "alert")
+                            v.attr("role", "alert")
+                            icon(mut v, "circle-alert", "24", "h-4 w-4")
+                            v.div { v =>
+                                v.class(ALERT_TEXT)
+                                v.attr("data-slot", "alert-description")
+                                v.text("All edits are overwrite operations. Leave fields empty to keep current values unchanged.")
+                            }
+                        }
+                        box(mut v, "space-y-2") { v =>
+                            v.label { v =>
+                                v.class(LABEL_LINE)
+                                v.attr("data-slot", "label")
+                                v.attr("for", "new-tag")
+                                v.text("Tag Name")
+                            }
+                            v.input { v =>
+                                v.class(INPUT)
+                                v.attr("id", "new-tag")
+                                v.attr("type", "text")
+                                v.attr("autocomplete", "off")
+                                v.attr("data-slot", "input")
+                                v.attr("placeholder", "Enter new tag name (leave empty to disband tag)")
+                                v.disabled(s.busy)
+                                v.prop_str("value", d.name)
+                                v.on_input(.Type(.Flock(.Name)))
+                            }
+                            leaf(mut v, "p", "text-muted-foreground text-xs", "Leave empty to disband the tag")
+                        }
+                        box(mut v, "space-y-2") { v =>
+                            v.label { v =>
+                                v.class(LABEL_LINE)
+                                v.attr("data-slot", "label")
+                                v.attr("for", "flock-models")
+                                v.text("Models")
+                            }
+                            v.textarea { v =>
+                                v.class(KEY_AREA)
+                                v.attr("id", "flock-models")
+                                v.attr("rows", "3")
+                                v.attr("data-slot", "textarea")
+                                v.attr("placeholder", "Comma-separated model names (leave empty to keep current)")
+                                v.disabled(s.busy)
+                                v.prop_str("value", d.text)
+                                v.on_input(.Type(.Flock(.Models)))
+                            }
+                            leaf(mut v, "p", "text-muted-foreground text-xs", "Current models for the longest channel in this tag. May not include all models from all channels.")
+                        }
+                        box(mut v, "space-y-2") { v =>
+                            v.label { v =>
+                                v.class(LABEL_LINE)
+                                v.attr("data-slot", "label")
+                                v.text("Model Mapping")
+                            }
+                            map_editor(s, false, mut v)
+                        }
+                        box(mut v, "space-y-2") { v =>
+                            v.label { v =>
+                                v.class(LABEL_LINE)
+                                v.attr("data-slot", "label")
+                                v.attr("for", "flock-groups")
+                                v.text("Groups")
+                            }
+                            v.div { v =>
+                                v.class(CHIPS)
+                                v.attr("id", "menu-flock-groups")
+                                v.attr("data-slot", "combobox-chips")
+                                let all = s.group_choices()
+                                for i in 0..all.len() {
+                                    if d.groups.contains(all[i]) {
+                                        v.div { v =>
+                                            v.class(CHIP)
+                                            v.key("chip-${all[i]}")
+                                            v.attr("data-slot", "combobox-chip")
+                                            leaf(mut v, "span", CHIP_TEXT, all[i])
+                                            v.button { v =>
+                                                v.class(CHIP_X)
+                                                v.attr("type", "button")
+                                                v.attr("data-slot", "combobox-chip-remove")
+                                                v.attr("aria-label", "Remove ${all[i]}")
+                                                v.on_click(.Flock(.Group(i)))
+                                                icon(mut v, "close", "24", "pointer-events-none")
+                                            }
+                                        }
+                                    }
+                                }
+                                v.input { v =>
+                                    v.class("min-w-16 flex-1 outline-none")
+                                    v.attr("id", "flock-groups")
+                                    v.key("groups-input")
+                                    v.attr("type", "text")
+                                    v.attr("role", "combobox")
+                                    v.attr("autocomplete", "off")
+                                    v.attr("data-slot", "combobox-chip-input")
+                                    v.attr("aria-label", "Select groups (leave empty to keep current)")
+                                    v.attr("placeholder", if d.groups.is_empty() { "Select groups (leave empty to keep current)" } else { "" })
+                                    v.prop_str("value", d.group_word)
+                                    v.on_input(.Type(.Flock(.GroupWord)))
+                                    v.on_click(.OpenMenu(.FlockGroups))
+                                }
+                            }
+                            leaf(mut v, "p", "text-muted-foreground text-xs", "User groups that can access channels with this tag")
+                        }
+                    }
+                }
+            }
+        }
+        if d.ready {
+            flock_foot(s, if s.busy { "Saving..." } else { "Save Changes" }, .Flock(.SaveMany), mut v)
+        }
+        dialog_cross(.CloseDialog, mut v)
+    }
+}
+
+// ── The editor of model names ────────────────────────────────────────────────
+
+priv fn map_tab(on: bool, icon_name: str, label: str, msg: Msg, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(TAB)
+        v.attr("type", "button")
+        v.attr("role", "tab")
+        v.attr("aria-selected", if on { "true" } else { "false" })
+        if on { v.attr("data-active", "") }
+        v.attr("data-orientation", "horizontal")
+        v.attr("data-slot", "tabs-trigger")
+        v.on_click(msg)
+        icon(mut v, icon_name, "24", "h-4 w-4")
+        v.text(label)
+    }
+}
+
+priv fn map_side(id: i64, left: bool, value: str, mut v: web.View<Msg>) {
+    box(mut v, "relative") { v =>
+        v.input { v =>
+            v.class(MAP_INPUT)
+            v.attr("id", if left { "map-from-$id" } else { "map-to-$id" })
+            v.attr("type", "text")
+            v.attr("role", "combobox")
+            v.attr("aria-autocomplete", "list")
+            v.attr("autocomplete", "off")
+            v.attr("data-slot", "input")
+            v.attr("aria-label", if left { "Request Model Name" } else { "Upstream Model Name" })
+            v.attr("placeholder", if left { "gpt-3.5-turbo" } else { "gpt-3.5-turbo-0125" })
+            v.prop_str("value", value)
+            v.on_input(.Type(.Flock(if left { .From(id) } else { .To(id) })))
+            v.on_focus(.Flock(.Cell(id, left)))
+            v.on_click(.Flock(.Cell(id, left)))
+        }
+        icon(mut v, "chevrons-up-down", "24", "pointer-events-none absolute top-1/2 right-3 size-4 shrink-0 -translate-y-1/2 opacity-50")
+    }
+}
+
+pub fn map_editor(s: State, form: bool, mut v: web.View<Msg>) {
+    let m = s.flock.map
+    let twice = m.twice()
+    let stuck = s.busy || !m.problem.is_empty()
+    box(mut v, "space-y-2") { v =>
+        v.div { v =>
+            v.class("group/tabs flex gap-2 data-horizontal:flex-col space-y-2")
+            v.attr("data-orientation", "horizontal")
+            v.attr("data-horizontal", "")
+            v.attr("data-slot", "tabs")
+            v.div { v =>
+                v.class("flex flex-wrap items-center justify-between gap-3")
+                v.key("map-head")
+                v.div { v =>
+                    v.class(TABS_LIST)
+                    v.attr("role", "tablist")
+                    v.attr("data-orientation", "horizontal")
+                    v.attr("data-slot", "tabs-list")
+                    v.attr("data-variant", "default")
+                    map_tab(!m.raw, "table", "Visual", .Flock(.View(false)), mut v)
+                    map_tab(m.raw, "code", "JSON", .Flock(.View(true)), mut v)
+                }
+                box(mut v, "flex items-center gap-3") { v =>
+                    if form {
+                        v.button { v =>
+                            v.class(BTN_SMALL)
+                            v.attr("type", "button")
+                            v.attr("data-slot", "button")
+                            v.disabled(stuck)
+                            v.on_click(.Flock(.ManyNames))
+                            icon(mut v, "list-plus", "24", "")
+                            v.text("Batch Add")
+                        }
+                    }
+                    v.button { v =>
+                        v.class(BTN_LINK)
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.disabled(s.busy)
+                        v.on_click(.Flock(.Fill))
+                        v.text("Fill Template")
+                    }
+                }
+            }
+            if !m.problem.is_empty() {
+                v.div { v =>
+                    v.class(ALERT_BAD)
+                    v.key("map-problem")
+                    v.attr("data-slot", "alert")
+                    v.attr("role", "alert")
+                    v.div { v =>
+                        v.class(ALERT_TEXT)
+                        v.attr("data-slot", "alert-description")
+                        v.text(m.problem)
+                    }
+                }
+            }
+            if !twice.is_empty() {
+                v.div { v =>
+                    v.class(ALERT_PLAIN)
+                    v.key("map-twice")
+                    v.attr("data-slot", "alert")
+                    v.attr("role", "alert")
+                    v.div { v =>
+                        v.class(ALERT_TEXT)
+                        v.attr("data-slot", "alert-description")
+                        v.text(s.say("Duplicate source model(s): {{models}}", [("models", joined(twice, ", "))]))
+                    }
+                }
+            }
+            if m.raw {
+                v.div { v =>
+                    v.class("flex-1 text-sm outline-none space-y-2")
+                    v.attr("role", "tabpanel")
+                    v.attr("data-orientation", "horizontal")
+                    v.attr("data-slot", "tabs-content")
+                    leaf(mut v, "p", "text-muted-foreground text-sm", "JSON keys are request model names; values are upstream model names.")
+                    json_code(m.json, "map-json", "", "{\"request-model\": \"upstream-model\"}", false, s.copied == 1, .Flock(.CopyMap), .Flock(.TidyMap), .Flock(.MapJson), mut v)
+                }
+            } else {
+                v.div { v =>
+                    v.class("flex-1 text-sm outline-none space-y-2")
+                    v.key("map-rows")
+                    v.attr("role", "tabpanel")
+                    v.attr("data-orientation", "horizontal")
+                    v.attr("data-slot", "tabs-content")
+                    leaf(mut v, "p", "text-muted-foreground text-xs", "Users call the model on the left. The platform forwards the request to the upstream model on the right.")
+                    if m.rows.is_empty() {
+                        leaf(mut v, "div", "text-muted-foreground flex h-24 items-center justify-center rounded-md border border-dashed text-sm", "No model mappings configured. Click \"Add Mapping\" to get started.")
+                    } else {
+                        let shown = m.shown()
+                        box(mut v, "space-y-2") { v =>
+                            if m.rows.len() >= 6 {
+                                box(mut v, "space-y-1") { v =>
+                                    v.input { v =>
+                                        v.class(INPUT)
+                                        v.attr("type", "text")
+                                        v.attr("autocomplete", "off")
+                                        v.attr("data-slot", "input")
+                                        v.attr("aria-label", "Filter mappings")
+                                        v.attr("placeholder", "Filter by model name")
+                                        v.prop_str("value", m.word)
+                                        v.on_input(.Type(.Flock(.MapWord)))
+                                    }
+                                    if !m.word.trim().is_empty() {
+                                        leaf(mut v, "p", "text-muted-foreground text-xs", s.say("Showing {{shown}} of {{total}} mappings", [("shown", "${shown.len()}"), ("total", "${m.rows.len()}")]))
+                                    }
+                                }
+                            }
+                            box(mut v, "grid grid-cols-[1fr_1fr_auto] gap-2 text-sm font-medium") { v =>
+                                leaf(mut v, "div", "", "Request Model Name")
+                                leaf(mut v, "div", "", "Upstream Model Name")
+                                leaf(mut v, "div", "w-10", "")
+                            }
+                            for r in shown {
+                                v.div { v =>
+                                    v.class("grid grid-cols-[1fr_1fr_auto] gap-2")
+                                    v.key("map-${r.id}")
+                                    map_side(r.id, true, r.from, mut v)
+                                    map_side(r.id, false, r.to, mut v)
+                                    v.button { v =>
+                                        v.class(MAP_DROP)
+                                        v.attr("type", "button")
+                                        v.attr("data-slot", "button")
+                                        v.attr("aria-label", "Delete mapping")
+                                        v.on_focus(.CloseMenu)
+                                        v.on_click(.Flock(.DropRow(r.id)))
+                                        icon(mut v, "trash2", "24", "h-4 w-4")
+                                    }
+                                }
+                            }
+                            if shown.is_empty() {
+                                leaf(mut v, "p", "text-muted-foreground py-3 text-center text-sm", "No matching items")
+                            }
+                        }
+                    }
+                    v.button { v =>
+                        v.class(BTN_ADD_ROW)
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.disabled(s.busy)
+                        v.on_focus(.CloseMenu)
+                        v.on_click(.Flock(.AddRow))
+                        icon(mut v, "plus", "24", "mr-2 h-4 w-4")
+                        v.text("Add Mapping")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The editor inside the channel's form, with hints about its models.
+pub fn map_section(s: State, mut v: web.View<Msg>) {
+    let set = !s.channel_form.mapping.trim().is_empty()
+    let missing = s.map_missing()
+    v.div { v =>
+        v.class(if set { "rounded-lg border p-4 transition-colors border-primary/35 ring-primary/20 ring-1" } else { "border-border/60 rounded-lg border p-4 transition-colors" })
+        v.attr("role", "group")
+        v.attr("aria-label", "Model Mapping")
+        v.div { v =>
+            v.class("grid gap-2 space-y-3")
+            v.attr("data-slot", "form-item")
+            box(mut v, "flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between") { v =>
+                box(mut v, "space-y-1") { v =>
+                    box(mut v, "flex items-center gap-2") { v =>
+                        v.label { v =>
+                            v.class(MAP_LABEL)
+                            v.attr("data-slot", "form-label")
+                            v.text("Model Mapping")
+                        }
+                        if set {
+                            v.span { v =>
+                                v.class("inline-flex shrink-0 items-center text-success")
+                                v.attr("role", "img")
+                                v.attr("aria-label", "Configured")
+                                v.attr("title", "Configured")
+                                icon(mut v, "check", "24", "size-3.5")
+                            }
+                        }
+                        v.button { v =>
+                            v.class(MAP_HELP)
+                            v.attr("id", "menu-map-help")
+                            v.attr("type", "button")
+                            v.attr("data-slot", "popover-trigger")
+                            v.attr("aria-label", "How model mapping works")
+                            v.on_click(.OpenMenu(.MapHelp))
+                            leaf(mut v, "span", "sr-only", "Learn more")
+                            icon(mut v, "circle-question-mark", "24", "size-4 [&>circle]:hidden")
+                        }
+                    }
+                    v.p { v =>
+                        v.class("text-muted-foreground text-sm")
+                        v.attr("data-slot", "form-description")
+                        v.text("For this channel, map the model name in client requests to the model name sent upstream.")
+                    }
+                }
+            }
+            map_editor(s, true, mut v)
+            if !s.flock.map.problem.is_empty() {
+                v.div { v =>
+                    v.class(ALERT_BAD)
+                    v.attr("data-slot", "alert")
+                    v.attr("role", "alert")
+                    v.div { v =>
+                        v.class(ALERT_TEXT)
+                        v.attr("data-slot", "alert-description")
+                        v.text("Model Mapping must be a JSON object like")
+                        v.text(" ")
+                        leaf(mut v, "code", "font-mono", "{\"gpt-4\":\"Azure-GPT4\"}")
+                        v.text(". Please fix the JSON before saving.")
+                    }
+                }
+            }
+            if !missing.is_empty() {
+                v.div { v =>
+                    v.class(AMBER_NOTE)
+                    v.attr("data-slot", "alert")
+                    v.attr("role", "alert")
+                    v.div { v =>
+                        v.class(AMBER_NOTE_TEXT)
+                        v.attr("data-slot", "alert-description")
+                        leaf(mut v, "span", "", "${s.tr("Add")} ${quoted_names(missing)} ${s.tr("to the Models list so users can use them before the mapping sends traffic upstream.")}")
+                        box(mut v, "flex shrink-0 flex-wrap gap-2") { v =>
+                            v.button { v =>
+                                v.class(BTN_SMALL)
+                                v.attr("type", "button")
+                                v.attr("data-slot", "button")
+                                v.on_click(.Flock(.AddMissing))
+                                v.text("Add missing models")
+                            }
+                            v.button { v =>
+                                v.class(BTN_SMALL_GHOST)
+                                v.attr("type", "button")
+                                v.attr("data-slot", "button")
+                                v.on_click(.Flock(.ToModels))
+                                v.text("View models")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The hint under the form's list of models.
+pub fn map_hints(s: State, mut v: web.View<Msg>) {
+    let n = mapping_of(s.channel_form.mapping).len()
+    let exposed = s.map_exposed()
+    box(mut v, "text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 text-xs") { v =>
+        icon(mut v, "route", "24", "size-3.5 shrink-0")
+        if n > 0 {
+            leaf(mut v, "span", "", s.say("{{count}} model(s) redirected", [("count", "$n")]))
+        }
+        v.button { v =>
+            v.class(LINK_TINY)
+            v.attr("type", "button")
+            v.attr("data-slot", "button")
+            v.on_click(.Flock(.ToMapping))
+            v.text(if n > 0 { "Edit mapping" } else { "Set up model redirects" })
+        }
+    }
+    if !exposed.is_empty() {
+        v.div { v =>
+            v.class(AMBER_NOTE)
+            v.attr("data-slot", "alert")
+            v.attr("role", "alert")
+            v.div { v =>
+                v.class(AMBER_NOTE_TEXT)
+                v.attr("data-slot", "alert-description")
+                leaf(mut v, "span", "", "${s.tr("The mapped upstream model(s)")} ${quoted_names(exposed)} ${s.tr("are also listed here. Remove them from Models to keep the `/v1/models` response user-friendly and hide vendor-specific names.")}")
+                box(mut v, "flex shrink-0 flex-wrap gap-2") { v =>
+                    v.button { v =>
+                        v.class(BTN_SMALL)
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.on_click(.Flock(.HideTargets))
+                        v.text("Remove mapped targets")
+                    }
+                    v.button { v =>
+                        v.class(BTN_SMALL_GHOST)
+                        v.attr("type", "button")
+                        v.attr("data-slot", "button")
+                        v.on_click(.Flock(.ToMapping))
+                        v.text("View mapping")
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── Names for many models ────────────────────────────────────────────────────
+
+priv fn way_choice(on: bool, title: str, hint: str, msg: Msg, mut v: web.View<Msg>) {
+    v.label { v =>
+        v.class(FIELD_LABEL)
+        v.attr("data-slot", "field-label")
+        v.on_click(msg)
+        v.div { v =>
+            v.class(MAP_WAY)
+            v.attr("role", "group")
+            v.attr("data-slot", "field")
+            v.attr("data-orientation", "horizontal")
+            if on { v.attr("data-checked", "") }
+            v.button { v =>
+                v.class(RADIO_DOT)
+                v.attr("type", "button")
+                v.attr("role", "radio")
+                v.attr("aria-checked", if on { "true" } else { "false" })
+                v.attr("aria-label", title)
+                if on { v.attr("data-checked", "") }
+                if !on { v.attr("data-unchecked", "") }
+                v.attr("data-slot", "radio-group-item")
+                if on {
+                    v.span { v =>
+                        v.class("flex size-4 items-center justify-center")
+                        v.attr("data-slot", "radio-group-indicator")
+                        leaf(mut v, "span", "bg-primary-foreground absolute top-1/2 left-1/2 size-2 -translate-x-1/2 -translate-y-1/2 rounded-full", "")
+                    }
+                }
+            }
+            box(mut v, "min-w-0") { v =>
+                leaf(mut v, "span", "", title)
+                v.p { v =>
+                    v.class(FIELD_HINT)
+                    v.attr("data-slot", "field-description")
+                    v.text(hint)
+                }
+            }
+        }
+    }
+}
+
+priv fn source_tab(on: bool, label: str, msg: Msg, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class("$TAB h-auto min-h-8 whitespace-normal")
+        v.attr("type", "button")
+        v.attr("role", "tab")
+        v.attr("aria-selected", if on { "true" } else { "false" })
+        if on { v.attr("data-active", "") }
+        v.attr("data-orientation", "horizontal")
+        v.attr("data-slot", "tabs-trigger")
+        v.on_click(msg)
+        leaf(mut v, "span", "", label)
+    }
+}
+
+priv fn rule_field(id: str, label: str, value: str, hint: str, note: str, field: Field, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(RULE_FIELD)
+        v.attr("role", "group")
+        v.attr("data-slot", "field")
+        v.attr("data-orientation", "vertical")
+        v.label { v =>
+            v.class(FIELD_LABEL)
+            v.attr("data-slot", "field-label")
+            v.attr("for", id)
+            v.text(label)
+        }
+        v.input { v =>
+            v.class(INPUT)
+            v.attr("id", id)
+            v.attr("type", "text")
+            v.attr("autocomplete", "off")
+            v.attr("data-slot", "input")
+            v.attr("placeholder", hint)
+            v.prop_str("value", value)
+            v.on_input(.Type(field))
+        }
+        if !note.is_empty() {
+            v.p { v =>
+                v.class(FIELD_HINT)
+                v.attr("data-slot", "field-description")
+                v.text(note)
+            }
+        }
+    }
+}
+
+priv fn draw_map_add(s: State, mut v: web.View<Msg>) {
+    let d = s.flock
+    let picked = s.desk.pick.picked
+    let made = d.derive(picked)
+    let ruled = d.has_rule()
+    let ready = ruled && !made.pairs.is_empty()
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(RESULTS_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Batch add mappings")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--dialog-content-height: auto;")
+        flock_head("Batch add mappings", "Users call the model on the left. The platform forwards the request to the upstream model on the right.", mut v)
+        box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+            box(mut v, MAP_ADD_BODY) { v =>
+                v.el("fieldset") { v =>
+                    v.class("flex flex-col gap-4 has-[>[data-slot=checkbox-group]]:gap-3 has-[>[data-slot=radio-group]]:gap-3")
+                    v.attr("data-slot", "field-set")
+                    v.el("legend") { v =>
+                        v.class("mb-1.5 font-medium data-[variant=label]:text-sm data-[variant=legend]:text-base")
+                        v.attr("data-slot", "field-legend")
+                        v.attr("data-variant", "label")
+                        v.text("What do you want to change?")
+                    }
+                    v.div { v =>
+                        v.class("grid w-full gap-2 sm:grid-cols-2")
+                        v.attr("role", "radiogroup")
+                        v.attr("aria-label", "What do you want to change?")
+                        v.attr("data-slot", "radio-group")
+                        way_choice(d.aliases, "Create aliases for users", "Keep upstream names; choose what users call.", .Flock(.Way(true)), mut v)
+                        way_choice(!d.aliases, "Change upstream model names", "Keep the names users call; change what is sent upstream.", .Flock(.Way(false)), mut v)
+                    }
+                }
+                box(mut v, "grid gap-6 md:grid-cols-2") { v =>
+                    v.section { v =>
+                        v.class("flex min-w-0 flex-col gap-3")
+                        leaf(mut v, "h3", "text-sm font-semibold", if d.aliases { "1. Select upstream models" } else { "1. Select models users call" })
+                        if d.kept.inside && !d.kept.fetched.is_empty() {
+                            v.div { v =>
+                                v.class("group/tabs flex gap-2 data-horizontal:flex-col")
+                                v.attr("data-orientation", "horizontal")
+                                v.attr("data-horizontal", "")
+                                v.attr("data-slot", "tabs")
+                                v.div { v =>
+                                    v.class(PICK_TABS)
+                                    v.attr("role", "tablist")
+                                    v.attr("aria-label", "Select models")
+                                    v.attr("data-orientation", "horizontal")
+                                    v.attr("data-slot", "tabs-list")
+                                    source_tab(d.upstream, "${s.tr("Upstream model list")} (${d.kept.fetched.len()})", .Flock(.Source(true)), mut v)
+                                    source_tab(!d.upstream, "${s.tr("Channel models")} (${s.channel_form.models.len()})", .Flock(.Source(false)), mut v)
+                                }
+                            }
+                        }
+                        pick_list(s, picked, mut v)
+                        leaf(mut v, "p", "text-muted-foreground text-sm", "${picked.len()} model(s) selected")
+                    }
+                    v.section { v =>
+                        v.class("flex min-w-0 flex-col gap-3")
+                        leaf(mut v, "h3", "text-sm font-semibold", if d.aliases { "2. Set names users call" } else { "2. Set upstream model names" })
+                        v.div { v =>
+                            v.class(GEAR_FIELDS)
+                            v.attr("data-slot", "field-group")
+                            v.div { v =>
+                                v.class(RULE_FIELD)
+                                v.attr("role", "group")
+                                v.attr("data-slot", "field")
+                                v.attr("data-orientation", "vertical")
+                                v.label { v =>
+                                    v.class(FIELD_LABEL)
+                                    v.attr("data-slot", "field-label")
+                                    v.attr("for", "menu-map-rule")
+                                    v.text("Rule")
+                                }
+                                v.button { v =>
+                                    v.class(SELECT_WHOLE)
+                                    v.attr("id", "menu-map-rule")
+                                    v.attr("type", "button")
+                                    v.attr("role", "combobox")
+                                    v.attr("aria-label", "Rule")
+                                    v.attr("data-slot", "select-trigger")
+                                    v.attr("data-size", "default")
+                                    v.on_click(.OpenMenu(.MapRule))
+                                    v.span { v =>
+                                        v.class("flex flex-1 text-left")
+                                        v.attr("data-slot", "select-value")
+                                        v.text(MAP_RULES[d.rule.to_u64()])
+                                    }
+                                    icon(mut v, "caret", "24", "text-muted-foreground pointer-events-none size-4")
+                                }
+                            }
+                            if d.rule == 4 {
+                                box(mut v, "grid gap-3 sm:grid-cols-2") { v =>
+                                    rule_field("map-find", "Find", d.find, ".", "", .Flock(.Find), mut v)
+                                    rule_field("map-put", "Replace with", d.put, "-", "", .Flock(.Put), mut v)
+                                }
+                            } else {
+                                let front = d.rule == 1 || d.rule == 3
+                                rule_field("map-affix", if front { "Prefix" } else { "Suffix" }, d.affix, if front { "openai/" } else { "-all" }, if d.rule < 2 { "Separate several values with commas" } else { "" }, .Flock(.Affix), mut v)
+                            }
+                        }
+                        v.section { v =>
+                            v.class("mt-2 flex min-w-0 flex-col gap-3 rounded-lg border p-3")
+                            leaf(mut v, "h3", "text-sm font-semibold", "3. Review mappings")
+                            box(mut v, "text-muted-foreground grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-2 text-xs") { v =>
+                                leaf(mut v, "span", "", "Users call")
+                                v.span { v =>
+                                    v.attr("aria-hidden", "true")
+                                    v.text("→")
+                                }
+                                leaf(mut v, "span", "", "Upstream receives")
+                            }
+                            if ready {
+                                v.ul { v =>
+                                    v.class("flex max-h-56 flex-col gap-2 overflow-y-auto font-mono text-xs")
+                                    v.attr("aria-label", "Preview")
+                                    for i in 0..made.pairs.len() {
+                                        v.li { v =>
+                                            v.class("grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-start gap-2")
+                                            v.key("pair-${made.pairs[i].0}")
+                                            v.span { v =>
+                                                v.class("min-w-0 wrap-anywhere")
+                                                v.attr("translate", "no")
+                                                v.text(made.pairs[i].0)
+                                            }
+                                            icon(mut v, "svg-c3c9", "24", "size-3.5 shrink-0")
+                                            v.span { v =>
+                                                v.class("min-w-0 wrap-anywhere")
+                                                v.attr("translate", "no")
+                                                v.text(made.pairs[i].1)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if picked.is_empty() {
+                                leaf(mut v, "p", "text-muted-foreground text-sm", "Select at least one model to preview mappings.")
+                                leaf(mut v, "p", "text-muted-foreground text-xs", "Example: users call gpt-4o; upstream receives gpt-4o-all.")
+                            } else if !ruled {
+                                leaf(mut v, "p", "text-muted-foreground text-sm", "Enter a rule to preview mappings.")
+                            }
+                            if ruled && made.same > 0 {
+                                leaf(mut v, "p", "text-muted-foreground text-xs", s.say("{{count}} model(s) unchanged by the rule were skipped", [("count", "${made.same}")]))
+                            }
+                            if ruled && made.taken > 0 {
+                                leaf(mut v, "p", "text-warning text-xs", s.say("{{count}} model(s) skipped because another model derives the same request name", [("count", "${made.taken}")]))
+                            }
+                        }
+                        if d.aliases {
+                            v.div { v =>
+                                v.class("flex items-center gap-2")
+                                v.attr("role", "group")
+                                v.attr("data-slot", "field")
+                                mark_box(if d.sync { 2 } else { 0 }, "Publish the request names and remove the raw upstream names from the model list", .Flock(.Sync), mut v)
+                                v.label { v =>
+                                    v.class("text-sm leading-5 font-normal")
+                                    v.attr("data-slot", "field-label")
+                                    v.on_click(.Flock(.Sync))
+                                    v.text("Publish the request names and remove the raw upstream names from the model list")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        v.div { v =>
+            v.class(DIALOG_BAR)
+            v.attr("data-slot", "dialog-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.on_click(.CloseDialog)
+                v.text("Cancel")
+            }
+            v.button { v =>
+                v.class(BTN_PRIMARY)
+                v.attr("id", "map-add")
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.disabled(!ready)
+                v.on_click(.Flock(.AddNames))
+                v.text(s.say("Add {{count}} mapping(s)", [("count", "${made.pairs.len()}")]))
+            }
+        }
+        dialog_cross(.CloseDialog, mut v)
+    }
+}
+
+priv fn draw_map_missing(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "alert-dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "alertdialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Models not in list, may fail to invoke")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "alert-dialog-content")
+        v.attr("data-size", "default")
+        v.div { v =>
+            v.class(DIALOG_HEAD_LINE)
+            v.attr("data-slot", "alert-dialog-header")
+            v.h2 { v =>
+                v.class(DIALOG_TITLE)
+                v.attr("data-slot", "alert-dialog-title")
+                v.text("Models not in list, may fail to invoke")
+            }
+            v.div { v =>
+                v.class(MISSING_TEXT)
+                v.attr("data-slot", "alert-dialog-description")
+                leaf(mut v, "div", "", "The following models in the model redirect have not been added to the \"Models\" list and may fail during invocation due to missing available models:")
+                v.div { v =>
+                    v.class("rounded-md bg-red-50 p-2 font-mono text-xs break-all text-red-600 dark:bg-red-950/50 dark:text-red-400")
+                    v.attr("translate", "no")
+                    v.text(joined(s.map_missing(), ", "))
+                }
+                leaf(mut v, "div", "", "You can manually add them in \"Custom Model Names\", click \"Fill\" and then submit, or use the operations below to handle automatically.")
+            }
+        }
+        v.div { v =>
+            v.class(MISSING_FOOT)
+            v.attr("data-slot", "alert-dialog-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "alert-dialog-cancel")
+                v.on_click(.CloseDialog)
+                v.text("Go back and edit")
+            }
+            v.button { v =>
+                v.class(BTN_SOFT)
+                v.attr("type", "button")
+                v.attr("data-slot", "button")
+                v.on_click(.Flock(.Anyway))
+                v.text("Submit directly")
+            }
+            v.button { v =>
+                v.class(BTN_PRIMARY)
+                v.attr("type", "button")
+                v.attr("data-slot", "alert-dialog-action")
+                v.on_click(.Flock(.WithMissing))
+                v.text("Add and submit")
+            }
+        }
+    }
+}

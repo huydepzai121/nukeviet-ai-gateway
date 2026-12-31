@@ -35,6 +35,10 @@ if (!empty($_SERVER['PATH_INFO'])) {
 } elseif (isset($_GET['_p'])) {
     $aigw_path = (string) $_GET['_p'];
 }
+if (preg_match('#^/?console(/|$)#', $aigw_path)) {
+    require NV_ROOTDIR . '/modules/aigateway/console.php';
+    exit();
+}
 $aigw_path = preg_replace('#[^a-zA-Z0-9/_\-.:@()]#', '', $aigw_path);
 
 $kernel = new NukeViet\Module\aigateway\Gateway\Kernel(

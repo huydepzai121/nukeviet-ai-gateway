@@ -1,0 +1,1531 @@
+/// Subscriptions: the list of plans with its drawer and questions, one person's subscriptions, and the wallet's card.
+namespace console
+
+pub fn draw_plans(s: State, mut v: web.View<Msg>) {
+    box(mut v, "shrink-0 px-3 pt-3 pb-2.5 sm:px-4 sm:pt-5 sm:pb-3") { v =>
+        box(mut v, TITLE_ROW) { v =>
+            box(mut v, "min-w-0 flex-1") { v =>
+                leaf(mut v, "h2", "truncate text-base font-bold tracking-tight sm:text-lg", "Subscription Management")
+            }
+            box(mut v, TITLE_ACTIONS) { v =>
+                box(mut v, "flex items-center gap-2") { v =>
+                    v.div { v =>
+                        v.class(PLAN_ALERT)
+                        v.attr("data-slot", "alert")
+                        v.attr("role", "alert")
+                        icon(mut v, "info", "24", "h-4 w-4")
+                        v.div { v =>
+                            v.class(PLAN_ALERT_TEXT)
+                            v.attr("data-slot", "alert-description")
+                            v.text("Stripe/Creem requires creating products on the third-party platform and entering the ID")
+                        }
+                    }
+                    box(mut v, "flex gap-2") { v =>
+                        v.button { v =>
+                            v.class(BTN_SMALL_PRIMARY)
+                            v.attr("type", "button")
+                            v.attr("id", "create-plan")
+                            v.attr("data-slot", "button")
+                            v.on_click(.OpenSheet(.Plan(0)))
+                            icon(mut v, "plus", "24", "h-4 w-4")
+                            v.text("Create Plan")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    box(mut v, PAGE_BODY) { v =>
+        box(mut v, "flex h-full min-h-0 flex-col gap-4") { v =>
+            box(mut v, "min-h-0 flex-1") { v =>
+                box(mut v, "flex h-full min-h-0 flex-col gap-2.5 sm:gap-3") { v =>
+                    let rows = s.plan_page()
+                    if s.mobile {
+                        box(mut v, "min-h-0 flex-1 overflow-y-auto") { v =>
+                            if rows.is_empty() {
+                                list_note(s, "No subscription plans yet", "Click \"Create Plan\" to create your first subscription plan", mut v)
+                            } else {
+                                box(mut v, "divide-y overflow-hidden rounded-lg border") { v =>
+                                    for p in rows {
+                                        plan_card(s, p, mut v)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        box(mut v, TABLE_BOX) { v =>
+                            box(mut v, "flex flex-col h-full min-h-0") { v =>
+                                box(mut v, TABLE_SCROLL) { v =>
+                                    plan_table(s, rows, mut v)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pager(s, mut v)
+}
+
+/// Columns with a sort menu, by the number in `Menu.PlanSort`.
+priv const PLAN_SORTS: [str; 5] = ["ID", "Plan", "Price", "Priority", "Status"]
+
+/// The plans on the open page of the list.
+pub fn State.plan_page(s: State) -> Vec<PlanRow> {
+    let all = s.plans.sorted()
+    let from = (s.paging.page - 1) * s.paging.size
+    let out: Vec<PlanRow> = []
+    for i in 0..all.len() {
+        let at = i.to_i64()
+        if at >= from && at < from + s.paging.size { out.push(all[i].clone()) }
+    }
+    out
+}
+
+priv fn plan_table(s: State, rows: [PlanRow], mut v: web.View<Msg>) {
+    v.table { v =>
+        v.class(TABLE)
+        v.attr("data-slot", "table")
+        v.attr("style", "min-width: max(100%, 1150px); table-layout: auto; width: 100%;")
+        v.el("colgroup") { v =>
+            for w in ["5.21739%", "17.3913%", "8.69565%", "8.69565%", "8.69565%", "8.69565%", "6.95652%", "12.1739%", "13.0435%", "10.4348%", "1%"] {
+                v.el("col") { v =>
+                    v.attr("style", "width: $w;")
+                }
+            }
+        }
+        v.thead { v =>
+            v.class(THEAD)
+            v.attr("data-slot", "table-header")
+            v.tr { v =>
+                v.class(HEAD_ROW)
+                v.attr("data-slot", "table-row")
+                plan_sort_th(s, 0, mut v)
+                plan_sort_th(s, 1, mut v)
+                plan_sort_th(s, 2, mut v)
+                plain_th("Validity", mut v)
+                plain_th("Quota Reset", mut v)
+                plan_sort_th(s, 3, mut v)
+                plan_sort_th(s, 4, mut v)
+                plain_th("Payment Channel", mut v)
+                plain_th("Plan Quota", mut v)
+                plain_th("Upgrade Group", mut v)
+                v.th { v =>
+                    v.class(TH_ACTIONS)
+                    v.attr("data-slot", "table-head")
+                    v.text("Actions")
+                }
+            }
+        }
+        v.tbody { v =>
+            v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+            v.attr("data-slot", "table-body")
+            if rows.is_empty() {
+                table_note(s, "No subscription plans yet", "Click \"Create Plan\" to create your first subscription plan", mut v)
+            }
+            for p in rows {
+                plan_row(s, p, mut v)
+            }
+        }
+    }
+}
+
+priv fn plan_sort_th(s: State, n: u32, mut v: web.View<Msg>) {
+    v.th { v =>
+        v.class(TH)
+        v.attr("data-slot", "table-head")
+        box(mut v, "flex items-center space-x-2") { v =>
+            v.button { v =>
+                v.class(SORT_HEAD)
+                v.attr("type", "button")
+                v.attr("id", "menu-plan-sort-$n")
+                v.attr("data-slot", "dropdown-menu-trigger")
+                v.on_click(.OpenMenu(.PlanSort(n)))
+                leaf(mut v, "span", "", PLAN_SORTS[n.to_u64()])
+                icon(mut v, if s.plans.sort != .Some(n) { "chevrons-up-down" } else if s.plans.sort_up { "arrow-up" } else { "arrow-down" }, "24", "ms-2 h-4 w-4")
+            }
+        }
+    }
+}
+
+priv fn plan_name(p: PlanRow, mut v: web.View<Msg>) {
+    box(mut v, "max-w-full min-w-0") { v =>
+        v.div { v =>
+            v.class("truncate font-medium")
+            v.attr("translate", "no")
+            v.text(p.title)
+        }
+        if !p.subtitle.is_empty() {
+            v.div { v =>
+                v.class("text-muted-foreground truncate text-xs")
+                v.attr("translate", "no")
+                v.text(p.subtitle)
+            }
+        }
+    }
+}
+
+priv fn plan_state(p: PlanRow, mut v: web.View<Msg>) {
+    if p.enabled {
+        badge(BADGE_SUCCESS, "Enabled", mut v)
+    } else {
+        badge(BADGE_MUTED, "Disabled", mut v)
+    }
+}
+
+priv fn plan_row(s: State, p: PlanRow, mut v: web.View<Msg>) {
+    let cycle = plan_cycle(s, p)
+    v.tr { v =>
+        v.class(HEAD_ROW)
+        v.key("plan-${p.id}")
+        v.attr("data-slot", "table-row")
+        v.td { v =>
+            v.class(TD)
+            v.attr("data-slot", "table-cell")
+            leaf(mut v, "span", "text-muted-foreground inline-block font-mono tabular-nums", "${p.id}")
+        }
+        v.td { v =>
+            v.class(TD)
+            v.attr("data-slot", "table-cell")
+            plan_name(p, mut v)
+        }
+        v.td { v =>
+            v.class(TD)
+            v.attr("data-slot", "table-cell")
+            leaf(mut v, "span", "font-semibold text-emerald-600", "$$${two_decimals(p.price_amount)}")
+        }
+        v.td { v =>
+            v.class(TD)
+            v.attr("data-slot", "table-cell")
+            leaf(mut v, "span", "text-muted-foreground", plan_length(s, p))
+        }
+        v.td { v =>
+            v.class(TD)
+            v.attr("data-slot", "table-cell")
+            leaf(mut v, "span", "text-muted-foreground", if cycle.is_empty() { "No Reset" } else { cycle })
+        }
+        v.td { v =>
+            v.class(TD)
+            v.attr("data-slot", "table-cell")
+            leaf(mut v, "span", "text-muted-foreground", "${p.sort_order}")
+        }
+        v.td { v =>
+            v.class(TD)
+            v.attr("data-slot", "table-cell")
+            plan_state(p, mut v)
+        }
+        v.td { v =>
+            v.class(TD)
+            v.attr("data-slot", "table-cell")
+            v.div { v =>
+                v.class(GROUP_CELL)
+                v.attr("data-slot", "badge-cell")
+                if !p.stripe_price_id.is_empty() {
+                    badge(CARD_BADGE_OFF, "Stripe", mut v)
+                }
+                if !p.creem_product_id.is_empty() {
+                    badge(CARD_BADGE_OFF, "Creem", mut v)
+                }
+                if !p.waffo_pancake_product_id.is_empty() {
+                    badge(CARD_BADGE_OFF, "Waffo Pancake", mut v)
+                }
+            }
+        }
+        v.td { v =>
+            v.class(TD)
+            v.attr("data-slot", "table-cell")
+            leaf(mut v, "span", "text-muted-foreground", quota_or_all(s, p.total_amount))
+        }
+        v.td { v =>
+            v.class(TD)
+            v.attr("data-slot", "table-cell")
+            if p.upgrade_group.is_empty() {
+                leaf(mut v, "span", "text-muted-foreground", "No Upgrade")
+            } else {
+                v.div { v =>
+                    v.class(GROUP_CELL)
+                    v.attr("data-slot", "badge-cell")
+                    badge(group_class(GROUP_TAG, p.upgrade_group), p.upgrade_group, mut v)
+                }
+            }
+        }
+        v.td { v =>
+            v.class(TD_ACTIONS)
+            v.attr("data-slot", "table-cell")
+            plan_actions(p, mut v)
+        }
+    }
+}
+
+priv fn plan_actions(p: PlanRow, mut v: web.View<Msg>) {
+    box(mut v, "-ml-1.5 flex items-center gap-1") { v =>
+        v.button { v =>
+            v.class(ROW_ICON)
+            v.attr("type", "button")
+            v.attr("data-slot", "tooltip-trigger")
+            v.attr("aria-label", "Edit")
+            v.attr("title", "Edit")
+            v.on_click(.OpenSheet(.Plan(p.id)))
+            icon(mut v, "pencil", "24", "")
+        }
+        v.button { v =>
+            v.class(ROW_ICON)
+            v.attr("type", "button")
+            v.attr("data-slot", "tooltip-trigger")
+            v.attr("aria-label", "Reset subscription quota")
+            v.attr("title", "Reset subscription quota")
+            v.on_click(.AskDelete(.ResetPlan(p.id)))
+            icon(mut v, "rotate-ccw", "24", "")
+        }
+        if p.enabled {
+            v.button { v =>
+                v.class(ROW_ICON_OFF)
+                v.attr("type", "button")
+                v.attr("data-slot", "tooltip-trigger")
+                v.attr("aria-label", "Disable")
+                v.attr("title", "Disable")
+                v.on_click(.AskDelete(.SwitchPlan(p.id)))
+                icon(mut v, "power-off", "24", "")
+            }
+        } else {
+            v.button { v =>
+                v.class(ROW_ICON_ON)
+                v.attr("type", "button")
+                v.attr("data-slot", "tooltip-trigger")
+                v.attr("aria-label", "Enable")
+                v.attr("title", "Enable")
+                v.on_click(.AskDelete(.SwitchPlan(p.id)))
+                icon(mut v, "power", "24", "")
+            }
+        }
+    }
+}
+
+priv fn plan_card(s: State, p: PlanRow, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("[background-color:var(--data-table-card-bg,var(--table-row))] px-3 py-2.5")
+        v.key("plan-${p.id}")
+        box(mut v, "flex min-w-0 items-start gap-2") { v =>
+            box(mut v, "min-w-0 flex-1") { v =>
+                box(mut v, "flex items-center justify-between gap-2") { v =>
+                    box(mut v, ROW_CARD_NAME) { v =>
+                        plan_name(p, mut v)
+                    }
+                    box(mut v, "flex-none [&_[data-slot=status-badge]]:max-w-none") { v =>
+                        plan_state(p, mut v)
+                    }
+                }
+                box(mut v, "mt-1.5 grid grid-cols-2 gap-x-3 gap-y-1.5") { v =>
+                    card_cell("Price", mut v) { v =>
+                        leaf(mut v, "span", "font-semibold text-emerald-600", "$$${two_decimals(p.price_amount)}")
+                    }
+                    card_cell("Validity", mut v) { v =>
+                        leaf(mut v, "span", "text-muted-foreground", plan_length(s, p))
+                    }
+                }
+                box(mut v, "mt-1 -mb-0.5 flex justify-end") { v =>
+                    plan_actions(p, mut v)
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_plan_sorts(s: State, n: u32, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("isolate z-50 outline-none")
+        v.attr("style", s.popup_style(false, false))
+        v.div { v =>
+            v.class(MENU_192)
+            v.attr("role", "menu")
+            if true { v.attr("data-open", "") }
+            v.attr("data-side", "bottom")
+            v.attr("data-slot", "dropdown-menu-content")
+            v.attr("style", "width: auto; min-width: 8rem;")
+            sort_line(.SortPlans(n, true), "arrow-up", "Asc", mut v)
+            sort_line(.SortPlans(n, false), "arrow-down", "Desc", mut v)
+        }
+    }
+}
+
+// ── Drawer ───────────────────────────────────────────────────────────────────
+
+priv fn plan_heading(tone: str, icon_name: str, title: str, mut v: web.View<Msg>) {
+    v.h3 { v =>
+        v.class("flex items-center gap-2 text-sm font-medium")
+        v.span { v =>
+            v.class(tone)
+            v.attr("aria-hidden", "true")
+            icon(mut v, icon_name, "24", "")
+        }
+        v.text(title)
+    }
+}
+
+priv fn plan_number(s: State, field: Field, name: str, label: str, least: str, step: str, hint: str, problem: str, help: str, off: bool, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("grid gap-2")
+        v.attr("data-slot", "form-item")
+        v.label { v =>
+            v.class(LABEL)
+            v.attr("data-slot", "form-label")
+            v.attr("for", name)
+            v.text(label)
+        }
+        v.input { v =>
+            v.class(INPUT)
+            v.attr("id", name)
+            v.attr("name", name)
+            v.attr("type", "number")
+            v.attr("min", least)
+            v.attr("step", step)
+            v.attr("placeholder", hint)
+            v.attr("data-slot", "form-control")
+            v.disabled(off)
+            v.attr("aria-invalid", if problem.is_empty() { "false" } else { "true" })
+            v.prop_str("value", s.field_text(field))
+            v.on_input(.Type(field))
+        }
+        if !help.is_empty() {
+            help_text(help, mut v)
+        }
+        field_error(problem, mut v)
+    }
+}
+
+/// A box that opens a list of choices.
+pub fn combo_box(id: str, label: str, value: str, hint: str, menu: Menu, off: bool, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(PICK_BOX)
+        v.attr("id", id)
+        v.attr("data-slot", "input-group")
+        v.attr("role", "group")
+        v.on_click(.OpenMenu(menu))
+        v.input { v =>
+            v.class(PICK_INPUT)
+            v.attr("type", "text")
+            v.attr("role", "combobox")
+            v.attr("readonly", "")
+            v.attr("data-slot", "input-group-control")
+            v.attr("aria-label", label)
+            v.attr("placeholder", hint)
+            v.disabled(off)
+            v.prop_str("value", value)
+        }
+        v.div { v =>
+            v.class(PICK_END)
+            v.attr("role", "group")
+            v.attr("data-slot", "input-group-addon")
+            v.attr("data-align", "inline-end")
+            v.button { v =>
+                v.class(PICK_BUTTON)
+                v.attr("type", "button")
+                v.attr("data-slot", "input-group-button")
+                v.attr("aria-label", "Open")
+                v.attr("data-size", "icon-xs")
+                v.disabled(off)
+                icon(mut v, "svg-1687", "24", "text-muted-foreground pointer-events-none size-4")
+            }
+        }
+    }
+}
+
+priv fn plan_select(id: str, label: str, value: str, menu: Menu, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("grid gap-2")
+        v.attr("data-slot", "form-item")
+        v.label { v =>
+            v.class(LABEL)
+            v.attr("data-slot", "form-label")
+            v.text(label)
+        }
+        v.button { v =>
+            v.class(SELECT_FIT)
+            v.attr("type", "button")
+            v.attr("id", id)
+            v.attr("role", "combobox")
+            v.attr("aria-label", label)
+            v.attr("data-slot", "form-control")
+            v.attr("data-size", "default")
+            v.on_click(.OpenMenu(menu))
+            v.span { v =>
+                v.class("flex flex-1 text-left")
+                v.attr("data-slot", "select-value")
+                v.text(value)
+            }
+            icon(mut v, "caret", "24", "text-muted-foreground pointer-events-none size-4")
+        }
+    }
+}
+
+priv fn plan_switch(n: u32, label: str, on: bool, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(SWITCH_ROW)
+        v.attr("data-slot", "form-item")
+        v.label { v =>
+            v.class(PLAN_SWITCH)
+            v.attr("data-slot", "form-label")
+            v.text(label)
+        }
+        switch(on, label, .PlanFlip(n), mut v)
+    }
+}
+
+pub fn draw_plan_sheet(s: State, id: i64, mut v: web.View<Msg>) {
+    let f = s.plans.form
+    let title = if id == 0 { "Create New Subscription Plan" } else { "Update Plan Info" }
+    v.div { v =>
+        v.class(OVERLAY_SHEET)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "sheet-overlay")
+        v.on_click(.CloseSheet)
+    }
+    v.div { v =>
+        v.class(SHEET_600)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", title)
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "sheet-content")
+        v.attr("data-side", "right")
+        v.div { v =>
+            v.class(SHEET_HEAD)
+            v.attr("data-slot", "sheet-header")
+            v.h2 { v =>
+                v.class("text-foreground text-base font-medium")
+                v.attr("data-slot", "sheet-title")
+                v.text(title)
+            }
+            v.p { v =>
+                v.class("text-muted-foreground text-sm")
+                v.attr("data-slot", "sheet-description")
+                v.text(if id == 0 { "Fill in the following info to create a new subscription plan" } else { "Modify existing subscription plan configuration" })
+            }
+        }
+        v.form { v =>
+            v.class("flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5")
+            v.attr("id", "subscription-form")
+            v.on_submit(.SavePlan)
+            v.section { v =>
+                v.class(SECTION)
+                plan_heading(HEALTH_ICON_INFO, "settings2", "Basic Info", mut v)
+                input_field(s, .PlanTitle, "title", "Plan Title", "e.g. Basic Plan", f.title_error, "", mut v)
+                input_field(s, .PlanSubtitle, "subtitle", "Plan Subtitle", "e.g. Suitable for light usage", "", "", mut v)
+                box(mut v, "grid grid-cols-1 gap-3 sm:grid-cols-2") { v =>
+                    plan_number(s, .PlanPrice, "price_amount", "Plan Price", "0", "0.01", "", f.price_error, "Amount the user pays to purchase this plan; the actual currency depends on the payment gateway.", false, mut v)
+                    plan_number(s, .PlanQuota, "total_amount", s.in_coin("Quota ({{currency}})"), "0", if s.shows_tokens() { "1" } else { "0.01" }, s.quota_hint(), f.quota_error, "Total quota included in the plan, usable per billing period. 0 means unlimited.", false, mut v)
+                }
+                box(mut v, "grid grid-cols-1 gap-3 sm:grid-cols-2") { v =>
+                    v.div { v =>
+                        v.class("grid gap-2")
+                        v.attr("data-slot", "form-item")
+                        v.label { v =>
+                            v.class(LABEL)
+                            v.attr("data-slot", "form-label")
+                            v.text("Upgrade Group")
+                        }
+                        box(mut v, "min-w-0 w-full") { v =>
+                            combo_box("menu-plan-up", "Upgrade Group", f.up, "No Upgrade", .PlanUp, false, mut v)
+                        }
+                    }
+                    v.div { v =>
+                        v.class("grid gap-2")
+                        v.attr("data-slot", "form-item")
+                        v.label { v =>
+                            v.class(LABEL)
+                            v.attr("data-slot", "form-label")
+                            v.text("Downgrade Group")
+                        }
+                        box(mut v, "min-w-0 w-full") { v =>
+                            combo_box("menu-plan-down", "Downgrade Group", f.down, "Downgrade to pre-purchase group", .PlanDown, false, mut v)
+                        }
+                        help_text("Downgrade to this group after the subscription expires", mut v)
+                    }
+                    plan_number(s, .PlanLimit, "max_purchase_per_user", "Purchase Limit", "0", "1", "", "", "Purchases count toward each user’s limit even after expiry. Set to 0 for unlimited purchases.", false, mut v)
+                }
+                plan_number(s, .PlanOrder, "sort_order", "Sort Order", "", "1", "", "", "", false, mut v)
+                box(mut v, "flex flex-col gap-3") { v =>
+                    plan_switch(0, "Enabled Status", f.enabled, mut v)
+                    plan_switch(1, "Allow balance redemption", f.by_balance, mut v)
+                    plan_switch(2, "Allow wallet balance after quota used up", f.overflow, mut v)
+                }
+            }
+            v.section { v =>
+                v.class(SECTION)
+                plan_heading(PLAN_ICON_TIME, "calendar-clock", "Duration Settings", mut v)
+                box(mut v, "grid grid-cols-1 gap-3 sm:grid-cols-2") { v =>
+                    plan_select("menu-plan-unit", "Duration Unit", name_in(PLAN_UNITS, f.unit), .PlanUnit, mut v)
+                    if f.unit == "custom" {
+                        plan_number(s, .PlanSeconds, "custom_seconds", "Custom Seconds", "1", "1", "", "", "", false, mut v)
+                    } else {
+                        plan_number(s, .PlanLength, "duration_value", "Duration Value", "1", "1", "", f.length_error, "", false, mut v)
+                    }
+                }
+            }
+            v.section { v =>
+                v.class(SECTION)
+                plan_heading(HEALTH_ICON_OK, "refresh-cw", "Quota Reset", mut v)
+                box(mut v, "grid grid-cols-1 gap-3 sm:grid-cols-2") { v =>
+                    plan_select("menu-plan-cycle", "Reset Cycle", name_in(PLAN_CYCLES, f.cycle), .PlanCycle, mut v)
+                    plan_number(s, .PlanCycleSeconds, "quota_reset_custom_seconds", "Custom Seconds", "0", "1", "", "", "", f.cycle != "custom", mut v)
+                }
+            }
+            v.section { v =>
+                v.class(SECTION)
+                plan_heading(GIFT_ICON, "credit-card", "Third-party Payment Config", mut v)
+                input_field(s, .PlanStripe, "stripe_price_id", "Stripe Price ID", "price_...", "", "", mut v)
+                input_field(s, .PlanCreem, "creem_product_id", "Creem Product ID", "prod_...", "", "", mut v)
+                v.div { v =>
+                    v.class("grid gap-2")
+                    v.attr("data-slot", "form-item")
+                    v.label { v =>
+                        v.class(LABEL)
+                        v.attr("data-slot", "form-label")
+                        v.text("Waffo Pancake Product ID")
+                    }
+                    box(mut v, "flex gap-2") { v =>
+                        box(mut v, "min-w-0 w-full flex-1") { v =>
+                            combo_box("menu-plan-item", "Waffo Pancake Product ID", item_label(s.plans.items, f.waffo), "Select a product", .PlanItem, s.plans.items.is_empty(), mut v)
+                        }
+                        let unready = s.plans.making || f.title.trim().is_empty() || (std.num.parse_f64(f.price.trim()) ?? 0.0) <= 0.0
+                        v.button { v =>
+                            v.class(VIEW_BUTTON)
+                            v.attr("id", "make-item")
+                            v.attr("type", "button")
+                            v.attr("data-slot", "button")
+                            v.disabled(unready)
+                            v.on_click(.MakePlanItem)
+                            v.text(if s.plans.making { s.tr("Creating...") } else { "+ ${s.tr("Create")}" })
+                        }
+                    }
+                    v.p { v =>
+                        v.class("text-muted-foreground text-sm")
+                        v.attr("data-slot", "form-description")
+                        v.text("Creates a Pancake product in the saved store using this plan’s title and price. Requires Waffo Pancake to be fully configured in Payment settings first.")
+                    }
+                    help_text("Creates a Pancake product in the saved store using this plan’s title and price. Requires Waffo Pancake to be fully configured in Payment settings first.", mut v)
+                }
+            }
+        }
+        v.div { v =>
+            v.class(SHEET_FOOT)
+            v.attr("data-slot", "sheet-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "sheet-close")
+                v.on_click(.CloseSheet)
+                v.text("Close")
+            }
+            v.button { v =>
+                v.class(BTN_PRIMARY)
+                v.attr("type", "button")
+                v.attr("id", "save-plan")
+                v.attr("data-slot", "button")
+                v.disabled(s.busy)
+                v.on_click(.SavePlan)
+                v.text(if s.busy { "Saving..." } else { "Save changes" })
+            }
+        }
+        sheet_x(mut v)
+    }
+}
+
+priv fn combo_row(n: u64, label: str, on: bool, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(COMBO_ITEM)
+        v.attr("role", "option")
+        v.attr("aria-selected", if on { "true" } else { "false" })
+        v.attr("data-slot", "combobox-item")
+        v.on_click(.PlanPick(n))
+        leaf(mut v, "span", "min-w-0 break-words", label)
+    }
+}
+
+pub fn draw_plan_menu(s: State, mut v: web.View<Msg>) {
+    let f = s.plans.form
+    let menu = s.menu
+    v.div { v =>
+        v.class("isolate z-50")
+        v.attr("style", "${s.popup_style(false, false)} margin-top: 2px;")
+        if menu == Menu.PlanUnit || menu == Menu.PlanCycle || menu == Menu.PayFirst {
+            v.div { v =>
+                v.class(SELECT_POPUP)
+                if true { v.attr("data-open", "") }
+                v.attr("role", "presentation")
+                v.attr("data-slot", "select-content")
+                v.attr("data-side", "bottom")
+                v.div { v =>
+                    v.class("scroll-my-1 p-1")
+                    v.attr("role", "listbox")
+                    if menu == Menu.PlanUnit {
+                        for i in 0..PLAN_UNITS.len() {
+                            select_row(.PlanPick(i), PLAN_UNITS[i].1, f.unit == PLAN_UNITS[i].0, mut v)
+                        }
+                    } else if menu == Menu.PlanCycle {
+                        for i in 0..PLAN_CYCLES.len() {
+                            select_row(.PlanPick(i), PLAN_CYCLES[i].1, f.cycle == PLAN_CYCLES[i].0, mut v)
+                        }
+                    } else {
+                        let none = s.plans.own.subscriptions.is_empty()
+                        for i in 0..PAY_FIRST.len() {
+                            let now = s.plans.own.billing_preference == PAY_FIRST[i].0
+                            if none && i % 2 == 0 {
+                                v.div { v =>
+                                    v.class(SELECT_ITEM)
+                                    if true { v.attr("data-disabled", "") }
+                                    if now { v.attr("data-selected", "") }
+                                    v.attr("role", "option")
+                                    v.attr("aria-disabled", "true")
+                                    v.attr("aria-selected", if now { "true" } else { "false" })
+                                    v.attr("data-slot", "select-item")
+                                    v.div { v =>
+                                        v.class("flex flex-1 shrink-0 gap-2 whitespace-nowrap")
+                                        v.attr("data-slot", "select-item-text")
+                                        v.text("${s.tr(PAY_FIRST[i].1)} (${s.tr("No Active")})")
+                                    }
+                                    if now {
+                                        v.span { v =>
+                                            v.class(SELECT_TICK)
+                                            v.attr("aria-hidden", "true")
+                                            icon(mut v, "tick", "24", "pointer-events-none")
+                                        }
+                                    }
+                                }
+                            } else {
+                                select_row(.PlanPick(i), PAY_FIRST[i].1, now, mut v)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            v.div { v =>
+                v.class(COMBO_POPUP)
+                if true { v.attr("data-open", "") }
+                v.attr("data-side", "bottom")
+                v.attr("data-align", "start")
+                v.attr("role", "presentation")
+                v.attr("data-slot", "combobox-content")
+                v.attr("data-chips", "true")
+                v.div { v =>
+                    v.class(COMBO_LIST)
+                    v.attr("role", "listbox")
+                    v.attr("data-slot", "combobox-list")
+                    if menu == Menu.SubPlan {
+                        for i in 0..s.plans.rows.len() {
+                            let p = s.plans.rows[i]
+                            combo_row(i, "${p.title} ($$${two_decimals(p.price_amount)})", s.plans.picked == p.id, mut v)
+                        }
+                    } else if menu == Menu.PlanItem {
+                        for i in 0..s.plans.items.len() {
+                            combo_row(i, item_label(s.plans.items, s.plans.items[i].id), f.waffo == s.plans.items[i].id, mut v)
+                        }
+                    } else if menu == Menu.BuyWay {
+                        for i in s.wallet.shop_ways() {
+                            combo_row(i, s.wallet.way_part(i, "name"), s.plans.way == i, mut v)
+                        }
+                    } else {
+                        let now = if menu == Menu.PlanUp { f.up } else { f.down }
+                        combo_row(0, if menu == Menu.PlanUp { "No Upgrade" } else { "Downgrade to pre-purchase group" }, now.is_empty(), mut v)
+                        for i in 0..s.groups.len() {
+                            combo_row(i + 1, s.groups[i], now == s.groups[i], mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── Questions ────────────────────────────────────────────────────────────────
+
+pub fn draw_switch_plan(s: State, id: i64, mut v: web.View<Msg>) {
+    if s.plans.find(id).enabled {
+        confirm_dialog(s, "Confirm Disable", "After disabling, it will no longer be shown to users, but historical orders are not affected. Continue?", "Disable", mut v)
+    } else {
+        ask_dialog(s, "Confirm Enable", "After enabling, the plan will be shown to users. Continue?", "Enable", false, mut v)
+    }
+}
+
+pub fn draw_reset_plan(s: State, id: i64, one: bool, mut v: web.View<Msg>) {
+    let name = s.plans.name(id)
+    ask_dialog(s, "Reset subscription quota", s.say(if one { "Reset active {{plan}} subscriptions for this user?" } else { "Reset all active subscriptions under {{plan}}?" }, [("plan", name)]), "Reset quota", true, mut v)
+}
+
+/// A question whose answer does no harm; `advance` adds the switch for the next refill.
+pub fn ask_dialog(s: State, title: str, text: str, action: str, advance: bool, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "alert-dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "alertdialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", title)
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "alert-dialog-content")
+        v.attr("data-size", "default")
+        v.div { v =>
+            v.class(DIALOG_HEAD)
+            v.attr("data-slot", "alert-dialog-header")
+            v.h2 { v =>
+                v.class(DIALOG_TITLE)
+                v.attr("data-slot", "alert-dialog-title")
+                v.text(title)
+            }
+            v.div { v =>
+                v.class(DIALOG_TEXT)
+                v.attr("data-slot", "alert-dialog-description")
+                v.text(text)
+            }
+        }
+        if advance {
+            v.label { v =>
+                v.class("flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm")
+                leaf(mut v, "span", "", "Advance next reset time")
+                switch(s.plans.advance, "Advance next reset time", .PlanFlip(3), mut v)
+            }
+        }
+        v.div { v =>
+            v.class(DIALOG_FOOT)
+            v.attr("data-slot", "alert-dialog-footer")
+            v.button { v =>
+                v.class(BTN_OUTLINE)
+                v.attr("type", "button")
+                v.attr("data-slot", "alert-dialog-cancel")
+                v.on_click(.CloseDialog)
+                v.text("Cancel")
+            }
+            v.button { v =>
+                v.class(BTN_PRIMARY)
+                v.attr("type", "button")
+                v.attr("id", "confirm-ask")
+                v.attr("data-slot", "button")
+                v.disabled(s.busy)
+                v.on_click(.ConfirmDelete)
+                v.text(action)
+            }
+        }
+    }
+}
+
+// ── One person's subscriptions ───────────────────────────────────────────────
+
+priv fn sub_state(b: SubRow, now: i64, gone: str, mut v: web.View<Msg>) {
+    if b.lives(now) {
+        badge(CARD_BADGE_OK, "Active", mut v)
+    } else if b.status == "cancelled" {
+        badge(CARD_BADGE_OFF, gone, mut v)
+    } else {
+        badge(CARD_BADGE_OFF, "Expired", mut v)
+    }
+}
+
+priv fn sub_th(name: str, mut v: web.View<Msg>) {
+    v.th { v =>
+        v.class("text-foreground h-10 px-2 text-left align-middle font-medium whitespace-nowrap [&:has([role=checkbox])]:pr-0")
+        v.attr("data-slot", "table-head")
+        v.text(name)
+    }
+}
+
+pub fn draw_subs_sheet(s: State, id: i64, mut v: web.View<Msg>) {
+    let d = s.plans
+    v.div { v =>
+        v.class(OVERLAY_SHEET)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "sheet-overlay")
+        v.on_click(.CloseSheet)
+    }
+    v.div { v =>
+        v.class(SHEET_672)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "User Subscription Management")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "sheet-content")
+        v.attr("data-side", "right")
+        v.div { v =>
+            v.class(SHEET_HEAD)
+            v.attr("data-slot", "sheet-header")
+            v.h2 { v =>
+                v.class("text-foreground text-base font-medium")
+                v.attr("data-slot", "sheet-title")
+                v.text("User Subscription Management")
+            }
+            v.p { v =>
+                v.class("text-muted-foreground text-sm")
+                v.attr("data-slot", "sheet-description")
+                v.attr("translate", "no")
+                v.text("${s.user_called(id)} (ID: $id)")
+            }
+        }
+        box(mut v, "flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5") { v =>
+            box(mut v, "flex gap-2") { v =>
+                box(mut v, "min-w-0 flex-1") { v =>
+                    let label = if d.picked == 0 { "" } else { "${d.name(d.picked)} ($$${two_decimals(d.find(d.picked).price_amount)})" }
+                    combo_box("menu-sub-plan", "Select subscription plan", label, "Select subscription plan", .SubPlan, false, mut v)
+                }
+                let off = s.busy || d.picked == 0
+                v.button { v =>
+                    v.class(BTN_PRIMARY)
+                    v.attr("type", "button")
+                    v.attr("id", "grant-plan")
+                    v.attr("data-slot", "button")
+                    v.disabled(off)
+                    v.on_click(.GrantPlan)
+                    icon(mut v, "plus", "24", "mr-1 h-4 w-4")
+                    v.text("Add subscription")
+                }
+            }
+            box(mut v, "overflow-hidden rounded-md border shrink-0") { v =>
+                v.div { v =>
+                    v.class("relative w-full overflow-x-auto overflow-y-hidden")
+                    v.attr("data-slot", "table-container")
+                    v.table { v =>
+                        v.class(TABLE)
+                        v.attr("data-slot", "table")
+                        v.thead { v =>
+                            v.class("[&_tr]:border-b")
+                            v.attr("data-slot", "table-header")
+                            v.tr { v =>
+                                v.class(HEAD_ROW)
+                                v.attr("data-slot", "table-row")
+                                for name in ["ID", "Plan", "Status", "Validity", "Total Quota"] {
+                                    sub_th(name, mut v)
+                                }
+                                v.th { v =>
+                                    v.class("text-foreground h-10 px-2 align-middle font-medium whitespace-nowrap [&:has([role=checkbox])]:pr-0 text-right")
+                                    v.attr("data-slot", "table-head")
+                                    v.text("Actions")
+                                }
+                            }
+                        }
+                        v.tbody { v =>
+                            v.class("[&>tr]:h-15 [&_tr:last-child]:border-0")
+                            v.attr("data-slot", "table-body")
+                            if d.subs.is_empty() {
+                                v.tr { v =>
+                                    v.class(HEAD_ROW)
+                                    v.attr("data-slot", "table-row")
+                                    v.td { v =>
+                                        v.class("p-2 align-middle whitespace-nowrap text-center text-muted-foreground py-8")
+                                        v.attr("colspan", "6")
+                                        v.attr("data-slot", "table-cell")
+                                        v.text(if d.subs_busy { "Loading..." } else { "No subscription records" })
+                                    }
+                                }
+                            }
+                            for b in d.subs {
+                                sub_row(s, b, mut v)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        sheet_x(mut v)
+    }
+}
+
+/// The sign-in name of a person on the open list.
+priv fn State.user_called(s: State, id: i64) -> str {
+    for u in s.users { if u.id == id { return u.username.clone() } }
+    "-"
+}
+
+priv const SUB_CELL: str = "p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0 max-w-full min-w-0 overflow-hidden"
+
+priv fn sub_row(s: State, b: SubRow, mut v: web.View<Msg>) {
+    v.tr { v =>
+        v.class(HEAD_ROW)
+        v.key("sub-${b.id}")
+        v.attr("data-slot", "table-row")
+        v.td { v =>
+            v.class(SUB_CELL)
+            v.attr("data-slot", "table-cell")
+            leaf(mut v, "span", "text-muted-foreground inline-block font-mono tabular-nums", "${b.id}")
+        }
+        v.td { v =>
+            v.class(SUB_CELL)
+            v.attr("data-slot", "table-cell")
+            box(mut v, "") { v =>
+                v.div { v =>
+                    v.class("font-medium")
+                    v.attr("translate", "no")
+                    v.text(s.plans.name(b.plan_id))
+                }
+                leaf(mut v, "div", "text-muted-foreground text-sm", "${s.tr("Source")}: ${if b.source.is_empty() { "-" } else { b.source.clone() }}")
+            }
+        }
+        v.td { v =>
+            v.class(SUB_CELL)
+            v.attr("data-slot", "table-cell")
+            sub_state(b, s.now, "Invalidated", mut v)
+        }
+        v.td { v =>
+            v.class(SUB_CELL)
+            v.attr("data-slot", "table-cell")
+            box(mut v, "text-sm") { v =>
+                leaf(mut v, "div", "", "${s.tr("Start")}: ${clock_text(s, b.start_time, "%Y-%m-%d %H:%M:%S")}")
+                leaf(mut v, "div", "", "${s.tr("End")}: ${clock_text(s, b.end_time, "%Y-%m-%d %H:%M:%S")}")
+            }
+        }
+        v.td { v =>
+            v.class(SUB_CELL)
+            v.attr("data-slot", "table-cell")
+            box(mut v, "block max-w-full min-w-0 truncate") { v =>
+                leaf(mut v, "div", "truncate", if b.amount_total > 0 { "${s.quota(b.amount_used)}/${s.quota(b.amount_total)}" } else { "Unlimited" })
+            }
+        }
+        v.td { v =>
+            v.class(TD_END)
+            v.attr("data-slot", "table-cell")
+            v.button { v =>
+                v.class(KEY_MENU)
+                v.attr("type", "button")
+                v.attr("id", "menu-sub-${b.id}")
+                v.attr("data-slot", "dropdown-menu-trigger")
+                v.attr("aria-label", "Actions")
+                v.attr("aria-haspopup", "menu")
+                v.on_click(.OpenMenu(.SubRow(b.id)))
+                icon(mut v, "ellipsis", "24", "")
+            }
+        }
+    }
+}
+
+pub fn draw_sub_menu(s: State, id: i64, mut v: web.View<Msg>) {
+    for b in s.plans.subs {
+        if b.id == id {
+            let on = b.lives(s.now)
+            v.div { v =>
+                v.class("isolate z-50 outline-none")
+                v.attr("style", s.popup_style(true, false))
+                v.div { v =>
+                    v.class(MENU_192)
+                    v.attr("role", "menu")
+                    if true { v.attr("data-open", "") }
+                    v.attr("data-side", "bottom")
+                    v.attr("data-slot", "dropdown-menu-content")
+                    menu_item_if(on, .AskDelete(.ResetSubs(b.plan_id)), "Reset quota", "rotate-ccw", MENU_ITEM, mut v)
+                    menu_item_if(on, .AskDelete(.EndSub(id)), "Invalidate", "ban", MENU_ITEM, mut v)
+                    menu_line(mut v)
+                    menu_item(.AskDelete(.DropSub(id)), "Delete", "trash2", MENU_DANGER, mut v)
+                }
+            }
+        }
+    }
+}
+
+// ── In the wallet ────────────────────────────────────────────────────────────
+
+pub fn plans_panel(s: State, mut v: web.View<Msg>) {
+    let d = s.plans
+    if !d.offers_ready || !d.own_ready {
+        v.div { v =>
+            v.class(PANEL)
+            v.attr("data-slot", "card")
+            v.attr("data-size", "default")
+            v.div { v =>
+                v.class(PANEL_HEAD)
+                v.attr("data-slot", "card-header")
+                v.div { v =>
+                    v.class("bg-muted animate-pulse rounded-md h-6 w-32")
+                    v.attr("data-slot", "skeleton")
+                }
+            }
+            v.div { v =>
+                v.class("group-data-[size=sm]/card:px-3 space-y-4 p-3 sm:p-5")
+                v.attr("data-slot", "card-content")
+                v.div { v =>
+                    v.class("bg-muted animate-pulse rounded-md h-20 w-full")
+                    v.attr("data-slot", "skeleton")
+                }
+                box(mut v, "grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3") { v =>
+                    for _ in 0..3 {
+                        v.div { v =>
+                            v.class("bg-muted animate-pulse rounded-md h-48 w-full")
+                            v.attr("data-slot", "skeleton")
+                        }
+                    }
+                }
+            }
+        }
+    } else if d.on_card() {
+        v.div { v =>
+            v.class(PANEL)
+            v.attr("data-slot", "card")
+            v.attr("data-size", "default")
+            v.div { v =>
+                v.class(PANEL_HEAD)
+                v.attr("data-slot", "card-header")
+                box(mut v, "flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between") { v =>
+                    panel_title(PANEL_ICON_WARN, "crown", "Subscription Plans", "Subscribe to a plan for model access", mut v)
+                }
+            }
+            v.div { v =>
+                v.class("group-data-[size=sm]/card:px-3 p-3 sm:p-5 space-y-4 sm:space-y-5")
+                v.attr("data-slot", "card-content")
+                own_subs(s, mut v)
+                if d.offers.is_empty() {
+                    leaf(mut v, "p", "text-muted-foreground py-4 text-center text-sm", "No plans available")
+                } else {
+                    box(mut v, "grid grid-cols-1 gap-3 2xl:grid-cols-2 2xl:gap-4") { v =>
+                        for i in 0..d.offers.len() {
+                            offer_card(s, d.offers[i], i == 0 && d.offers.len() > 1, mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn own_subs(s: State, mut v: web.View<Msg>) {
+    let own = s.plans.own
+    let alive = own.subscriptions.len()
+    let all = own.all_subscriptions.len()
+    box(mut v, "rounded-xl border p-3 sm:p-4") { v =>
+        box(mut v, "flex flex-wrap items-center justify-between gap-2.5 sm:gap-3") { v =>
+            box(mut v, "flex min-w-0 flex-wrap items-center gap-2") { v =>
+                leaf(mut v, "span", "text-sm font-medium", "My Subscriptions")
+                span(mut v, "flex items-center gap-1.5 text-xs font-medium") { v =>
+                    v.span { v =>
+                        v.class(if alive > 0 { "size-1.5 shrink-0 rounded-full bg-success" } else { "size-1.5 shrink-0 rounded-full bg-muted-foreground" })
+                        v.attr("aria-hidden", "true")
+                    }
+                    if alive > 0 {
+                        leaf(mut v, "span", "text-success", "$alive ${s.tr("active")}")
+                    } else {
+                        leaf(mut v, "span", "text-muted-foreground", "No Active")
+                    }
+                    if all > alive {
+                        leaf(mut v, "span", "text-muted-foreground/30", "·")
+                        leaf(mut v, "span", "text-muted-foreground", "${all - alive} ${s.tr("expired")}")
+                    }
+                }
+            }
+            box(mut v, "flex w-full items-center gap-2 sm:w-auto") { v =>
+                v.button { v =>
+                    v.class(PREF_SELECT)
+                    v.attr("type", "button")
+                    v.attr("id", "menu-pay-first")
+                    v.attr("role", "combobox")
+                    v.attr("aria-label", "Billing preference")
+                    v.attr("data-slot", "select-trigger")
+                    v.attr("data-size", "default")
+                    v.on_click(.OpenMenu(.PayFirst))
+                    v.span { v =>
+                        v.class("flex flex-1 text-left")
+                        v.attr("data-slot", "select-value")
+                        v.text(name_in(PAY_FIRST, own.billing_preference))
+                    }
+                    icon(mut v, "caret", "24", "text-muted-foreground pointer-events-none size-4")
+                }
+                v.button { v =>
+                    v.class(ICON_BUTTON_32)
+                    v.attr("type", "button")
+                    v.attr("id", "subs-reload")
+                    v.attr("data-slot", "button")
+                    v.attr("aria-label", "Refresh")
+                    v.disabled(s.plans.spin)
+                    v.on_click(.SubsReload)
+                    icon(mut v, "refresh-cw", "24", if s.plans.spin { "h-3.5 w-3.5 animate-spin" } else { "h-3.5 w-3.5" })
+                }
+            }
+        }
+        if alive == 0 && own.billing_preference == "subscription_only" {
+            leaf(mut v, "p", "text-muted-foreground mt-2 text-xs", s.say("Preference saved as {{pref}}, but no active subscription. Requests will be rejected.", [("pref", s.tr("Subscription Only"))]))
+        }
+        if alive == 0 && own.billing_preference == "subscription_first" {
+            leaf(mut v, "p", "text-muted-foreground mt-2 text-xs", s.say("Preference saved as {{pref}}, but no active subscription. Wallet will be used automatically.", [("pref", s.tr("Subscription First"))]))
+        }
+        if all == 0 {
+            leaf(mut v, "p", "text-muted-foreground mt-2 text-xs", "Subscribe to a plan for model access")
+        } else {
+            v.div { v =>
+                v.class("bg-border shrink-0 data-horizontal:h-px data-horizontal:w-full data-vertical:w-px data-vertical:self-stretch my-3")
+                v.attr("data-orientation", "horizontal")
+                v.attr("role", "separator")
+                v.attr("data-slot", "separator")
+            }
+            box(mut v, "max-h-64 space-y-3 overflow-y-auto pr-1") { v =>
+                for one in own.all_subscriptions {
+                    own_sub(s, one.subscription, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn own_sub(s: State, b: SubRow, mut v: web.View<Msg>) {
+    let on = b.lives(s.now)
+    let title = s.plans.find(b.plan_id).title
+    let used = b.part_used()
+    let end = clock_text(s, b.end_time, "%-m/%-d/%Y, %-I:%M:%S %p")
+    v.div { v =>
+        v.class("bg-background rounded-md border p-3 text-xs")
+        v.key("own-${b.id}")
+        box(mut v, "flex items-center justify-between") { v =>
+            box(mut v, "flex items-center gap-2") { v =>
+                v.span { v =>
+                    v.class("font-medium")
+                    v.attr("translate", "no")
+                    v.text(if title.is_empty() { "${s.tr("Subscription")} #${b.id}" } else { "$title · ${s.tr("Subscription")} #${b.id}" })
+                }
+                sub_state(b, s.now, "Cancelled", mut v)
+            }
+            if on {
+                leaf(mut v, "span", "text-muted-foreground", s.say("{{count}} days remaining", [("count", "${b.days_left(s.now)}")]))
+            }
+        }
+        leaf(mut v, "div", "text-muted-foreground mt-1.5", "${s.tr(if on { "Until" } else if b.status == "cancelled" { "Cancelled at" } else { "Expired at" })} $end")
+        if on && b.next_reset_time > 0 {
+            leaf(mut v, "div", "text-muted-foreground mt-1", "${s.tr("Next reset")}: ${clock_text(s, b.next_reset_time, "%-m/%-d/%Y, %-I:%M:%S %p")}")
+        }
+        box(mut v, "text-muted-foreground mt-1") { v =>
+            let left = std.num.max(b.amount_total - b.amount_used, 0)
+            v.text("${s.tr("Total Quota")}: ")
+            if b.amount_total > 0 {
+                v.span { v =>
+                    v.class("cursor-help")
+                    v.attr("title", "${s.tr("Raw Quota")}: ${b.amount_used}/${b.amount_total} · ${s.tr("Remaining")} $left")
+                    v.text("${s.quota(b.amount_used)}/${s.quota(b.amount_total)} · ${s.tr("Remaining")} ${s.quota(left)}")
+                }
+                leaf(mut v, "span", "ml-2", "${s.tr("Used")} $used%")
+            } else {
+                v.text("Unlimited")
+            }
+        }
+        if b.amount_total > 0 && on {
+            v.div { v =>
+                v.class("flex flex-wrap gap-3 mt-2 h-1.5")
+                v.attr("role", "progressbar")
+                v.attr("aria-valuemin", "0")
+                v.attr("aria-valuemax", "100")
+                v.attr("aria-valuenow", "$used")
+                v.attr("data-slot", "progress")
+                v.div { v =>
+                    v.class(PROGRESS_TRACK)
+                    v.attr("data-slot", "progress-track")
+                    v.div { v =>
+                        v.class("bg-primary h-full transition-all")
+                        v.attr("data-slot", "progress-indicator")
+                        v.attr("style", "inset-inline-start: 0px; height: inherit; width: $used%;")
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn offer_line(text: str, mut v: web.View<Msg>) {
+    box(mut v, "text-muted-foreground flex items-center gap-2 text-xs") { v =>
+        icon(mut v, "check", "24", "text-primary h-3 w-3 shrink-0")
+        leaf(mut v, "span", "", text)
+    }
+}
+
+priv fn offer_card(s: State, p: PlanRow, best: bool, mut v: web.View<Msg>) {
+    let cycle = plan_cycle(s, p)
+    let limit = p.max_purchase_per_user
+    let bought = s.plans.own.count_of(p.id)
+    let full = limit > 0 && bought >= limit
+    v.div { v =>
+        v.class(if best { PLAN_CARD_BEST } else { PANEL_GAP })
+        v.key("offer-${p.id}")
+        v.attr("data-slot", "card")
+        v.attr("data-size", "default")
+        v.div { v =>
+            v.class("group-data-[size=sm]/card:px-3 flex h-full flex-col p-3.5 sm:p-4")
+            v.attr("data-slot", "card-content")
+            box(mut v, "mb-2 flex items-start justify-between gap-3") { v =>
+                box(mut v, "min-w-0") { v =>
+                    v.h4 { v =>
+                        v.class("truncate font-semibold")
+                        v.attr("translate", "no")
+                        v.text(p.title)
+                    }
+                    if !p.subtitle.is_empty() {
+                        v.p { v =>
+                            v.class("text-muted-foreground truncate text-xs")
+                            v.attr("translate", "no")
+                            v.text(p.subtitle)
+                        }
+                    }
+                }
+                if best {
+                    v.span { v =>
+                        v.class(BADGE_BEST)
+                        v.attr("data-slot", "status-badge")
+                        icon(mut v, "sparkles", "24", "h-3 w-3")
+                        v.text("Recommended")
+                    }
+                }
+            }
+            box(mut v, "py-2") { v =>
+                leaf(mut v, "span", "text-primary text-2xl font-bold", "$$${two_decimals(p.price_amount)}")
+            }
+            box(mut v, "flex-1 space-y-1.5 pb-3") { v =>
+                offer_line("${s.tr("Validity Period")}: ${plan_length(s, p)}", mut v)
+                if !cycle.is_empty() {
+                    offer_line("${s.tr("Quota Reset")}: $cycle", mut v)
+                }
+                offer_line("${s.tr("Total Quota")}: ${quota_or_all(s, p.total_amount)}", mut v)
+                if limit > 0 {
+                    offer_line("${s.tr("Purchase Limit")}: $limit", mut v)
+                }
+                if !p.upgrade_group.is_empty() {
+                    offer_line("${s.tr("Upgrade Group")}: ${p.upgrade_group}", mut v)
+                }
+            }
+            v.div { v =>
+                v.class("bg-border shrink-0 data-horizontal:h-px data-horizontal:w-full data-vertical:w-px data-vertical:self-stretch mb-3")
+                v.attr("data-orientation", "horizontal")
+                v.attr("role", "separator")
+                v.attr("data-slot", "separator")
+            }
+            v.button { v =>
+                v.class(BTN_FULL)
+                v.attr("type", "button")
+                v.attr("id", "buy-plan-${p.id}")
+                v.attr("data-slot", "button")
+                v.disabled(full)
+                v.attr("title", if full { "${s.tr("Purchase limit reached")} ($bought/$limit)" } else { "" })
+                v.on_click(.AskDelete(.BuyPlan(p.id)))
+                v.text(if full { "Limit Reached" } else { "Subscribe Now" })
+            }
+        }
+    }
+}
+
+priv fn buy_line(name: str, mut v: web.View<Msg>) {
+    leaf(mut v, "span", "text-muted-foreground text-sm", name)
+}
+
+pub fn draw_buy_plan(s: State, id: i64, mut v: web.View<Msg>) {
+    let p = s.plans.find(id)
+    let cycle = plan_cycle(s, p)
+    let cost = (p.price_amount * QUOTA_PER_UNIT.to_f64() + 0.999999).to_i64()
+    let short = s.user.quota < cost
+    let bought = s.plans.own.count_of(id)
+    let full = p.max_purchase_per_user > 0 && bought >= p.max_purchase_per_user
+    let still = s.busy || full
+    let no_balance = still || short || !p.allow_balance_pay
+    let ways = s.wallet.shop_ways()
+    let card = s.wallet.info.enable_stripe_topup && !p.stripe_price_id.is_empty()
+    let creem = s.wallet.info.enable_creem_topup && !p.creem_product_id.is_empty()
+    let pancake = s.wallet.info.enable_waffo_pancake_topup && !p.waffo_pancake_product_id.is_empty()
+    let direct = card || creem || pancake
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(TRANSFER_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", "Purchase Subscription")
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--dialog-content-height: auto;")
+        v.div { v =>
+            v.class("flex flex-col gap-2 flex-shrink-0 text-start")
+            v.attr("data-slot", "dialog-header")
+            v.h2 { v =>
+                v.class("text-base leading-none font-medium flex items-center gap-2")
+                v.attr("data-slot", "dialog-title")
+                icon(mut v, "crown", "24", "h-5 w-5")
+                v.text("Purchase Subscription")
+            }
+        }
+        box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+            box(mut v, DIALOG_BODY_WIDE) { v =>
+                box(mut v, "space-y-3 sm:space-y-4") { v =>
+                    box(mut v, "bg-muted/50 space-y-2.5 rounded-lg border p-3 sm:space-y-3 sm:p-4") { v =>
+                        box(mut v, "flex justify-between") { v =>
+                            buy_line("Plan Name", mut v)
+                            v.span { v =>
+                                v.class("max-w-[200px] truncate text-sm font-medium")
+                                v.attr("translate", "no")
+                                v.text(p.title)
+                            }
+                        }
+                        box(mut v, "flex items-center justify-between") { v =>
+                            buy_line("Validity Period", mut v)
+                            span(mut v, "flex items-center gap-1 text-sm") { v =>
+                                icon(mut v, "calendar-clock", "24", "h-3.5 w-3.5")
+                                v.text(plan_length(s, p))
+                            }
+                        }
+                        if !cycle.is_empty() {
+                            box(mut v, "flex justify-between") { v =>
+                                buy_line("Reset Period", mut v)
+                                leaf(mut v, "span", "text-sm", cycle)
+                            }
+                        }
+                        box(mut v, "flex items-center justify-between") { v =>
+                            buy_line("Plan Quota", mut v)
+                            span(mut v, "flex items-center gap-1 text-sm") { v =>
+                                icon(mut v, "package", "24", "h-3.5 w-3.5")
+                                v.text(quota_or_all(s, p.total_amount))
+                            }
+                        }
+                        if !p.upgrade_group.is_empty() {
+                            box(mut v, "flex items-center justify-between") { v =>
+                                buy_line("Upgrade Group", mut v)
+                                badge(group_class(GROUP_TAG, p.upgrade_group), p.upgrade_group, mut v)
+                            }
+                        }
+                        v.div { v =>
+                            v.class("bg-border shrink-0 data-horizontal:h-px data-horizontal:w-full data-vertical:w-px data-vertical:self-stretch")
+                            v.attr("data-orientation", "horizontal")
+                            v.attr("role", "separator")
+                            v.attr("data-slot", "separator")
+                        }
+                        box(mut v, "flex items-center justify-between") { v =>
+                            leaf(mut v, "span", "text-sm font-medium", "Amount Due")
+                            leaf(mut v, "span", "text-primary text-lg font-bold", "$$${two_decimals(p.price_amount)}")
+                        }
+                    }
+                    if full {
+                        v.div { v =>
+                            v.class(ALERT_BAD)
+                            v.attr("data-slot", "alert")
+                            v.attr("role", "alert")
+                            v.div { v =>
+                                v.class(ALERT_TEXT)
+                                v.attr("data-slot", "alert-description")
+                                v.text("${s.tr("Purchase limit reached")} ($bought/${p.max_purchase_per_user})")
+                            }
+                        }
+                    }
+                    box(mut v, "flex flex-col gap-2 rounded-md border p-3") { v =>
+                        box(mut v, "flex items-center justify-between gap-2 text-xs") { v =>
+                            leaf(mut v, "span", "text-muted-foreground", "Required")
+                            leaf(mut v, "span", "", "${s.quota(cost)}")
+                        }
+                        box(mut v, "flex items-center justify-between gap-2 text-xs") { v =>
+                            leaf(mut v, "span", "text-muted-foreground", "Available")
+                            leaf(mut v, "span", "", "${s.quota(std.num.max(s.user.quota, 0))}")
+                        }
+                        if !p.allow_balance_pay {
+                            v.div { v =>
+                                v.class(ALERT_BAD)
+                                v.attr("data-slot", "alert")
+                                v.attr("role", "alert")
+                                v.div { v =>
+                                    v.class(ALERT_TEXT)
+                                    v.attr("data-slot", "alert-description")
+                                    v.text("This plan does not allow balance redemption")
+                                }
+                            }
+                        } else if short {
+                            v.div { v =>
+                                v.class(ALERT_BAD)
+                                v.attr("data-slot", "alert")
+                                v.attr("role", "alert")
+                                v.div { v =>
+                                    v.class(ALERT_TEXT)
+                                    v.attr("data-slot", "alert-description")
+                                    v.text("Insufficient balance")
+                                }
+                            }
+                        }
+                        v.button { v =>
+                            v.class(BTN_OUTLINE)
+                            v.attr("type", "button")
+                            v.attr("id", "buy-balance")
+                            v.attr("data-slot", "button")
+                            v.disabled(no_balance)
+                            v.on_click(.BuyPlan(0))
+                            v.text("Pay with Balance")
+                        }
+                    }
+                    if direct || !ways.is_empty() {
+                        box(mut v, "space-y-3") { v =>
+                            leaf(mut v, "p", "text-muted-foreground text-xs", "Select payment method")
+                            if direct {
+                                box(mut v, "grid grid-cols-2 gap-2 sm:flex") { v =>
+                                    if card {
+                                        v.button { v =>
+                                            v.class(STEP_CODES)
+                                            v.attr("type", "button")
+                                            v.attr("id", "buy-card")
+                                            v.attr("data-slot", "button")
+                                            v.disabled(still)
+                                            v.on_click(.BuyPlan(1))
+                                            v.text("Stripe")
+                                        }
+                                    }
+                                    if creem {
+                                        v.button { v =>
+                                            v.class(STEP_CODES)
+                                            v.attr("type", "button")
+                                            v.attr("id", "buy-creem")
+                                            v.attr("data-slot", "button")
+                                            v.disabled(still)
+                                            v.on_click(.BuyPlan(3))
+                                            v.text("Creem")
+                                        }
+                                    }
+                                    if pancake {
+                                        v.button { v =>
+                                            v.class(STEP_CODES)
+                                            v.attr("type", "button")
+                                            v.attr("id", "buy-pancake")
+                                            v.attr("data-slot", "button")
+                                            v.disabled(still)
+                                            v.on_click(.BuyPlan(4))
+                                            v.text("Waffo Pancake")
+                                        }
+                                    }
+                                }
+                            }
+                            if !ways.is_empty() {
+                                box(mut v, "grid grid-cols-[minmax(0,1fr)_auto] gap-2") { v =>
+                                    box(mut v, "min-w-0 flex-1") { v =>
+                                        combo_box("menu-buy-way", "Payment Method", s.wallet.way_part(s.plans.way, "name"), "Search...", .BuyWay, full, mut v)
+                                    }
+                                    v.button { v =>
+                                        v.class(BTN_PRIMARY)
+                                        v.attr("type", "button")
+                                        v.attr("id", "buy-shop")
+                                        v.attr("data-slot", "button")
+                                        v.disabled(still)
+                                        v.on_click(.BuyPlan(2))
+                                        v.text("Pay")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        v.button { v =>
+            v.class(DIALOG_X)
+            v.attr("type", "button")
+            v.attr("data-slot", "dialog-close")
+            v.on_click(.CloseDialog)
+            icon(mut v, "close", "24", "")
+            leaf(mut v, "span", "sr-only", "Close")
+        }
+    }
+}
