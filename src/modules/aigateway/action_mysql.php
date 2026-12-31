@@ -15,11 +15,16 @@ $_t = $db_config['prefix'] . '_' . $module_data;
 
 $sql_drop_module = [];
 // upstreams, models, keys, logs là bảng của các bản trước 5.0.09, site nâng cấp còn giữ làm bản sao
-foreach (['upstreams', 'models', 'keys', 'logs', 'channels', 'tokens', 'usage_logs', 'catalogue', 'vendors', 'model_prices', 'holds', 'relay_hits', 'affinity', 'system_tasks', 'nodes', 'perf_metrics', 'audit_logs', 'combos', 'combo_sessions', 'balance', 'transactions', 'topups', 'sticky', 'inflight', 'rate', 'config', 'options', 'members', 'sessions', 'flows', 'redemptions', 'checkins', 'plans', 'subscriptions', 'orders', 'realms', 'bindings', 'passkeys', 'tasks', 'drawings', 'task_plugins', 'notices', 'notice_counts'] as $_name) {
+foreach (['upstreams', 'models', 'keys', 'logs', 'channels', 'tokens', 'usage_logs', 'catalogue', 'vendors', 'model_prices', 'holds', 'relay_hits', 'affinity', 'system_tasks', 'nodes', 'perf_metrics', 'audit_logs', 'combos', 'combo_sessions', 'balance', 'transactions', 'topups', 'sticky', 'inflight', 'rate', 'config', 'options', 'members', 'sessions', 'flows', 'redemptions', 'checkins', 'plans', 'subscriptions', 'orders', 'realms', 'bindings', 'passkeys', 'tasks', 'drawings', 'task_plugins', 'notices', 'notice_counts', 'access_tokens'] as $_name) {
     $sql_drop_module[] = 'DROP TABLE IF EXISTS ' . $_t . '_' . $_name;
 }
 
+// Việc nền chạy mỗi phút bằng tiến trình tự động của NukeViet. CSDL có một cột tên cho mỗi ngôn ngữ của site
+$sql_drop_module[] = 'DELETE FROM ' . NV_CRONJOBS_GLOBALTABLE . " WHERE run_func='cron_aigateway_tasks'";
+
 $sql_create_module = $sql_drop_module;
+$sql_create_module[] = 'INSERT INTO ' . NV_CRONJOBS_GLOBALTABLE . ' (start_time, inter_val, run_file, run_func, params, del, is_sys, act, ' . $lang . "_cron_name)
+ VALUES (" . NV_CURRENTTIME . ", 1, 'aigateway_tasks.php', 'cron_aigateway_tasks', '', 0, 0, 1, 'AI Gateway: việc nền')";
 
 // Kênh: tài khoản nhà cung cấp mà cổng gọi tới
 $sql_create_module[] = 'CREATE TABLE ' . $_t . "_channels (
@@ -43,6 +48,9 @@ $sql_create_module[] = 'CREATE TABLE ' . $_t . "_channels (
  remark varchar(255) NULL,
  test_model varchar(190) NULL,
  openai_organization varchar(190) NULL,
+ param_override text NULL,
+ header_override text NULL,
+ status_code_mapping text NULL,
  balance decimal(24,6) NOT NULL DEFAULT '0.000000' COMMENT 'USD còn lại ở nhà cung cấp',
  balance_updated_time int(11) unsigned NOT NULL DEFAULT '0',
  balance_error varchar(500) NOT NULL DEFAULT '',
@@ -437,6 +445,23 @@ $sql_create_module[] = 'CREATE TABLE ' . $_t . "_members (
  add_time int(11) unsigned NOT NULL DEFAULT '0',
  PRIMARY KEY (userid),
  KEY aff_code (aff_code)
+) ENGINE=InnoDB";
+
+// Token truy cập cho script gọi API của console
+$sql_create_module[] = 'CREATE TABLE ' . $_t . "_access_tokens (
+ id int(11) unsigned NOT NULL AUTO_INCREMENT,
+ userid mediumint(8) unsigned NOT NULL,
+ name varchar(64) NOT NULL DEFAULT '',
+ token_hash char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT 'SHA-256 của token',
+ token_hint varchar(8) NOT NULL DEFAULT '' COMMENT '4 ký tự cuối',
+ scopes varchar(2048) NOT NULL DEFAULT '[]' COMMENT 'Các quyền, JSON',
+ expires_at int(11) unsigned NOT NULL DEFAULT '0' COMMENT '0 là không hết hạn',
+ last_used_at int(11) unsigned NOT NULL DEFAULT '0',
+ last_used_ip varchar(64) NOT NULL DEFAULT '',
+ created_at int(11) unsigned NOT NULL DEFAULT '0',
+ PRIMARY KEY (id),
+ UNIQUE KEY token_hash (token_hash),
+ KEY userid (userid)
 ) ENGINE=InnoDB";
 
 // Phiên console, gắn với phiên đăng nhập NukeViet

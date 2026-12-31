@@ -552,6 +552,8 @@ final class Orders
         $o->action = Look::text($plan, 'action') ?: $o->action;
         $o->upstreamModel = Look::text($plan, 'rewriteModel') ?: $o->upstreamModel;
 
-        return $o->gear->callOf($plan, $o->channel->origin(), 'POST', $o->sight->sent);
+        $call = $o->gear->callOf($plan, $o->channel->origin(), 'POST', $o->sight->sent);
+
+        return is_string($call) ? $call : $call->via($o->channel);
     }
 }

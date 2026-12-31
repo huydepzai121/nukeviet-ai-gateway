@@ -1,0 +1,243 @@
+/// The advanced options of a channel: overrides, status codes, the system prompt and the way to the provider.
+namespace console
+
+@derive(Copy, Eq, Show)
+pub enum ChannelOpt {
+    Untouched
+    PassHeads
+    FreeEmpty
+    Joins
+    Lax
+    Http1
+    /// Fills a box with an example, or empties it.
+    Example(Field)
+    Passing
+    Empty(Field)
+}
+
+const PARAM_EXAMPLE: str = "{\n  \"operations\": [\n    {\n      \"path\": \"temperature\",\n      \"mode\": \"set\",\n      \"value\": 0.7,\n      \"conditions\": [\n        {\n          \"path\": \"model\",\n          \"mode\": \"prefix\",\n          \"value\": \"gpt\"\n        }\n      ],\n      \"logic\": \"AND\"\n    }\n  ]\n}"
+const HEAD_EXAMPLE: str = "{\n  \"*\": true,\n  \"re:^X-Trace-.*$$\": true,\n  \"X-Foo\": \"{client_header:X-Foo}\",\n  \"Authorization\": \"Bearer {api_key}\"\n}"
+const CODE_EXAMPLE: str = "{\n  \"400\": \"500\",\n  \"429\": \"503\"\n}"
+const PASS_ALL: str = "{\n  \"*\": true\n}"
+
+/// The rules in `setting` that this form edits; the others stay as they are.
+const OWN_RULES: [str; 8] = ["request_plugins", "proxy", "http_protocol", "tls_insecure_skip_verify", "system_prompt", "system_prompt_override", "pass_through_body_enabled", "no_charge_empty_failure"]
+
+pub fn ChannelForm.passes_heads(f: ChannelForm) -> bool { bag(f.heads).on("*") }
+pub fn ChannelForm.overrides(f: ChannelForm) -> bool { !f.params.trim().is_empty() || !f.heads.trim().is_empty() || !f.codes.trim().is_empty() }
+pub fn ChannelForm.processes(f: ChannelForm) -> bool { f.untouched || f.free_empty || f.joins || !f.prompt.trim().is_empty() }
+pub fn ChannelForm.detours(f: ChannelForm) -> bool { f.lax || f.http1 || !f.proxy.trim().is_empty() }
+
+/// Reads the options out of a saved channel.
+pub fn read_options(mut f: ChannelForm, c: ChannelRow) {
+    let b = bag(f.setting)
+    f.params = (c.param_override ?? "").clone()
+    f.heads = (c.header_override ?? "").clone()
+    f.codes = (c.status_code_mapping ?? "").clone()
+    f.proxy = b.text("proxy")
+    f.prompt = b.text("system_prompt")
+    f.joins = b.on("system_prompt_override")
+    f.untouched = b.on("pass_through_body_enabled")
+    f.free_empty = b.on("no_charge_empty_failure")
+    f.lax = b.on("tls_insecure_skip_verify")
+    f.http1 = b.text("http_protocol") == "http1"
+}
+
+/// The rules of a channel with what this form edits changed and everything else kept.
+pub fn bound_setting(f: ChannelForm) -> str {
+    let fields: Vec<(str, str)> = []
+    for (k, v) in bag(f.setting).fields {
+        let own = false
+        for i in 0..8 { if OWN_RULES[i] == k { own = true } }
+        if !own { fields.push((k.clone(), v.clone())) }
+    }
+    if !f.proxy.trim().is_empty() || f.setting.contains("\"proxy\"") { fields.push(("proxy", json_text(f.proxy.trim()))) }
+    if f.http1 { fields.push(("http_protocol", "\"http1\"")) }
+    if f.lax { fields.push(("tls_insecure_skip_verify", "true")) }
+    if !f.prompt.trim().is_empty() { fields.push(("system_prompt", json_text(f.prompt))) }
+    if f.joins { fields.push(("system_prompt_override", "true")) }
+    if f.untouched { fields.push(("pass_through_body_enabled", "true")) }
+    if f.free_empty { fields.push(("no_charge_empty_failure", "true")) }
+    if !f.sieves.is_empty() {
+        let ids: Vec<str> = []
+        for id in f.sieves { ids.push(json_text(id)) }
+        fields.push(("request_plugins", "[${joined(ids, ",")}]"))
+    }
+    json_object(fields)
+}
+
+test "a channel keeps its other rules" {
+    let f = ChannelForm { setting: "{\"other\":\"x\",\"request_plugins\":[\"a\"]}", sieves: ["b", "a"], proxy: "p" }
+    assert bound_setting(f) == "{\"other\":\"x\",\"proxy\":\"p\",\"request_plugins\":[\"b\",\"a\"]}"
+    f.sieves = []
+    f.proxy = ""
+    assert bound_setting(f) == "{\"other\":\"x\"}"
+}
+
+pub fn set_option(mut f: ChannelForm, opt: ChannelOpt) {
+    match opt {
+        .Untouched => f.untouched = !f.untouched,
+        .FreeEmpty => f.free_empty = !f.free_empty,
+        .Joins => f.joins = !f.joins,
+        .Lax => f.lax = !f.lax,
+        .Http1 => f.http1 = !f.http1,
+        .Passing => f.heads = PASS_ALL,
+        .PassHeads => {
+            // Only the rule for all headers comes and goes; rules for single headers stay.
+            let on = f.passes_heads()
+            let lines: Vec<str> = []
+            if !on { lines.push("  \"*\": true") }
+            for (k, v) in bag(f.heads).fields { if k != "*" { lines.push("  ${json_text(k)}: $v") } }
+            f.heads = if lines.is_empty() { "" } else { "{\n${joined(lines, ",\n")}\n}" }
+        }
+        .Example(at) => match at {
+            .ChannelParams => f.params = PARAM_EXAMPLE,
+            .ChannelHeads => f.heads = HEAD_EXAMPLE,
+            .ChannelCodes => f.codes = CODE_EXAMPLE,
+            _ => {},
+        },
+        .Empty(at) => match at {
+            .ChannelParams => f.params = "",
+            .ChannelHeads => f.heads = "",
+            .ChannelCodes => f.codes = "",
+            _ => {},
+        },
+    }
+}
+
+priv fn small_button(label: str, msg: Msg, ghost: bool, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(if ghost { BTN_SMALL_GHOST } else { BTN_SMALL })
+        v.attr("type", "button")
+        v.attr("data-slot", "button")
+        v.on_click(msg)
+        v.text(label)
+    }
+}
+
+/// A box of JSON with its examples above it.
+priv fn rule_box(text: str, at: Field, id: str, label: str, about: str, hint: str, example: str, rows: str, passing: bool, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("grid gap-2 space-y-3")
+        v.attr("data-slot", "form-item")
+        box(mut v, "flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between") { v =>
+            box(mut v, "space-y-1") { v =>
+                v.label { v =>
+                    v.class(LABEL)
+                    v.attr("data-slot", "form-label")
+                    v.attr("for", id)
+                    v.text(label)
+                }
+                help_text(about, mut v)
+            }
+            box(mut v, "flex flex-wrap gap-2") { v =>
+                small_button(example, .ChannelOption(.Example(at)), false, mut v)
+                if passing { small_button("Passthrough Template", .ChannelOption(.Passing), false, mut v) }
+                small_button("Clear", .ChannelOption(.Empty(at)), true, mut v)
+            }
+        }
+        v.textarea { v =>
+            v.class("$KEY_AREA font-mono")
+            v.attr("id", id)
+            v.attr("rows", rows)
+            v.attr("spellcheck", "false")
+            v.attr("autocomplete", "off")
+            v.attr("placeholder", hint)
+            v.attr("data-slot", "form-control")
+            v.prop_str("value", text)
+            v.on_input(.Type(at))
+        }
+    }
+}
+
+priv fn block_head(name: str, look: str, set: bool, mut v: web.View<Msg>) {
+    box(mut v, "flex items-center gap-2") { v =>
+        v.span { v =>
+            v.class(HEALTH_ICON_INFO)
+            v.attr("aria-hidden", "true")
+            icon(mut v, look, "24", "h-3.5 w-3.5")
+        }
+        leaf(mut v, "h4", AUTH_TITLE, name)
+        set_mark(set, mut v)
+    }
+}
+
+/// The form's tab "Request & Response".
+pub fn request_tab(s: State, mut v: web.View<Msg>) {
+    let f = s.channel_form
+    box(mut v, "flex min-w-0 flex-col gap-5") { v =>
+        v.div { v =>
+            v.class(block_class(f.overrides() || !f.sieves.is_empty()))
+            v.attr("role", "group")
+            v.attr("aria-label", "Override Rules")
+            block_head("Override Rules", "code", f.overrides() || !f.sieves.is_empty(), mut v)
+            rule_box(f.codes, .ChannelCodes, "channel-codes", "Status Code Mapping", "Map upstream status codes to different codes", "{\"400\": \"500\"}", "Fill Template", "3", false, mut v)
+            box(mut v, "border-t pt-4") { v =>
+                rule_box(f.params, .ChannelParams, "channel-params", "Parameter Override", "Override request parameters. Cannot override stream parameter.", "{\"temperature\": 0.7}", "New Format Template", "8", false, mut v)
+                box(mut v, "pt-2") { v => help_text("Rules for all channels are set on the Request processing page", mut v) }
+            }
+            box(mut v, "space-y-3 border-t pt-4") { v => channel_sieves(s, mut v) }
+            box(mut v, "border-t pt-4") { v =>
+                rule_box(f.heads, .ChannelHeads, "channel-heads", "Request Header Override", "Override request headers", "Enter JSON to override request headers", "Fill Template", "6", true, mut v)
+                v.p { v =>
+                    v.class("text-muted-foreground pt-2 text-xs")
+                    v.text("${s.tr("Supported variables")}: ")
+                    code_word("{api_key}", mut v)
+                    v.text(" - ${s.tr("Channel key")}, ")
+                    code_word("{client_header:NAME}", mut v)
+                    v.text(" - ${s.tr("Client header value")}")
+                }
+            }
+        }
+        v.div { v =>
+            v.class(block_class(f.processes()))
+            v.attr("role", "group")
+            v.attr("aria-label", "Request processing")
+            block_head("Request processing", "settings", f.processes(), mut v)
+            form_switch("gap-2 flex items-center justify-between", f.untouched, false, "Pass Through Body", "Preserve upstream-specific fields when API formats match; bypasses model redirect, parameter override and format conversion", .ChannelOption(.Untouched), mut v)
+            v.div { v =>
+                v.class("grid gap-2")
+                v.attr("data-slot", "form-item")
+                v.label { v =>
+                    v.class(LABEL)
+                    v.attr("data-slot", "form-label")
+                    v.attr("for", "channel-prompt")
+                    v.text("System Prompt")
+                }
+                v.textarea { v =>
+                    v.class(KEY_AREA)
+                    v.attr("id", "channel-prompt")
+                    v.attr("rows", "3")
+                    v.attr("placeholder", "Enter system prompt (user prompt takes priority)")
+                    v.attr("data-slot", "form-control")
+                    v.prop_str("value", f.prompt)
+                    v.on_input(.Type(.ChannelPrompt))
+                }
+                help_text("Default system prompt for this channel", mut v)
+            }
+            form_switch("gap-2 flex items-center justify-between", f.joins, false, "System Prompt Concatenation", "Concatenate channel system prompt with user's prompt", .ChannelOption(.Joins), mut v)
+        }
+    }
+}
+
+priv fn code_word(text: str, mut v: web.View<Msg>) {
+    v.code { v =>
+        v.class("bg-muted rounded px-1 py-0.5")
+        v.attr("translate", "no")
+        v.text(text)
+    }
+}
+
+/// The block "Channel Extra Settings" of the tab "Other Settings".
+pub fn detour_block(s: State, mut v: web.View<Msg>) {
+    let f = s.channel_form
+    v.div { v =>
+        v.class(block_class(f.detours()))
+        v.attr("role", "group")
+        v.attr("aria-label", "Channel Extra Settings")
+        block_head("Channel Extra Settings", "settings", f.detours(), mut v)
+        input_field(s, .ChannelProxy, "channel-proxy", "Proxy Address", "socks5://user:pass@host:port", "", "Network proxy for this channel (supports HTTP, HTTPS, SOCKS5, and SOCKS5H)", mut v)
+        form_switch("gap-2 flex items-center justify-between", f.http1, false, "Use HTTP/1.1 only", "Auto negotiates HTTP/2 when available. HTTP/1.1 forces multiple keep-alive connections under concurrency.", .ChannelOption(.Http1), mut v)
+        form_switch("gap-2 flex items-center justify-between", f.lax, false, "Skip Upstream TLS Verification", "Accept upstream certificates that fail validation, such as self-signed ones. Only enable for trusted internal upstreams.", .ChannelOption(.Lax), mut v)
+    }
+}

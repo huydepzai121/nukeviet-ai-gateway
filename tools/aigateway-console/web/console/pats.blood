@@ -1,0 +1,614 @@
+/// The page "Security": access tokens for scripts, leaving the site, and whether the logs keep the address.
+namespace console
+
+@derive(std.Json)
+pub struct PatRow {
+    pub id: i64 = 0
+    pub name: str = ""
+    pub token_ref: str = ""
+    pub token_hint: str = ""
+    pub scopes: Vec<str> = []
+    pub expires_at: i64 = 0
+    pub last_used_at: i64 = 0
+    pub last_used_ip: str = ""
+    pub created_at: i64 = 0
+}
+
+@derive(std.Json)
+pub struct PatList { pub items: Vec<PatRow> = [] }
+@derive(std.Json)
+pub struct PatListReply { pub success: bool = false, pub message: str = "", pub data: Option<PatList> = .None }
+@derive(std.Json)
+pub struct PatDeed { pub action: str = "", pub label_key: str = "", pub description_key: str = "" }
+@derive(std.Json)
+pub struct PatThing { pub resource: str = "", pub label_key: str = "", pub actions: Vec<PatDeed> = [] }
+@derive(std.Json)
+pub struct PatGroup { pub group: str = "", pub resources: Vec<PatThing> = [] }
+@derive(std.Json)
+pub struct PatCatalog { pub groups: Vec<PatGroup> = [], pub max_tokens: i64 = 0 }
+@derive(std.Json)
+pub struct PatCatalogReply { pub data: Option<PatCatalog> = .None }
+@derive(std.Json)
+pub struct PatMade { pub token: str = "" }
+@derive(std.Json)
+pub struct PatMadeReply { pub data: Option<PatMade> = .None }
+@derive(std.Json)
+priv struct KeptPrivacy { pub record_ip_log: bool = false }
+
+@derive(Copy, Eq, Show)
+pub enum PatAsk { List, Catalog, Made, Saved, Dropped, Left, Privacy }
+
+@derive(Copy, Eq, Show)
+pub enum PatAct {
+    New
+    Edit(i64)
+    /// How long a new token lives: a place in `PAT_LIVES`.
+    Life(u64)
+    /// A permission by its group, resource and action.
+    Allow(u64, u64, u64)
+    Save
+    Drop(i64)
+    Copy
+    /// What the log tells about one token, or about all of them.
+    Records(i64)
+    Leave
+    AddressLog
+    KeepPrivacy
+}
+
+/// Days, where 0 is never and -1 a date of one's own.
+pub const PAT_LIVES: [(str, i64); 6] = [("30 days", 30), ("90 days", 90), ("180 days", 180), ("1 year", 365), ("Custom", -1), ("Never expires", 0)]
+
+pub struct PatDesk {
+    pub ready: bool = false
+    pub rows: Vec<PatRow> = []
+    pub catalog: PatCatalog = PatCatalog {}
+    /// The form: 0 makes a token.
+    pub id: i64 = 0
+    pub name: str = ""
+    pub life: u64 = 0
+    pub until: str = ""
+    pub scopes: Vec<str> = []
+    pub name_error: str = ""
+    pub until_error: str = ""
+    pub scope_error: str = ""
+    /// The expiry that the identity check was asked for.
+    pub ends: i64 = 0
+    /// The new token, shown once.
+    pub made: str = ""
+    /// The name typed before the account is deleted.
+    pub sure: str = ""
+    pub address: bool = false
+}
+
+pub fn load_pats(mut s: State, mut cmds: web.Cmds<Msg>) {
+    send(mut s, .Pat(.List), "GET", "/api/user/access-tokens", "", mut cmds)
+    send(mut s, .Pat(.Catalog), "GET", "/api/user/access-tokens/catalog", "", mut cmds)
+}
+
+pub fn read_privacy(mut s: State) { s.pats.address = (std.json.decode<KeptPrivacy>(s.user.setting) ?? KeptPrivacy {}).record_ip_log }
+
+priv fn PatDesk.find(d: PatDesk, id: i64) -> PatRow {
+    for r in d.rows { if r.id == id { return r.clone() } }
+    PatRow {}
+}
+
+/// The chosen permissions that the catalog still offers, in order.
+priv fn PatDesk.asked(d: PatDesk, from: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in d.catalog.groups {
+        for r in g.resources {
+            for a in r.actions {
+                let one = "${r.resource}:${a.action}"
+                if from.contains(one) { out.push(one) }
+            }
+        }
+    }
+    out
+}
+
+priv fn PatDesk.same(d: PatDesk) -> bool { d.asked(d.scopes) == d.asked(d.find(d.id).scopes) }
+
+priv fn scope_list(scopes: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for one in scopes { out.push(json_text(one)) }
+    "[${joined(out, ",")}]"
+}
+
+/// The name of a change to a token and what it is about, for the identity check.
+pub fn pat_scope(s: State, p: Proof) -> (str, str) {
+    let d = s.pats
+    match p {
+        .PatMake => ("access_token.generate", "{\"scopes\":${scope_list(d.asked(d.scopes))},\"expires_at\":${d.ends}}"),
+        .PatEdit => ("access_token.update", "{\"token_id\":${d.id},\"scopes\":${scope_list(d.asked(d.scopes))}}"),
+        .PatDrop(id) => ("access_token.revoke", "{\"token_id\":$id}"),
+        _ => ("account.delete", "{}"),
+    }
+}
+
+/// The identity check passed.
+pub fn pat_proved(mut s: State, p: Proof, mut cmds: web.Cmds<Msg>) {
+    s.busy = true
+    match p {
+        .PatMake => {
+            s.dialog = .PatForm
+            let body = json_object([("name", json_text(s.pats.name.trim())), ("scopes", scope_list(s.pats.asked(s.pats.scopes))), ("expires_at", "${s.pats.ends}")])
+            send(mut s, .Pat(.Made), "POST", "/api/user/access-tokens", body, mut cmds)
+        }
+        .PatEdit => {
+            s.dialog = .PatForm
+            save_pat(mut s, true, mut cmds)
+        }
+        .PatDrop(id) => send(mut s, .Pat(.Dropped), "POST", "/api/user/access-tokens/$id/delete", "", mut cmds),
+        _ => send(mut s, .Pat(.Left), "POST", "/api/user/self/delete", "", mut cmds),
+    }
+}
+
+priv fn save_pat(mut s: State, scopes: bool, mut cmds: web.Cmds<Msg>) {
+    s.busy = true
+    let fields: Vec<(str, str)> = [("name", json_text(s.pats.name.trim()))]
+    if scopes { fields.push(("scopes", scope_list(s.pats.asked(s.pats.scopes)))) }
+    send(mut s, .Pat(.Saved), "POST", "/api/user/access-tokens/${s.pats.id}/update", json_object(fields), mut cmds)
+}
+
+pub fn pat_act(mut s: State, act: PatAct, mut cmds: web.Cmds<Msg>) {
+    s.menu = .None
+    match act {
+        .New => {
+            let d = s.pats
+            s.pats = PatDesk { ready: true, rows: d.rows.clone(), catalog: d.catalog.clone(), address: d.address }
+            s.busy = false
+            s.dialog = .PatForm
+            cmds.focus_sel("#pat-name")
+        }
+        .Edit(id) => {
+            let r = s.pats.find(id)
+            s.pats.id = id
+            s.pats.name = r.name.clone()
+            s.pats.scopes = s.pats.asked(r.scopes)
+            s.pats.name_error = ""
+            s.pats.scope_error = ""
+            s.busy = false
+            s.dialog = .PatForm
+            cmds.focus_sel("#pat-name")
+        }
+        .Life(i) => {
+            s.pats.life = i
+            s.pats.until_error = ""
+            if PAT_LIVES[i].1 < 0 && s.pats.until.is_empty() { s.pats.until = clock_text(s, s.now + 30 * 86_400, "%Y-%m-%dT%H:%M") }
+        }
+        .Allow(g, r, a) => {
+            let thing = s.pats.catalog.groups[g].resources[r]
+            let one = "${thing.resource}:${thing.actions[a].action}"
+            let left: Vec<str> = []
+            for x in s.pats.scopes { if x != one { left.push(x.clone()) } }
+            if left.len() == s.pats.scopes.len() { left.push(one) }
+            s.pats.scopes = left
+            s.pats.scope_error = ""
+        }
+        .Save => {
+            cmds.prevent_default()
+            if s.busy { return }
+            let ok = true
+            let name = s.pats.name.trim()
+            if name.is_empty() || name.char_count() > 64 {
+                s.pats.name_error = "Access token name must be 1 to 64 characters."
+                ok = false
+            }
+            let scopes = s.pats.asked(s.pats.scopes)
+            if scopes.is_empty() && (s.pats.id == 0 || !s.pats.same()) {
+                s.pats.scope_error = "Select at least one permission"
+                ok = false
+            }
+            if s.pats.id == 0 {
+                let days = PAT_LIVES[s.pats.life].1
+                s.pats.ends = if days == 0 { 0 } else if days > 0 { s.now + days * 86_400 } else { pat_date(s) }
+                if days < 0 && s.pats.ends < s.now + 3600 {
+                    s.pats.until_error = "Access token expiry must be at least one hour from now."
+                    ok = false
+                }
+            }
+            if !ok { return }
+            if s.pats.id == 0 {
+                ask_proof(mut s, .PatMake, mut cmds)
+            } else if s.pats.same() {
+                save_pat(mut s, false, mut cmds)
+            } else {
+                ask_proof(mut s, .PatEdit, mut cmds)
+            }
+        }
+        .Drop(id) => {
+            s.busy = false
+            s.dialog = .PatDrop(id)
+            cmds.focus_sel("#confirm-delete")
+        }
+        .Copy => {
+            cmds.clipboard_write(s.pats.made)
+            toast(mut s, true, "Copied to clipboard", mut cmds)
+        }
+        .Records(id) => {
+            s.audit = AuditBook { mine: true, category: 4, token: s.pats.find(id).token_ref.clone(), expanded: id != 0 }
+            go(mut s, .Audit, mut cmds)
+        }
+        .Leave => {
+            s.busy = false
+            s.pats.sure = ""
+            s.dialog = .LeaveSite
+            cmds.focus_sel("#leave-name")
+        }
+        .AddressLog => s.pats.address = !s.pats.address,
+        .KeepPrivacy => {
+            if s.busy { return }
+            s.busy = true
+            send(mut s, .Pat(.Privacy), "PUT", "/api/user/setting", "{\"record_ip_log\":${s.pats.address}}", mut cmds)
+        }
+    }
+}
+
+/// The date typed for a new token, as Unix seconds, or 0.
+priv fn pat_date(s: State) -> i64 {
+    let t = s.pats.until.trim()
+    if t.len() < 16 { 0 } else { unix_of(t[0..10], t[11..t.len()], s.tz_min) }
+}
+
+pub fn pat_answer(mut s: State, ask: PatAsk, r: Reply, body: str, mut cmds: web.Cmds<Msg>) {
+    match ask {
+        .List => {
+            s.pats.ready = true
+            if (std.json.decode<PatListReply>(body) ?? PatListReply {}).data is .Some(list) { s.pats.rows = list.items.clone() } else { toast(mut s, false, "Failed to load access tokens", mut cmds) }
+        }
+        .Catalog => if (std.json.decode<PatCatalogReply>(body) ?? PatCatalogReply {}).data is .Some(c) { s.pats.catalog = c.clone() },
+        .Made => {
+            if worked(mut s, r, "Access token created", mut cmds) && (std.json.decode<PatMadeReply>(body) ?? PatMadeReply {}).data is .Some(m) {
+                s.pats.made = m.token.clone()
+                s.dialog = .PatShow
+                load_pats(mut s, mut cmds)
+            }
+        }
+        .Saved => if worked(mut s, r, "Access token updated", mut cmds) {
+            s.dialog = .None
+            load_pats(mut s, mut cmds)
+        },
+        .Dropped => if worked(mut s, r, "Access token revoked", mut cmds) { load_pats(mut s, mut cmds) },
+        .Left => if worked(mut s, r, "Account deleted successfully", mut cmds) {
+            s.route = .Channels
+            signed_out(mut s, mut cmds)
+        },
+        .Privacy => if worked(mut s, r, "Settings updated successfully", mut cmds) { send(mut s, .Me, "GET", "/api/user/self", "", mut cmds) },
+    }
+}
+
+// ── The page ─────────────────────────────────────────────────────────────────
+
+pub fn pat_list(s: State, mut v: web.View<Msg>) {
+    let d = s.pats
+    if !d.ready {
+        v.div { v =>
+            v.class("text-muted-foreground flex min-h-24 items-center justify-center")
+            v.attr("role", "status")
+            v.attr("aria-label", "Loading...")
+            icon(mut v, "loader-circle", "24", "size-4 animate-spin")
+        }
+        return
+    }
+    if d.catalog.max_tokens > 0 && d.rows.len().to_i64() >= d.catalog.max_tokens {
+        leaf(mut v, "p", "text-muted-foreground text-xs", s.say("You can create up to {{count}} access tokens", [("count", "${d.catalog.max_tokens}")]))
+    }
+    if d.rows.is_empty() {
+        v.div { v =>
+            v.class(EMPTY_BOX)
+            v.attr("data-slot", "empty")
+            v.div { v =>
+                v.class("flex max-w-sm flex-col items-center gap-2")
+                v.attr("data-slot", "empty-header")
+                v.div { v =>
+                    v.class(EMPTY_ICON)
+                    v.attr("data-slot", "empty-icon")
+                    v.attr("data-variant", "icon")
+                    icon(mut v, "key-round", "24", "size-6")
+                }
+                v.div { v =>
+                    v.class("text-sm font-medium tracking-tight")
+                    v.attr("data-slot", "empty-title")
+                    v.text("No access tokens")
+                }
+            }
+        }
+    }
+    box(mut v, "flex flex-col") { v =>
+        for i in 0..d.rows.len() { pat_item(s, d.rows[i], i > 0, mut v) }
+    }
+}
+
+priv fn pat_item(s: State, t: PatRow, lined: bool, mut v: web.View<Msg>) {
+    let labels: Vec<str> = []
+    for g in s.pats.catalog.groups {
+        for r in g.resources {
+            let has = false
+            for one in t.scopes { if one.starts_with("${r.resource}:") { has = true } }
+            if has { labels.push(r.label_key.clone()) }
+        }
+    }
+    let shown = std.num.min(labels.len(), 5)
+    let when = "%Y-%m-%d %H:%M"
+    v.div { v =>
+        v.class(if lined { "flex items-start gap-3 border-t py-3" } else { "flex items-start gap-3 py-3" })
+        v.key("pat-${t.id}")
+        box(mut v, "min-w-0 flex-1 space-y-1.5") { v =>
+            box(mut v, "flex flex-wrap items-center gap-x-2 gap-y-1") { v =>
+                v.p { v =>
+                    v.class("font-medium break-all")
+                    v.attr("translate", "no")
+                    v.text(t.name)
+                }
+                v.code { v =>
+                    v.class("text-muted-foreground text-xs")
+                    v.attr("translate", "no")
+                    v.text("nap_…${t.token_hint}")
+                }
+            }
+            box(mut v, "flex flex-wrap gap-1") { v =>
+                for i in 0..shown { leaf(mut v, "span", STATUS_BADGE, labels[i]) }
+                if labels.len() > shown { leaf(mut v, "span", STATUS_BADGE, "+${labels.len() - shown}") }
+            }
+            v.p { v =>
+                v.class("text-muted-foreground flex flex-wrap gap-x-3 gap-y-1 text-xs")
+                leaf(mut v, "span", "", s.say("Created {{time}}", [("time", clock_text(s, t.created_at, when))]))
+                if t.expires_at == 0 {
+                    leaf(mut v, "span", "text-warning", "Never expires")
+                } else if t.expires_at <= s.now {
+                    leaf(mut v, "span", "text-destructive", "Expired")
+                } else {
+                    leaf(mut v, "span", "", s.say("Expires {{time}}", [("time", clock_text(s, t.expires_at, when))]))
+                }
+                if t.last_used_at == 0 {
+                    leaf(mut v, "span", "", "Never used")
+                } else {
+                    let used = s.say("Last used {{time}}", [("time", clock_text(s, t.last_used_at, when))])
+                    leaf(mut v, "span", "break-all", if t.last_used_ip.is_empty() { used } else { "$used · ${t.last_used_ip}" })
+                }
+            }
+        }
+        v.button { v =>
+            v.class(KEY_MENU)
+            v.attr("type", "button")
+            v.attr("id", "menu-pat-${t.id}")
+            v.attr("data-slot", "dropdown-menu-trigger")
+            v.attr("aria-label", "Open menu")
+            v.attr("aria-haspopup", "menu")
+            v.on_click(.OpenMenu(.PatRow(t.id)))
+            icon(mut v, "ellipsis", "24", "")
+        }
+    }
+}
+
+pub fn draw_pat_menu(s: State, id: i64, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("isolate z-50 outline-none")
+        v.attr("style", s.popup_style(true, false))
+        v.div { v =>
+            v.class(MENU_200)
+            v.attr("role", "menu")
+            if true { v.attr("data-open", "") }
+            v.attr("data-side", "bottom")
+            v.attr("data-slot", "dropdown-menu-content")
+            menu_item(.Pat(.Edit(id)), "Edit", "square-pen", MENU_ITEM, mut v)
+            menu_item(.Pat(.Records(id)), "Access records", "file-text", MENU_ITEM, mut v)
+            menu_line(mut v)
+            menu_item(.Pat(.Drop(id)), "Revoke", "trash2", MENU_DANGER, mut v)
+        }
+    }
+}
+
+// ── The dialogs ──────────────────────────────────────────────────────────────
+
+priv fn pat_window(title: str, text: str, wide: bool, mut v: web.View<Msg>, body: (mut web.View<Msg>) -> ()) {
+    v.div { v =>
+        v.class(OVERLAY_DIALOG)
+        if true { v.attr("data-open", "") }
+        v.attr("role", "presentation")
+        v.attr("data-slot", "dialog-overlay")
+        v.on_click(.CloseDialog)
+    }
+    v.div { v =>
+        v.class(if wide { DIALOG_FORM.replace("sm:max-w-md", "sm:max-w-2xl") } else { DIALOG_FORM })
+        if true { v.attr("data-open", "") }
+        v.attr("role", "dialog")
+        v.attr("aria-modal", "true")
+        v.attr("aria-label", title)
+        v.attr("tabindex", "-1")
+        v.attr("data-slot", "dialog-content")
+        v.attr("style", "--dialog-content-height: auto;")
+        dialog_head("", title, text, mut v)
+        body(mut v)
+    }
+}
+
+pub fn draw_pat_form(s: State, mut v: web.View<Msg>) {
+    let d = s.pats
+    let fresh = d.id == 0
+    pat_window(if fresh { "Create access token" } else { "Edit access token" }, if fresh { "Each token only has the permissions you select." } else { "Saving permission changes requires security verification" }, true, mut v) { v =>
+        box(mut v, "-mx-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain h-[var(--dialog-content-height)]") { v =>
+            v.form { v =>
+                v.class("min-w-0 space-y-5 px-1 py-2")
+                v.on_submit(.Pat(.Save))
+                input_field(s, .PatName, "pat-name", "Token name", "", d.name_error, "", mut v)
+                if fresh {
+                    v.div { v =>
+                        v.class("grid gap-2")
+                        v.attr("data-slot", "form-item")
+                        leaf(mut v, "div", LABEL, "Expiration")
+                        v.div { v =>
+                            v.class("grid w-full grid-cols-3 gap-2 sm:grid-cols-6")
+                            v.attr("role", "group")
+                            v.attr("aria-label", "Expiration")
+                            for i in 0..PAT_LIVES.len() {
+                                v.button { v =>
+                                    v.class(if d.life == i { BTN_SMALL_ON } else { BTN_SMALL })
+                                    v.attr("type", "button")
+                                    v.attr("data-slot", "toggle-group-item")
+                                    v.attr("aria-pressed", if d.life == i { "true" } else { "false" })
+                                    v.on_click(.Pat(.Life(i)))
+                                    v.text(PAT_LIVES[i].0)
+                                }
+                            }
+                        }
+                        if PAT_LIVES[d.life].1 == 0 {
+                            leaf(mut v, "p", "text-warning text-xs", "A token that never expires stays valid until you revoke it. Set an expiration date when possible.")
+                        }
+                        if PAT_LIVES[d.life].1 < 0 {
+                            v.input { v =>
+                                v.class(DATES_INPUT)
+                                v.attr("id", "pat-until")
+                                v.attr("type", "datetime-local")
+                                v.attr("data-slot", "input")
+                                v.attr("aria-label", "Expiration")
+                                v.prop_str("value", d.until)
+                                v.on_input(.Type(.PatUntil))
+                            }
+                            field_error(d.until_error, mut v)
+                        }
+                    }
+                }
+                v.div { v =>
+                    v.class("grid gap-3")
+                    v.attr("data-slot", "form-item")
+                    leaf(mut v, "div", LABEL, "Permissions")
+                    for g in 0..d.catalog.groups.len() { pat_group(s, g, mut v) }
+                    field_error(d.scope_error, mut v)
+                }
+                v.button { v =>
+                    v.class("hidden")
+                    v.attr("type", "submit")
+                    v.attr("tabindex", "-1")
+                    v.attr("aria-hidden", "true")
+                }
+            }
+        }
+        dialog_bar(.CloseDialog, if fresh { "Create access token" } else { "Save" }, .Pat(.Save), s.busy, mut v)
+    }
+}
+
+priv fn pat_group(s: State, g: u64, mut v: web.View<Msg>) {
+    let group = s.pats.catalog.groups[g]
+    box(mut v, "space-y-2") { v =>
+        leaf(mut v, "p", "text-muted-foreground text-xs font-medium", match group.group { "personal" => "Personal", "admin" => "Administration", _ => "System" })
+        box(mut v, "divide-border divide-y rounded-lg border") { v =>
+            for r in 0..group.resources.len() {
+                let thing = group.resources[r]
+                box(mut v, "grid gap-2 p-3 sm:grid-cols-2") { v =>
+                    leaf(mut v, "p", "text-sm font-medium", thing.label_key)
+                    box(mut v, "flex flex-wrap gap-x-4 gap-y-2") { v =>
+                        for a in 0..thing.actions.len() {
+                            let deed = thing.actions[a]
+                            let on = s.pats.scopes.contains("${thing.resource}:${deed.action}")
+                            let label = s.tr(deed.label_key)
+                            let whole = "${s.tr(thing.label_key)}: $label"
+                            v.div { v =>
+                                v.class("flex cursor-pointer items-center gap-2 text-sm")
+                                v.attr("title", s.tr(deed.description_key))
+                                v.on_click(.Pat(.Allow(g, r, a)))
+                                v.button { v =>
+                                    v.class(CHECKBOX)
+                                    v.attr("type", "button")
+                                    v.attr("role", "checkbox")
+                                    v.attr("aria-checked", if on { "true" } else { "false" })
+                                    v.attr("aria-label", whole)
+                                    v.attr("data-slot", "checkbox")
+                                    if on { v.attr("data-checked", "") }
+                                    if !on { v.attr("data-unchecked", "") }
+                                    if on { icon(mut v, "check", "24", "size-3.5") }
+                                }
+                                v.text(label)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_pat_show(s: State, mut v: web.View<Msg>) {
+    pat_window("Access token created", "Copy this token now. It is not shown again.", false, mut v) { v =>
+        box(mut v, "space-y-2 py-2") { v =>
+            v.label { v =>
+                v.class(LABEL_LINE)
+                v.attr("data-slot", "label")
+                v.attr("for", "generated-access-token")
+                v.text("Token")
+            }
+            box(mut v, "flex gap-2") { v =>
+                v.input { v =>
+                    v.class("$INPUT font-mono text-xs")
+                    v.attr("id", "generated-access-token")
+                    v.attr("type", "text")
+                    v.attr("autocomplete", "off")
+                    v.attr("readonly", "")
+                    v.attr("data-slot", "input")
+                    v.prop_str("value", s.pats.made)
+                }
+                v.button { v =>
+                    v.class(BTN_OUTLINE)
+                    v.attr("type", "button")
+                    v.attr("aria-label", "Copy token")
+                    v.attr("title", "Copy token")
+                    v.attr("data-slot", "button")
+                    v.on_click(.Pat(.Copy))
+                    icon(mut v, "copy", "24", "size-4")
+                }
+            }
+        }
+        v.div { v =>
+            v.class(DIALOG_BAR)
+            v.attr("data-slot", "dialog-footer")
+            v.button { v =>
+                v.class(BTN_PRIMARY)
+                v.attr("type", "button")
+                v.attr("id", "dialog-ok")
+                v.attr("data-slot", "button")
+                v.on_click(.CloseDialog)
+                v.text("Done")
+            }
+        }
+        dialog_cross(.CloseDialog, mut v)
+    }
+}
+
+pub fn draw_leave(s: State, mut v: web.View<Msg>) {
+    let sure = s.pats.sure == s.user.username
+    pat_window("Delete Account", "This action cannot be undone. This will permanently delete your account and remove all your data from our servers.", false, mut v) { v =>
+        box(mut v, "space-y-4 py-2") { v =>
+            v.div { v =>
+                v.class(ALERT_BAD)
+                v.attr("data-slot", "alert")
+                v.attr("role", "alert")
+                icon(mut v, "triangle-alert", "24", "size-4")
+                v.div { v =>
+                    v.class(ALERT_TEXT)
+                    v.attr("data-slot", "alert-description")
+                    v.text("Warning: This action is permanent and irreversible!")
+                }
+            }
+            box(mut v, "space-y-2") { v =>
+                v.label { v =>
+                    v.class(LABEL_LINE)
+                    v.attr("data-slot", "label")
+                    v.attr("for", "leave-name")
+                    v.text(s.say("Type {{username}} to confirm", [("username", s.user.username.clone())]))
+                }
+                v.input { v =>
+                    v.class(INPUT)
+                    v.attr("id", "leave-name")
+                    v.attr("type", "text")
+                    v.attr("autocomplete", "off")
+                    v.attr("placeholder", s.user.username)
+                    v.attr("data-slot", "input")
+                    v.prop_str("value", s.pats.sure)
+                    v.on_input(.Type(.LeaveName))
+                }
+            }
+        }
+        dialog_bar(.CloseDialog, "Delete Account", .ConfirmDelete, s.busy || !sure, mut v)
+    }
+}

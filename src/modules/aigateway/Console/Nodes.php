@@ -14,6 +14,7 @@ if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
 }
 
+use NukeViet\Module\aigateway\Relay\Load;
 
 /**
  * Phần máy chủ của trang System Info: mỗi máy chạy site tự báo tình trạng của nó mỗi phút khi có yêu cầu tới
@@ -48,15 +49,15 @@ final class Nodes
         if (is_array($last) and time() - (int) ($last['at'] ?? 0) < self::EVERY) {
             return;
         }
-        $ticks = self::ticks();
+        $ticks = Load::ticks();
         if (!isset($last['busy'], $last['all']) or $last['all'] >= $ticks[1]) {
             // Lần đầu chưa có số cũ để so
             $last = ['busy' => $ticks[0], 'all' => $ticks[1]];
             usleep(200000);
-            $ticks = self::ticks();
+            $ticks = Load::ticks();
         }
         @file_put_contents($file, json_encode(['at' => time(), 'busy' => $ticks[0], 'all' => $ticks[1]]), LOCK_EX);
-        $this->save(self::percent($ticks[0] - $last['busy'], $ticks[1] - $last['all']));
+        $this->save(Load::percent($ticks[0] - $last['busy'], $ticks[1] - $last['all']));
     }
 
     private function save(float $cpu): void
@@ -75,8 +76,8 @@ final class Nodes
             'host' => ['hostname' => (string) gethostname()],
             'resources' => [
                 'cpu' => ['usage_percent' => $cpu],
-                'memory' => ['usage_percent' => self::memory()],
-                'storage' => ['total_bytes' => $total, 'used_bytes' => max($total - $free, 0), 'free_bytes' => $free, 'used_percent' => self::percent($total - $free, $total)]
+                'memory' => ['usage_percent' => Load::memory()],
+                'storage' => ['total_bytes' => $total, 'used_bytes' => max($total - $free, 0), 'free_bytes' => $free, 'used_percent' => Load::percent($total - $free, $total)]
             ]
         ]);
         $now = time();
@@ -85,41 +86,12 @@ final class Nodes
         }
     }
 
-    private static function percent(float $part, float $whole): float
-    {
-        return $whole <= 0 ? 0.0 : round(min(max($part, 0) * 100 / $whole, 100), 2);
-    }
-
     /**
      * Hosting có thể chặn /proc bằng open_basedir, khi đó các số này là 0
      */
     private static function proc(string $file): string
     {
         return PHP_OS_FAMILY === 'Linux' ? (string) @file_get_contents('/proc/' . $file) : '';
-    }
-
-    /**
-     * Thời gian bận và tổng thời gian của mọi bộ xử lý
-     *
-     * @return int[]
-     */
-    private static function ticks(): array
-    {
-        if (!preg_match('/^cpu +([\d ]+)/m', self::proc('stat'), $m)) {
-            return [0, 0];
-        }
-        $n = array_map('intval', array_slice(explode(' ', $m[1]), 0, 8));
-        $all = array_sum($n);
-
-        return [$all - ($n[3] ?? 0) - ($n[4] ?? 0), $all];
-    }
-
-    private static function memory(): float
-    {
-        preg_match_all('/^(MemTotal|MemAvailable): +(\d+)/m', self::proc('meminfo'), $m);
-        $n = array_combine($m[1], array_map('intval', $m[2]));
-
-        return isset($n['MemTotal'], $n['MemAvailable']) ? self::percent($n['MemTotal'] - $n['MemAvailable'], $n['MemTotal']) : 0.0;
     }
 
     /**

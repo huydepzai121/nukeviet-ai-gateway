@@ -41,34 +41,6 @@ pub fn draw_channels(s: State, mut v: web.View<Msg>) {
             }
             box(mut v, TITLE_ACTIONS) { v =>
                 box(mut v, "flex flex-wrap items-center gap-2") { v =>
-                    box(mut v, "empty:hidden") { v =>
-                        v.div { v =>
-                            v.class(BUTTON_GROUP)
-                            v.attr("role", "group")
-                            v.attr("data-slot", "button-group")
-                            v.attr("aria-label", "Drag mode")
-                            span(mut v, "inline-flex [&>button]:rounded-r-none") { v =>
-                                v.button { v =>
-                                    v.class(DRAG_BUTTON)
-                                    v.attr("type", "button")
-                                    v.attr("data-slot", "button")
-                                    v.attr("aria-pressed", "false")
-                                    v.on_click(.Unavailable)
-                                    icon(mut v, "grip-vertical", "24", "size-4")
-                                    v.text("Drag mode")
-                                }
-                            }
-                            v.button { v =>
-                                v.class(HELP_BUTTON)
-                                v.attr("type", "button")
-                                v.attr("data-slot", "dialog-trigger")
-                                v.attr("aria-label", "Drag mode help")
-                                v.attr("title", "Drag mode help")
-                                v.on_click(.Unavailable)
-                                icon(mut v, "circle-question-mark", "24", "size-4")
-                            }
-                        }
-                    }
                     box(mut v, MODE_BOX) { v =>
                         mode_switch("list-checks", "Batch Operations", s.flock.batch, .Flock(.Batch), mut v)
                         v.div { v =>

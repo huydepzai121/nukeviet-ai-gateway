@@ -36,6 +36,13 @@ final class Audit
     private const LISTED = 'listed';
 
     private const OWN_NAMES = [
+        'POST /api/user/access-tokens' => ['access_token.generate', 'Created an access token'],
+        'PATCH /api/user/access-tokens/:id' => ['access_token.update', 'Updated an access token'],
+        'POST /api/user/access-tokens/:id/update' => ['access_token.update', 'Updated an access token'],
+        'DELETE /api/user/access-tokens/:id' => ['access_token.revoke', 'Revoked an access token'],
+        'POST /api/user/access-tokens/:id/delete' => ['access_token.revoke', 'Revoked an access token'],
+        'DELETE /api/user/self' => ['user.account_delete', 'Deleted own account'],
+        'POST /api/user/self/delete' => ['user.account_delete', 'Deleted own account'],
         'POST /api/user/2fa/setup' => ['user.2fa_setup', 'Started two-factor authentication setup'],
         'POST /api/user/2fa/enable' => ['user.2fa_enable', 'Enabled two-factor authentication'],
         'POST /api/user/2fa/disable' => ['user.2fa_disable_self', 'Disabled two-factor authentication'],
@@ -117,6 +124,7 @@ final class Audit
                 $plugged && $before === 'task' => ':key',
                 $plugged && $before === 'versions' => ':version',
                 $before === 'deployments' && !in_array($part, ['settings', 'test-connection', 'price-estimation'], true), ctype_digit($part) => ':id',
+                $before === 'access-tokens' && ctype_digit($part) => ':id',
                 $before === 'sessions' && $part !== 'revoke-others' => ':session_id',
                 default => $part
             };
@@ -412,7 +420,7 @@ final class Audit
             'action' => $this->action,
             'content' => $this->content,
             'op' => Reply::encode(['action' => $this->action] + ($this->params ? ['params' => $this->params] : [])),
-            'admin_info' => $office ? Reply::encode(['admin_id' => $me->id, 'admin_username' => $me->username, 'admin_role' => $me->role, 'auth_method' => 'session']) : '',
+            'admin_info' => $office ? Reply::encode(['admin_id' => $me->id, 'admin_username' => $me->username, 'admin_role' => $me->role, 'auth_method' => $this->app->sessions->token() === null ? 'session' : 'access_token']) : '',
             'audit_info' => in_array($this->kind, [self::LISTED, self::OWN_TRY], true) ? Reply::encode($about) : '',
             'method' => $this->method,
             'route' => $this->route,
@@ -448,6 +456,27 @@ final class Audit
         $this->byService($me, 'user.security_verify', 'Completed security verification', ['method' => 'oauth', 'provider' => $provider, 'scope' => $scope], true);
     }
 
+    /**
+     * Mọi lượt gọi bằng token truy cập đều có một dòng riêng, kể cả lượt chỉ đọc và lượt bị từ chối
+     */
+    public function byToken(Reply $reply): void
+    {
+        $token = $this->app->sessions->token();
+        $who = $this->app->members->find((int) $token['userid']);
+        if ($who === null) {
+            return;
+        }
+        $told = $reply->type === 'application/json' ? json_decode($reply->body, true) : null;
+        $why = [
+            'ACCESS_TOKEN_SCOPE_DENIED' => 'scope_denied', 'AUTH_SESSION_REQUIRED' => 'session_required', 'ACCESS_TOKEN_ROUTE_UNDECLARED' => 'route_undeclared'
+        ][$told['code'] ?? ''] ?? (AccessTokens::expired($token) ? 'expired' : '');
+        $this->write([
+            'user_id' => $who->id, 'username' => $who->username, 'actor_role' => $this->app->members->adminRole($who->id), 'category' => 'access_token', 'action' => '', 'content' => '',
+            'op' => $why === '' ? '' : Reply::encode(['action' => '', 'params' => ['failure_reason' => $why]]), 'method' => $this->method, 'route' => self::routeName(rtrim($this->app->req->path, '/')),
+            'status' => $reply->status, 'success' => (int) ($reply->status < 400 && ($told['success'] ?? true) === true)
+        ]);
+    }
+
     private function byService(Member $me, string $action, string $content, array $params, bool $success): void
     {
         $route = '/api/oauth/:provider';
@@ -460,6 +489,8 @@ final class Audit
 
     private function write(array $line): void
     {
+        $token = $this->app->sessions->token();
+        $token === null || $line += ['token_ref' => $token['token_hash'], 'auth_method' => 'access_token'];
         $this->app->sql->insert($this->table, $line + [
             'event_id' => Core::requestId(), 'created_at' => time(), 'token_ref' => '', 'auth_method' => 'session', 'ip' => $this->app->core->ip,
             'user_agent' => mb_strcut(mb_scrub($this->app->req->header('User-Agent')), 0, 512), 'request_id' => Core::requestId(), 'admin_info' => '', 'audit_info' => '', 'login_method' => ''

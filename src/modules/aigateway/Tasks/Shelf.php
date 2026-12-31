@@ -249,7 +249,7 @@ final class Shelf
 
     public function home(): string
     {
-        $own = trim($this->core->options->get('ServerAddress')) ?: trim((string) ($this->core->config['gateway_url'] ?? ''));
+        $own = trim($this->core->options->get('TaskPublicAddress')) ?: trim($this->core->options->get('ServerAddress')) ?: trim((string) ($this->core->config['gateway_url'] ?? ''));
 
         return rtrim($own === '' ? NV_MY_DOMAIN . NV_BASE_SITEURL : $own, '/');
     }

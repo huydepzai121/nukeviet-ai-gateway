@@ -115,7 +115,7 @@ final class Clips
             [$body, $kind] = Sent::form(array_map(fn ($p) => $p['name'] === 'model' && !$p['file'] ? ['value' => $upstream] + $p : $p, $sent->parts));
         }
 
-        return (new Call($c->origin() . $door, $body))->with('Content-Type', $kind)->with('Authorization', 'Bearer ' . $key);
+        return (new Call($c->origin() . $door, $body))->with('Content-Type', $kind)->with('Authorization', 'Bearer ' . $key)->via($c);
     }
 
     /**

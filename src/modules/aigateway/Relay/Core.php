@@ -15,6 +15,8 @@ if (!defined('NV_MAINFILE')) {
 }
 
 use NukeViet\Module\aigateway\Console\Groups;
+use NukeViet\Module\aigateway\Console\Mail;
+use NukeViet\Module\aigateway\Console\Mailer;
 use NukeViet\Module\aigateway\Console\Members;
 use NukeViet\Module\aigateway\Console\Options;
 use NukeViet\Module\aigateway\Console\Sql;
@@ -70,6 +72,8 @@ final class Core
         $config = Settings::load($db, $table);
         $sql = new Sql($db);
         $options = new Options($sql, $table, $crypt, (string) $global_config['site_name'], rtrim(NV_MY_DOMAIN . NV_BASE_SITEURL, '/'), max((float) $config['usd_rate'], 0.000001));
+
+        Mail::$mailer = new Mailer($options, (string) $global_config['site_email']);
 
         return new self($sql, $options, new Billing($db, $table, $config, $db_config['prefix']), $table, NV_USERS_GLOBALTABLE, $crypt, $config, NV_CLIENT_IP, (string) $sys_mods[$module]['admins'], $module);
     }

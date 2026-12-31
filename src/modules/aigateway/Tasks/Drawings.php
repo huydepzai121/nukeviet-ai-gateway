@@ -296,7 +296,7 @@ final class Drawings
         if ($c->origin() === '' or !Call::clean(trim($c->key))) {
             return self::error(5, 'create_request_failed');
         }
-        $call = ($seed ? Call::get($c->origin() . $path) : new Call($c->origin() . $path, $this->body($form)))->with('mj-api-secret', trim($c->key));
+        $call = ($seed ? Call::get($c->origin() . $path) : new Call($c->origin() . $path, $this->body($form)))->with('mj-api-secret', trim($c->key))->via($c);
         if ($seed) {
             [$status, $reply] = Desk::ask($call, 60);
 
@@ -462,7 +462,7 @@ final class Drawings
                 }
                 continue;
             }
-            $call = (new Call($c->origin() . '/mj/task/list-by-condition', Field::encode(['ids' => array_column($list, 'mj_id')])))->with('mj-api-secret', trim($c->key));
+            $call = (new Call($c->origin() . '/mj/task/list-by-condition', Field::encode(['ids' => array_column($list, 'mj_id')])))->with('mj-api-secret', trim($c->key))->via($c);
             $out[] = [$call, function (int $status, string $reply) use ($id) {
                 $status === 200 && $this->hear($id, json_decode($reply));
             }];

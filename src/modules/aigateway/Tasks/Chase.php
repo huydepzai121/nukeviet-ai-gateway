@@ -93,11 +93,11 @@ final class Chase
                 continue;
             }
             if ($t->isSora()) {
-                Call::clean(trim($c->key)) && $asks[] = [Call::get($c->origin() . '/v1/videos/' . rawurlencode($t->upstream_id), trim($c->key)), fn (int $s, string $r) => Clips::hear($this->shelf, $t, $s, $r)];
+                Call::clean(trim($c->key)) && $asks[] = [Call::get($c->origin() . '/v1/videos/' . rawurlencode($t->upstream_id), trim($c->key))->via($c), fn (int $s, string $r) => Clips::hear($this->shelf, $t, $s, $r)];
                 continue;
             }
             $call = $this->question($t, $c);
-            $call && $asks[] = [$call, fn (int $s, string $r) => $this->hear($t, $c, $s, $r)];
+            $call && $call->via($c) && $asks[] = [$call, fn (int $s, string $r) => $this->hear($t, $c, $s, $r)];
         }
         self::ask($asks);
     }

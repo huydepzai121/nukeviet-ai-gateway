@@ -15,6 +15,7 @@ if (!defined('NV_MAINFILE')) {
 }
 
 use NukeViet\Module\aigateway\Relay\Channel;
+use NukeViet\Module\aigateway\Relay\Pool;
 
 /**
  * Việc chạy nền của cổng: thử kênh, hỏi số dư, dò model mới, dọn nhật ký. Việc chạy sau khi đã trả lời xong một yêu cầu,
@@ -324,13 +325,23 @@ final class Chores
         $list = array_values(array_filter($list, fn (Channel $ch) => $ch->isUsable()));
         $sum = ['fine' => 0, 'bad' => 0, 'off' => 0, 'on' => 0];
         $this->begin($c, count($list));
-        foreach ($list as $i => $ch) {
-            $test = new ChannelTest($this->app->core);
-            $why = $test->run($ch);
-            // Kênh chưa hỏi được, ví dụ không khai model nào, thì không nói gì về nhà cung cấp
-            ++$sum[$test->ms === 0 ? 'bad' : $test->file($ch, $why, $mode)];
-            $this->progress($c, $i + 1, count($list));
-        }
+        $done = 0;
+        $jobs = array_map(function (Channel $ch) use ($c, $mode, $list, &$sum, &$done) {
+            return function () use ($ch, $c, $mode, $list, &$sum, &$done) {
+                $test = new ChannelTest($this->app->core);
+                try {
+                    $why = $test->run($ch);
+                } catch (\Throwable $e) {
+                    // Một kênh khai sai không được làm dừng cả lượt thử
+                    trigger_error($e->getMessage(), E_USER_WARNING);
+                    [$test->ms, $why] = [0, $e->getMessage()];
+                }
+                // Kênh chưa hỏi được, ví dụ không khai model nào, thì không nói gì về nhà cung cấp
+                ++$sum[$test->ms === 0 ? 'bad' : $test->file($ch, $why, $mode)];
+                $this->progress($c, ++$done, count($list));
+            };
+        }, $list);
+        Pool::run($jobs, min(max($o->int('monitor_setting.channel_test_concurrency'), 1), 32));
         empty($ask['notify']) || $this->app->core->tell('channels_tested', $sum);
         $this->end($c, ['tested' => count($list), 'succeeded' => $sum['fine'] + $sum['on'], 'failed' => $sum['bad'] + $sum['off'], 'disabled' => $sum['off'], 'enabled' => $sum['on']]);
     }

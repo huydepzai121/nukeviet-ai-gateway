@@ -132,6 +132,7 @@ pub enum Menu {
     SquareHead
     PageSize
     KeyRow(i64)
+    PatRow(i64)
     /// The chat presets, below the sidebar's Chat button while the sidebar is narrow.
     SideChat
     /// The models offered for a line of the CC Switch dialog.
@@ -360,6 +361,11 @@ pub enum Dialog {
     ResetStep(i64)
     KeyOff
     ResetKey(i64)
+    /// An access token: its form, the new one shown once, and the question before one is revoked.
+    PatForm
+    PatShow
+    PatDrop(i64)
+    LeaveSite
     /// Moves invitation rewards into the balance.
     Transfer
     Orders
@@ -501,6 +507,12 @@ pub enum Proof {
     /// second number stands for a place in `TIE_KINDS`.
     Unlink(i64)
     Untie(i64, i64)
+    /// Makes an access token, changes what one may do, and revokes one.
+    PatMake
+    PatEdit
+    PatDrop(i64)
+    /// Deletes one's own account.
+    Leave
 }
 
 /// The account a change is about, or 0.
@@ -556,6 +568,14 @@ pub enum Field {
     ChannelTag
     ChannelRemark
     ChannelIgnored
+    ChannelParams
+    ChannelHeads
+    ChannelCodes
+    ChannelProxy
+    ChannelPrompt
+    PatName
+    PatUntil
+    LeaveName
     ProviderSearch
     FilterKeyName
     FilterKeyText
@@ -797,9 +817,13 @@ pub enum Msg {
     ChannelEnter
     ChannelTab(u32)
     ChannelAutoBan
+    ChannelOption(ChannelOpt)
+    Pat(PatAct)
     ChannelStatus(i64)
     ChannelTable(bool)
     DropModel(u64)
+    /// Adds the known models of this kind of provider.
+    FillModels
     ClearModels
     CopyModels
     AskDelete(Dialog)
@@ -1052,6 +1076,17 @@ pub struct ChannelForm {
     /// The rules of the channel as JSON, and the instances of request processing it adds, in their order.
     pub setting: str = ""
     pub sieves: Vec<str> = []
+    /// The overrides, as JSON.
+    pub params: str = ""
+    pub heads: str = ""
+    pub codes: str = ""
+    pub proxy: str = ""
+    pub prompt: str = ""
+    pub joins: bool = false
+    pub untouched: bool = false
+    pub free_empty: bool = false
+    pub lax: bool = false
+    pub http1: bool = false
     pub tab: u32 = 0
     pub name_error: str = ""
     pub key_error: str = ""
@@ -1097,6 +1132,8 @@ pub struct Prefs {
     pub area: bool = false
     /// 0 trend, 1 distribution, 2 ranking.
     pub calls: u32 = 0
+    /// The person chose these; else the site's default step applies.
+    pub kept: bool = false
 }
 
 /// What the dashboard shows now. `from` is 0 until a range is chosen.
@@ -1552,6 +1589,7 @@ pub struct State {
     pub wallet: Wallet = Wallet {}
     pub redeem_text: str = ""
     pub sessions: Vec<LoginSession> = []
+    pub pats: PatDesk = PatDesk {}
     pub old_password: str = ""
     pub password_error: str = ""
     /// Which box of the password form `password_error` belongs to, from 0.

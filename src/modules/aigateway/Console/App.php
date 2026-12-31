@@ -125,6 +125,7 @@ final class App
             $reply = $e->reply;
         }
         $noted && $audit->end($reply);
+        $this->sessions->token() === null || $audit->byToken($reply);
 
         return $reply;
     }
@@ -134,7 +135,7 @@ final class App
      */
     public function player(): Member|Reply
     {
-        if (!$this->sameOrigin()) {
+        if (!$this->sameOrigin() or $this->req->accessToken() !== '') {
             return Reply::forbidden();
         }
 
@@ -152,6 +153,16 @@ final class App
         // Trang được dùng passkey do cài đặt passkey quyết định, xét ngay trong bước này
         if ($this->req->method !== 'GET' and $route !== 'POST /api/user/passkey/login/begin' and !$this->sameOrigin()) {
             return Reply::forbidden();
+        }
+
+        if ($this->req->accessToken() !== '') {
+            if ($this->sessions->member() === null) {
+                return Reply::unauthorized();
+            }
+            $refused = (new AccessTokens($this))->gate($this->sessions->token(), $this->req->method, $path);
+            if ($refused !== null) {
+                return $refused;
+            }
         }
 
         $auth = new Auth($this);
@@ -210,6 +221,7 @@ final class App
         $own = match ($route) {
             'GET /api/user/self' => fn () => Reply::data($me->profile()),
             'PUT /api/user/self' => fn () => $account->update(),
+            'DELETE /api/user/self', 'POST /api/user/self/delete' => fn () => (new People($this, $me))->leave(),
             'PUT /api/user/setting' => fn () => $account->saveWishes(),
             'GET /api/user/aff' => fn () => Reply::data($this->members->affCode($me)),
             'GET /api/user/topup/info' => fn () => $funds->info(),
@@ -240,6 +252,10 @@ final class App
             'POST /api/option/payment_compliance' => fn () => $funds->agree($me),
             'GET /api/user/sessions' => fn () => Reply::data($this->sessions->list($me)),
             'POST /api/user/sessions/revoke-others' => fn () => Reply::data(['revoked' => $this->sessions->endOthers($me->id, $this->sessions->sid())]),
+            'GET /api/user/access-tokens' => fn () => (new AccessTokens($this))->list($me),
+            'GET /api/user/access-tokens/catalog' => fn () => (new AccessTokens($this))->catalog($me),
+            'GET /api/user/access-tokens/scopes' => fn () => (new AccessTokens($this))->dictionary(),
+            'POST /api/user/access-tokens' => fn () => (new AccessTokens($this))->add($me),
             'GET /api/user/oauth/bindings' => fn () => (new Bindings($this))->own($me),
             'POST /api/oauth/wechat/bind' => fn () => (new Oauth($this))->bindWechat($me),
             'POST /api/oauth/email/bind/start' => fn () => (new EmailChange($this, $me))->start(),
@@ -290,6 +306,9 @@ final class App
             return $this->sessions->end($me, $m[3] ?? $m[2]) ? Reply::ok() : Reply::refuse('Session not found');
         }
 
+        if (preg_match('#^(PATCH|DELETE|POST) /api/user/access-tokens/(\d{1,9})(/update|/delete)?$#', $route, $m) and ($m[1] === 'POST') === isset($m[3])) {
+            return $m[1] === 'PATCH' || ($m[3] ?? '') === '/update' ? (new AccessTokens($this))->update($me, (int) $m[2]) : (new AccessTokens($this))->delete($me, (int) $m[2]);
+        }
         if (preg_match('#^(?:DELETE /api/user/oauth/bindings/(\d{1,9})|POST /api/user/oauth/bindings/(\d{1,9})/unbind)$#', $route, $m)) {
             return (new Bindings($this))->drops($me, (int) ($m[2] ?? $m[1]));
         }
@@ -471,6 +490,7 @@ final class App
             'DELETE /api/channel/:id' => fn () => $desk->delete($id),
             'POST /api/channel/:id/status' => fn () => $desk->setStatus($id),
             'POST /api/channel/copy/:id' => fn () => $desk->copy($id),
+            'GET /api/channel/default_models/:id' => fn () => Reply::data(ModelLists::of($id)),
             'GET /api/channel/test/:id' => fn () => $desk->test($id),
             'GET /api/channel/fetch_models/:id' => fn () => $desk->fetchModels($id),
             'GET /api/channel/update_balance/:id' => fn () => $desk->balance($id),

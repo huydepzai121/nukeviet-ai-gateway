@@ -37,6 +37,10 @@ final class Books
     public function write(array $row): int
     {
         $row += ['userid' => 0, 'created_at' => time(), 'type' => self::CONSUME, 'content' => '', 'username' => '', 'token_name' => '', 'model_name' => '', 'ip' => '', 'other' => []];
+        // Địa chỉ IP chỉ được ghi khi người dùng đã bật ở trang Security
+        if ($row['ip'] !== '' and !($this->core->members->find((int) $row['userid'])?->setting['record_ip_log'] ?? false)) {
+            $row['ip'] = '';
+        }
         $row['other'] = $row['other'] ? Field::encode($row['other']) : '';
         foreach (['token_name' => 190, 'model_name' => 190, 'username' => 100, 'ip' => 64] as $name => $most) {
             $row[$name] = mb_substr((string) $row[$name], 0, $most);

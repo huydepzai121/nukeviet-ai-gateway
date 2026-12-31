@@ -521,7 +521,7 @@ final class Funds
         $gift($o->int('QuotaForInvitee'), 'invitee:', 'Quà nhập mã giới thiệu', 'Invitation code bonus');
         $ours = $o->int('QuotaForInviter');
         if ($ours > 0) {
-            $this->app->sql->exec('UPDATE ' . $this->app->table . '_members SET aff_quota=aff_quota+?, aff_history=aff_history+? WHERE userid=?', [$ours, $ours, $inviter]);
+            $this->app->sql->exec('UPDATE ' . $this->app->table . '_members SET aff_count=aff_count+1, aff_quota=aff_quota+?, aff_history=aff_history+? WHERE userid=?', [$ours, $ours, $inviter]);
             $orders->note($inviter, Books::SYSTEM, 'Bonus for inviting a user ' . $this->app->core->shownQuota($ours));
         }
     }

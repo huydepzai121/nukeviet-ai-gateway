@@ -300,6 +300,9 @@ final class Notices
      */
     private function post(string $url, string $body, string $secret): string
     {
+        if (trim($this->core->options->get('WorkerUrl')) !== '') {
+            return $this->byWorker($url, $body, $secret);
+        }
         for ($hop = 0; $hop < self::HOPS; ++$hop) {
             $call = Files::outside($this->core, $url);
             if ($call === null) {
@@ -323,6 +326,27 @@ final class Notices
         }
 
         return 'too many redirects';
+    }
+
+    /**
+     * Nhờ worker của trang Worker Proxy gửi hộ, khi máy chủ không tự gọi ra ngoài được
+     */
+    private function byWorker(string $url, string $body, string $secret): string
+    {
+        $o = $this->core->options;
+        if (!$o->on('WorkerAllowHttpImageRequestEnabled') and stripos($url, 'https://') !== 0) {
+            return 'the worker only takes https addresses';
+        }
+        if (Files::outside($this->core, $url) === null) {
+            return 'the address is not allowed';
+        }
+        $headers = $body === '' ? ['User-Agent' => 'OneAPI-Bark-Notify/1.0'] : ['Content-Type' => 'application/json'];
+        $secret === '' || $headers['X-Webhook-Signature'] = hash_hmac('sha256', $body, $secret);
+        $ask = ['url' => $url, 'key' => $o->get('WorkerValidKey'), 'method' => $body === '' ? 'GET' : 'POST', 'headers' => $headers];
+        $body === '' || $ask['body'] = json_decode($body);
+        [$status] = (new Call(rtrim(trim($o->get('WorkerUrl')), '/'), Field::encode($ask)))->send(30, 65536);
+
+        return $status >= 200 && $status < 300 ? '' : ($status === 0 ? 'the worker could not be reached' : 'the worker answered with status ' . $status);
     }
 
     private static function onward(string $from, string $to): string

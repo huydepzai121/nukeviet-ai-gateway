@@ -21,6 +21,9 @@ final class Mail
 {
     private const MINUTES = 10;
 
+    /** Cách gửi khai trong console, Core đặt khi khởi động */
+    public static ?Mailer $mailer = null;
+
     /**
      * Ngôn ngữ của người gọi
      */
@@ -125,12 +128,15 @@ final class Mail
     }
 
     /**
-     * Gửi bằng cấu hình email của NukeViet, chạy nền nên thời gian trả lời không lộ địa chỉ nào có tài khoản
+     * Gửi theo trang Email của console, chưa khai thì theo cấu hình email của NukeViet. Cả hai đều chạy nền nên thời gian trả lời không lộ địa chỉ nào có tài khoản
      */
     public static function send(string $to, string $subject, array $lines): void
     {
         global $global_config;
 
-        nv_sendmail_async([$global_config['site_name'], $global_config['site_email']], $to, nv_htmlspecialchars($subject), '<p>' . implode("</p>\n<p>", $lines) . '</p>');
+        $html = '<p>' . implode("</p>\n<p>", $lines) . '</p>';
+        if (!self::$mailer?->later($to, $subject, $html)) {
+            nv_sendmail_async([$global_config['site_name'], $global_config['site_email']], $to, nv_htmlspecialchars($subject), $html);
+        }
     }
 }

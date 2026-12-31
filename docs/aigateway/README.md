@@ -121,7 +121,7 @@ Với stream, nên tắt buffering ở proxy (`proxy_buffering off`, `fastcgi_bu
 
 Mở `https://domain/console` (hoặc `https://domain/aigw.php/console` khi chưa có rule). Đây là giao diện của [blood-api-gateway](https://github.com/huydepzai121/blood-api-gateway), bản viết lại của [New API](https://github.com/QuantumNous/new-api), chạy trên API viết bằng PHP trong `src/modules/aigateway/Console`.
 
-Đang chuyển dần từng phần, mục nào chưa chuyển thì chưa hiện trong menu. Từ 5.0.09 đã có khóa API, kênh (thử, lấy danh sách model, xem số dư, sửa theo nhãn), model và nhà cung cấp, giá và nguồn đồng bộ giá, nhật ký dùng, nhật ký thao tác, bảng giá công khai. Từ 5.0.10 có thêm quản lý người dùng, xếp hạng, sân chơi, trò chuyện, thông tin hệ thống. Từ 5.0.11 có thêm gói đăng ký, mã đổi thưởng, thưởng giới thiệu, điểm danh, cổng Epay, Stripe, Creem, Waffo và các cách đăng nhập khác. Từ 5.0.12 có thêm plugin, tác vụ video và nhạc, Midjourney, xử lý yêu cầu, triển khai io.net và thông báo.
+Mục nào chưa có thì không hiện trong giao diện, danh sách ở phần **Chưa có** bên dưới. Từ 5.0.09 đã có khóa API, kênh (thử, lấy danh sách model, xem số dư, sửa theo nhãn), model và nhà cung cấp, giá và nguồn đồng bộ giá, nhật ký dùng, nhật ký thao tác, bảng giá công khai. Từ 5.0.10 có thêm quản lý người dùng, xếp hạng, sân chơi, trò chuyện, thông tin hệ thống. Từ 5.0.11 có thêm gói đăng ký, mã đổi thưởng, thưởng giới thiệu, điểm danh, cổng Epay, Stripe, Creem, Waffo và các cách đăng nhập khác. Từ 5.0.12 có thêm plugin, tác vụ video và nhạc, Midjourney, xử lý yêu cầu, triển khai io.net và thông báo. Từ 5.0.13 có thêm trang System Settings, token truy cập, tùy chọn nâng cao của kênh, tự xóa tài khoản và việc chạy nền.
 
 Gói đăng ký, mã đổi thưởng, thưởng giới thiệu và cổng thanh toán chỉ chạy sau khi quản trị xác nhận điều khoản thanh toán (`payment_setting.compliance_confirmed`), giống bản gốc. Vài điểm cần biết:
 
@@ -129,10 +129,15 @@ Gói đăng ký, mã đổi thưởng, thưởng giới thiệu và cổng thanh
 - **Đăng nhập bằng dịch vụ khác**: GitHub, Discord, LinuxDO, Telegram, WeChat, OIDC và nhà cung cấp tự thêm. Địa chỉ gọi về đăng ký với dịch vụ là `https://domain/console/oauth/<tên>` (`github`, `discord`, `linuxdo`, `telegram`, `oidc` hoặc slug tự đặt). Tài khoản mới tạo ở module users và theo quy định đăng ký ở đó, site để chế độ quản trị duyệt thì dịch vụ khác không tự mở tài khoản.
 - **Passkey**: dùng chung bảng khóa với module users nên đăng ký ở console thì trang thành viên cũng thấy. Nút gỡ passkey của console gỡ mọi passkey đăng nhập, giữ lại khóa bảo mật của xác thực hai bước. Tắt passkey trong console thì bước hai không đòi passkey nữa.
 - **Plugin**: tệp JavaScript trong `plugins/`, hoặc tải lên ở trang Plugins, chạy bằng bộ thông dịch viết bằng PHP nên máy chủ không cần Node. Plugin cần `utils.fetch` hoặc xử lý ảnh (kiểm duyệt nội dung, nén ảnh) cài đặt được nhưng chưa bật được.
-- **Tác vụ video, nhạc, Midjourney**: tiền được giữ khi gửi và tính lại khi có kết quả, tác vụ hỏng thì hoàn. Cổng hỏi tiến độ sau mỗi yêu cầu bất kỳ tới `aigw.php`, site lâu không ai gọi thì tiến độ chờ tới yêu cầu kế tiếp.
+- **Tác vụ video, nhạc, Midjourney**: tiền được giữ khi gửi và tính lại khi có kết quả, tác vụ hỏng thì hoàn. Cổng hỏi tiến độ sau mỗi yêu cầu tới `aigw.php` và trong việc chạy nền mỗi phút.
+- **Việc chạy nền**: theo dõi tác vụ, thử kênh theo lịch, dò model mới, gửi thông báo và dọn dữ liệu cũ chạy bằng tiến trình tự động `aigateway_tasks.php` của NukeViet. Nên vào Quản trị, Cấu hình, Tiến trình tự động, chọn cho máy chủ tự gọi rồi đặt crontab mỗi phút gọi địa chỉ có `loadcron` ở trang đó. Không có crontab thì các việc này chỉ chạy khi có người vào site, và thực tế hai lần chạy có thể cách nhau 2 phút.
+- **Token truy cập** (Security & Access): dạng `nap_...`, dùng cho script gọi API của console bằng header `Authorization: Bearer`. Mỗi token chỉ có quyền đã chọn, hiện đúng một lần, lần dùng nào cũng ghi ở nhật ký thao tác. Không dùng để gọi model.
+- **Tùy chọn nâng cao của kênh**: ghi đè tham số và header, đổi mã lỗi, proxy HTTP hoặc SOCKS5, HTTP/1.1, bỏ kiểm tra chứng chỉ, lời nhắc hệ thống, chuyển nguyên yêu cầu, không tính tiền câu trả lời rỗng. Có hiệu lực cho chat, embeddings, combo, ảnh, giọng nói và tác vụ.
+- **Mức suy nghĩ trong tên model**: `gpt-5-high`, `claude-...-thinking`, `deepseek-v4-...-none`, hoặc thêm `@effort:high`, `@thinking:off`, `@thinking:2048` sau tên bất kỳ. Danh sách giữ nguyên tên nhận biểu thức chính quy với tiền tố `re:`.
+- **Địa chỉ IP trong nhật ký** chỉ ghi khi thành viên tự bật ở Security & Access.
 - **Xử lý yêu cầu** (System Settings, Request Processing): lọc từ, che thông tin cá nhân, sửa tham số, tự chọn mức suy nghĩ. Áp dụng cho chat, embeddings, combo, ảnh và giọng nói, chưa áp dụng cho tác vụ video và Midjourney.
 - **io.net**: điền khóa rồi bật trong Model Deployments.
-- **Thông báo**: từng người chọn nhận qua email, webhook, Bark hoặc Gotify trong hồ sơ. Email gửi bằng cấu hình thư của site.
+- **Thông báo**: từng người chọn nhận qua email, webhook, Bark hoặc Gotify trong hồ sơ. Email gửi bằng cấu hình thư của site, trừ khi điền máy chủ SMTP riêng hoặc Resend trong System Settings.
 - **Đổi email**: theo tùy chọn cho phép đổi email của module users. Ô đăng nhập của console nhận cả tên đăng nhập và email.
 
 - Đăng nhập, đăng ký, quên mật khẩu, xác thực 2 bước dùng chung tài khoản và quy định của module Thành viên: độ khó mật khẩu, khóa khi nhập sai nhiều lần, captcha, cho phép đăng ký hay không, nhóm mới. Đã đăng nhập ngoài site thì vào console không cần đăng nhập lại.
@@ -142,6 +147,18 @@ Gói đăng ký, mã đổi thưởng, thưởng giới thiệu và cổng thanh
 - Trang System Info hiện mỗi máy đang chạy site. Tên máy lấy từ biến môi trường `NODE_NAME`, không có thì lấy tên máy.
 - Site dùng đăng nhập qua diễn đàn hoặc SSO, hay có trường đăng ký bắt buộc riêng, thì console chuyển sang trang của module Thành viên.
 - Số tiền quy đổi theo tỷ giá USD trong **Cấu hình**, 1 USD là 500.000 đơn vị.
+
+### Chưa có
+
+Phần lớn các mục này blood-api-gateway cũng chưa có. Nút của chúng đã được ẩn, trừ chỗ ghi rõ.
+
+- Plugin chuyển tiếp chat, giao thức `openai_image` và `openai_responses`, `utils.fetch`, giá theo công thức. Kiểm duyệt nội dung và nén ảnh cài đặt được nhưng chưa bật được.
+- Xử lý yêu cầu cho tác vụ video và Midjourney, đọc tệp nằm trong yêu cầu, trình sửa trực quan cho luật ghi đè.
+- Giá theo bậc và công thức, đồng bộ giá ảnh và âm thanh. Giá ảnh, giọng nói, video đặt ở trang quản trị NukeViet.
+- Quy tắc giữ phiên tự đặt: hiện theo hai quy tắc chuẩn cho Codex và Claude Code.
+- Quản lý tệp log trong System Info, thứ tự của Model Square, nhóm điền sẵn, Responses qua WebSocket, `@temperature:` và `@topp:` trong tên model.
+- Thử kênh bằng ảnh, rerank hoặc compact.
+- Passkey không kiểm tra chứng thực của thiết bị.
 
 Mã nguồn giao diện nằm ở `tools/aigateway-console`, dựng lại bằng `tools/aigateway-console/build.sh` (cần [Blood](https://github.com/anomalyco/blood) 0.0.23), kết quả ghi vào `src/assets/aigateway/console`.
 
@@ -167,6 +184,7 @@ Một số phiên bản có thay đổi bảng dữ liệu. Module không tự c
 | 5.0.10 | `docs/aigateway/upgrade-5.0.10.sql` | Bảng máy chủ của trang System Info, bỏ hai cột mã truy cập của phiên console. Chép mã mới rồi chạy ngay |
 | 5.0.11 | `docs/aigateway/upgrade-5.0.11.sql` | Gói đăng ký, mã đổi thưởng, điểm danh, đơn hàng, liên kết tài khoản, passkey. Chép mã mới rồi chạy ngay |
 | 5.0.12 | `docs/aigateway/upgrade-5.0.12.sql` | Tác vụ, Midjourney, plugin, số lần gửi thông báo. Chép mã mới, chạy ngay, rồi cập nhật rule rewrite |
+| 5.0.13 | `docs/aigateway/upgrade-5.0.13.sql` | Token truy cập, tùy chọn nâng cao của kênh, việc chạy nền. Chép mã mới rồi chạy ngay, sau đó đặt crontab |
 
 Khi lên 5.0.09, hệ số giá bán cũ được nhân sẵn vào giá của từng model và số ưu tiên của nhà cung cấp được đảo lại (số lớn chạy trước). Các bảng cũ `_upstreams`, `_keys`, `_models`, `_logs` được giữ nguyên để đối chiếu, xóa tay khi không cần nữa.
 
@@ -436,15 +454,21 @@ Kết quả trên NukeViet 5 cài thử: **47/47 bài đạt**.
 
 `tests/aigateway/test_gemini_ollama.py` kiểm tra cổng chuẩn Gemini và Ollama. Kết quả: **38/38 bài đạt**.
 
-`php tests/aigateway/test_relay.php` kiểm tra phần chuyển đổi giữa ba chuẩn OpenAI, Claude, Gemini, không cần site. Kết quả: **47/47 mục đạt**.
+`php tests/aigateway/test_relay.php` kiểm tra phần chuyển đổi giữa ba chuẩn OpenAI, Claude, Gemini, không cần site. Kết quả: **61/61 mục đạt**.
 
 `tests/aigateway/test_vertex.py` kiểm tra Vertex AI, Veo, model dự phòng, thay ảnh bằng chữ và thử lại khi lỗi tạm thời, với Google được giả lập. Kết quả: **36/36 bài đạt**.
 
 ## Ảnh chụp màn hình
 
-Ảnh chụp trước bản 5.0.09, khi giao diện chưa chuyển sang console, sẽ được chụp lại khi chuyển xong.
+Trong `docs/aigateway/screenshots/`, chụp ở bản 5.0.13: `front-*.png` là phía người dùng, `admin-*.png` là phía quản trị (console và các trang còn ở quản trị NukeViet). Số liệu trong ảnh là dữ liệu kiểm thử với nhà cung cấp giả.
 
-Trong `docs/aigateway/screenshots/` (`front-*.png` là phía người dùng với theme `aigateway`, `admin-*.png` là trang quản trị). Ảnh được chụp bằng trình duyệt nhẹ (QtWebKit) nên không hiện icon Font Awesome, hiệu ứng làm mờ nền và một số biểu đồ; trên trình duyệt thường các phần này hiển thị bình thường. Số liệu trong ảnh là dữ liệu từ lần chạy kiểm thử với upstream giả.
+| Bảng điều khiển | Kênh |
+|---|---|
+| ![Bảng điều khiển](screenshots/admin-dashboard.png) | ![Kênh](screenshots/admin-channels.png) |
+
+| Bảng giá | Cài đặt hệ thống |
+|---|---|
+| ![Bảng giá](screenshots/front-models.png) | ![Cài đặt hệ thống](screenshots/admin-settings.png) |
 
 ## Lưu ý và giới hạn
 

@@ -52,15 +52,7 @@ priv fn runway(quota: i64, recent: i64) -> str {
 
 pub fn draw_overview(s: State, mut v: web.View<Msg>) {
     let recent = sum_of(s.usage, { r => r.quota })
-    page_title("Overview", mut v) { v =>
-        v.button { v =>
-            v.class(BTN_GUIDE)
-            v.attr("type", "button")
-            v.attr("data-slot", "button")
-            v.on_click(.Unavailable)
-            v.text("Setup guide")
-        }
-    }
+    page_title("Overview", mut v) { _ => {} }
     box(mut v, SCROLL_BODY) { v =>
         box(mut v, "flex flex-col gap-4") { v =>
             box(mut v, "bg-card overflow-hidden rounded-2xl border shadow-xs") { v =>
@@ -334,7 +326,6 @@ priv fn dash_tabs(s: State, mut v: web.View<Msg>) {
             v.attr("data-slot", "tabs-list")
             v.attr("data-variant", "default")
             dash_tab(s.route == Route.Dash, "Model Call Analytics", .Go(.Dash), mut v)
-            dash_tab(false, "Flow", .Unavailable, mut v)
             if s.is_admin() {
                 dash_tab(s.route == Route.DashUsers, "User Analytics", .Go(.DashUsers), mut v)
             }

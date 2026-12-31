@@ -101,13 +101,6 @@ pub fn draw_models(s: State, mut v: web.View<Msg>) {
             v.text("Sync pricing")
         }
         v.button { v =>
-            v.class(BTN_SMALL)
-            v.attr("type", "button")
-            v.attr("data-slot", "button")
-            v.on_click(.Unavailable)
-            v.text("Model square order")
-        }
-        v.button { v =>
             v.class(BTN_SMALL_PRIMARY)
             v.attr("type", "button")
             v.attr("id", "create-model")
@@ -633,8 +626,6 @@ pub fn draw_model_more(s: State, mut v: web.View<Msg>) {
             v.attr("data-side", "bottom")
             v.attr("data-slot", "dropdown-menu-content")
             menu_item(.Sync(.Missing), "Missing Models", "circle-alert", MENU_ITEM, mut v)
-            menu_line(mut v)
-            menu_item(.Unavailable, "Prefill Groups", "list", MENU_ITEM, mut v)
         }
     }
 }
@@ -1373,15 +1364,6 @@ priv fn model_prices(s: State, mut v: web.View<Msg>) {
                                 v.attr("data-orientation", "horizontal")
                                 v.attr("data-slot", "tabs-list")
                                 v.attr("data-variant", "default")
-                                v.button { v =>
-                                    v.class(TAB)
-                                    v.attr("type", "button")
-                                    v.attr("role", "tab")
-                                    v.attr("aria-selected", "false")
-                                    v.attr("data-slot", "tabs-trigger")
-                                    v.on_click(.Unavailable)
-                                    v.text("Expression")
-                                }
                                 v.button { v =>
                                     v.class(TAB)
                                     v.attr("type", "button")

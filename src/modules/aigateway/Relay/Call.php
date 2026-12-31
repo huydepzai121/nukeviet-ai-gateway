@@ -25,6 +25,7 @@ final class Call
     public array $pins = [];
     /** @var array<string, string> Header của câu trả lời, tên viết thường, có sau khi gọi send() */
     public array $heard = [];
+    private ?Extras $extras = null;
 
     public function __construct(public string $url, public string $body = '', public string $method = 'POST')
     {
@@ -57,6 +58,17 @@ final class Call
     }
 
     /**
+     * Đi theo đường riêng của kênh: proxy, phiên bản HTTP, chứng chỉ, và header kênh ghi đè
+     */
+    public function via(Channel $c): self
+    {
+        $this->extras = $c->extras();
+        $this->headers = $this->extras->headers($this->headers, trim($c->key));
+
+        return $this;
+    }
+
+    /**
      * Header không được có ký tự xuống dòng hay ký tự điều khiển
      */
     public static function clean(string $value): bool
@@ -79,6 +91,7 @@ final class Call
             CURLOPT_FOLLOWLOCATION => false, CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS, CURLOPT_ENCODING => '', CURLOPT_TCP_KEEPALIVE => 1
         ]);
         $this->pins && curl_setopt($ch, CURLOPT_RESOLVE, $this->pins);
+        $this->extras?->tune($ch);
         if ($this->method !== 'GET') {
             curl_setopt($ch, CURLOPT_POSTFIELDS, $this->body);
         }
@@ -109,6 +122,7 @@ final class Call
         });
         curl_exec($ch);
         $status = curl_errno($ch) ? 0 : (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        $status = $this->extras?->code($status) ?? $status;
         curl_close($ch);
 
         return [$status, $body];

@@ -88,7 +88,7 @@ function nv_aigw_find_user(string $q): array
 /**
  * Đường dẫn riêng của các nhà cung cấp video, ảnh, nhạc và Midjourney, khách gọi bằng SDK của chính nhà cung cấp đó
  */
-const NV_AIGW_TASK_PATHS = 'mj(?:-fast|-relax|-turbo)?|suno|sunoapi|ali|alibaba|doubao|google|hailuo|jimeng|kling|vertex-ai|vidu|xai|ent|text-to-video|image-to-video|omni-video|api/(?:v1|v3|common)';
+const NV_AIGW_TASK_PATHS = 'mj(?:-fast|-relax|-turbo)?|suno|sunoapi|ali|alibaba|doubao|google|hailuo|jimeng|kling|vertex-ai|vidu|xai|ent|text-to-video|image-to-video|omni-video|api/(?:v1|v3|common)|dashboard/billing';
 
 /**
  * Khối rule Apache đưa /v1/*, /v1beta/*, /console/* và đường dẫn tác vụ về aigw.php, đặt ngoài khối NUKEVIET_* nên hệ thống không ghi đè khi lưu cấu hình rewrite

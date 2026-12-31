@@ -403,6 +403,24 @@ final class People
     }
 
     /**
+     * Tự xóa tài khoản của mình. Quản trị của site phải được bỏ quyền trong phần quản trị của NukeViet trước
+     */
+    public function leave(): Reply
+    {
+        global $global_config;
+
+        $me = $this->app->members->find($this->me->id);
+        if ($this->me->isAdmin() or $this->app->members->siteLevel($me->id) !== 0) {
+            return Reply::refuse('Super administrator account cannot be deleted');
+        }
+        (new Proofs($this->app))->need('account.delete');
+        $this->app->billing->settleWallet($me->id);
+        $this->erase($me);
+
+        return Reply::ok();
+    }
+
+    /**
      * Các bước mà module users làm khi xóa một thành viên, cùng phần riêng của cổng
      */
     private function erase(Member $u): void
@@ -418,7 +436,7 @@ final class People
             foreach (['_groups_users', '_openid', '_info', '_oldpass', '_login', '_passkey', '_backupcodes', '_deleted', ''] as $name) {
                 $sql->exec('DELETE FROM ' . $users . $name . ' WHERE userid=?', [$u->id]);
             }
-            foreach (['_tokens', '_members', '_sessions', '_flows', '_checkins', '_subscriptions', '_bindings', '_passkeys'] as $name) {
+            foreach (['_tokens', '_members', '_sessions', '_flows', '_checkins', '_subscriptions', '_bindings', '_passkeys', '_access_tokens'] as $name) {
                 $sql->exec('DELETE FROM ' . $this->app->table . $name . ' WHERE userid=?', [$u->id]);
             }
         });

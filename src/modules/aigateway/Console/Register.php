@@ -316,9 +316,6 @@ final class Register
         $this->app->sql->exec('UPDATE ' . $this->app->users . '_groups SET numbers=numbers+1 WHERE group_id=?', [$group]);
 
         $this->app->members->update($userid, ['display_name' => $name, 'inviter_id' => $inviter]);
-        if ($inviter) {
-            $this->app->sql->exec('UPDATE ' . $this->app->table . '_members SET aff_count=aff_count+1 WHERE userid=?', [$inviter]);
-        }
         $gift && (new Funds($this->app))->welcome($userid, $inviter);
         if (!str_ends_with($email, Member::NO_EMAIL)) {
             nv_sendmail_template_async(['users', Emails::NEW_INFO], [[

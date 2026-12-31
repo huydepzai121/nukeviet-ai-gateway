@@ -22,9 +22,7 @@ final class Site
     /**
      * Mục menu chưa có máy chủ, ẩn đi cho tới khi làm xong
      */
-    private const NOT_READY = [
-        'side./system-settings'
-    ];
+    private const NOT_READY = [];
 
     public function __construct(private App $app)
     {
@@ -118,14 +116,14 @@ final class Site
             'data_export_default_time' => $o->get('DataExportDefaultTime'),
             'log_export_enabled' => $o->on('log_setting.user_export_enabled'),
             'log_max_range_days' => $o->int('log_setting.max_range_days'),
-            'hidden' => array_values(array_unique([...$o->hidden(), ...self::NOT_READY])),
+            'hidden' => array_values(array_unique([...$o->hidden(), ...self::NOT_READY, ...($o->on('DrawingEnabled') ? [] : ['side.drawing'])])),
             'chat_presets' => $presets,
             'chats' => array_map(fn ($p) => [(string) ($p['name'] ?? '') => (string) ($p['url'] ?? '')], $presets),
             'default_use_auto_group' => $o->on('DefaultUseAutoGroup'),
             'mj_notify_enabled' => $o->on('MjNotifyEnabled'),
             'enable_batch_update' => false,
-            'enable_drawing' => true,
-            'enable_task' => true
+            'enable_drawing' => $o->on('DrawingEnabled'),
+            'enable_task' => $o->on('TaskEnabled')
         ] + ($realms ? ['custom_oauth_providers' => $realms] : []) + (new Passkeys($this->app))->status();
     }
 }

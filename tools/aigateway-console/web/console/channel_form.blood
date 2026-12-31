@@ -43,36 +43,7 @@ pub fn draw_picker(s: State, mut v: web.View<Msg>) {
             v.attr("data-slot", "tabs")
             v.attr("data-orientation", "horizontal")
             v.div { v =>
-                v.class(PICKER_TABS_LIST)
-                v.attr("role", "tablist")
-                v.attr("data-slot", "tabs-list")
-                v.attr("data-variant", "default")
-                v.attr("aria-label", "Provider source")
-                v.button { v =>
-                    v.class(PICKER_TAB)
-                    v.attr("type", "button")
-                    v.attr("role", "tab")
-                    v.attr("aria-selected", "true")
-                    v.attr("data-active", "")
-                    v.attr("data-slot", "tabs-trigger")
-                    v.text("All")
-                }
-                for name in ["Built-in", "Plugins", "Gateways", "Custom"] {
-                    v.button { v =>
-                        v.class(PICKER_TAB)
-                        v.attr("type", "button")
-                        v.attr("role", "tab")
-                        v.attr("aria-selected", "false")
-                        v.attr("data-slot", "tabs-trigger")
-                        v.on_click(.Unavailable)
-                        v.text(name)
-                    }
-                }
-            }
-            v.div { v =>
                 v.class("text-sm outline-none flex min-h-0 flex-1 flex-col gap-4")
-                v.attr("role", "tabpanel")
-                v.attr("data-slot", "tabs-content")
                 v.div { v =>
                     v.class(PICKER)
                     v.attr("data-slot", "command")
@@ -303,7 +274,7 @@ pub fn draw_channel_sheet(s: State, id: i64, mut v: web.View<Msg>) {
                         0 => connection_tab(s, id, mut v),
                         1 => routing_tab(s, mut v),
                         3 => other_tab(s, mut v),
-                        _ => later_tab(s, mut v),
+                        _ => processing_tab(s, mut v),
                     }
                 }
             }
@@ -343,21 +314,15 @@ priv fn quick_options(f: ChannelForm, mut v: web.View<Msg>) {
         v.class("flex flex-wrap items-center gap-2 sm:justify-end")
         v.attr("role", "group")
         v.attr("aria-label", "Quick options")
-        quick_option("Pass Through Body", false, .Unavailable, mut v)
-        quick_option("Pass Through Request Headers", false, .Unavailable, mut v)
-        quick_option("Don't charge failures without output", false, .Unavailable, mut v)
+        quick_option("Pass Through Body", f.untouched, .ChannelOption(.Untouched), mut v)
+        quick_option("Pass Through Request Headers", f.passes_heads(), .ChannelOption(.PassHeads), mut v)
+        quick_option("Don't charge failures without output", f.free_empty, .ChannelOption(.FreeEmpty), mut v)
         quick_option("Auto-disable channel", f.auto_ban, .ChannelAutoBan, mut v)
         if lists_models(f.kind) {
             quick_option("Detect model updates", f.watched, .Watch(.On), mut v)
         }
-        if takes_sockets(f.kind) {
-            quick_option("Responses WebSocket", false, .Unavailable, mut v)
-        }
     }
 }
-
-/// Kinds of provider the original can reach over a WebSocket.
-priv fn takes_sockets(kind: i64) -> bool { kind == 1 || kind == 3 || (kind >= 57 && kind <= 60) }
 
 priv fn quick_option(label: str, on: bool, msg: Msg, mut v: web.View<Msg>) {
     box(mut v, HEAD_SWITCH) { v =>
@@ -386,7 +351,7 @@ priv fn quick_option(label: str, on: bool, msg: Msg, mut v: web.View<Msg>) {
 priv fn form_tab(f: ChannelForm, at: u32, label: str, ready: bool, mut v: web.View<Msg>) {
     let on = f.tab == at
     let maps = if at == 1 { mapping_of(f.mapping).len() } else { 0 }
-    let set = (at == 1 && maps == 0 && (f.routed() || !f.mapping.trim().is_empty())) || (at == 2 && !f.sieves.is_empty()) || (at == 3 && (f.watches() || f.noted()))
+    let set = (at == 1 && maps == 0 && (f.routed() || !f.mapping.trim().is_empty())) || (at == 2 && (!f.sieves.is_empty() || f.overrides() || f.processes())) || (at == 3 && (f.detours() || f.watches() || f.noted()))
     v.button { v =>
         v.class(FORM_TAB)
         v.attr("type", "button")
@@ -417,18 +382,9 @@ priv fn form_tab(f: ChannelForm, at: u32, label: str, ready: bool, mut v: web.Vi
     }
 }
 
-priv fn later_tab(s: State, mut v: web.View<Msg>) {
-    if s.mobile && s.channel_form.tab == 2 {
-        quick_options(s.channel_form, mut v)
-    }
-    box(mut v, "border-border/60 space-y-3 rounded-lg border p-4") { v =>
-        channel_sieves(s, mut v)
-    }
-    box(mut v, "flex min-h-60 flex-col items-center justify-center gap-2 text-center") { v =>
-        icon(mut v, "construction", "24", "text-muted-foreground size-6")
-        leaf(mut v, "p", "text-sm font-medium", "Not part of this version yet")
-        leaf(mut v, "p", "text-muted-foreground max-w-md text-sm", "Request overrides, header rules and the remaining channel options come in a later version.")
-    }
+priv fn processing_tab(s: State, mut v: web.View<Msg>) {
+    if s.mobile { quick_options(s.channel_form, mut v) }
+    request_tab(s, mut v)
 }
 
 priv fn required_label(label: str, name: str, mut v: web.View<Msg>) {
@@ -527,14 +483,6 @@ priv fn connection_tab(s: State, id: i64, mut v: web.View<Msg>) {
                                         required_label("Models", "channel-models", mut v)
                                         help_text("List of models supported by this channel. Use comma to separate multiple models.", mut v)
                                     }
-                                    v.button { v =>
-                                        v.class(BTN_SMALL)
-                                        v.attr("type", "button")
-                                        v.attr("data-slot", "button")
-                                        v.on_click(.Unavailable)
-                                        icon(mut v, "settings", "24", "mr-2 h-4 w-4")
-                                        v.text("Configure Models")
-                                    }
                                 }
                                 v.div { v =>
                                     v.class(CHIPS)
@@ -586,7 +534,7 @@ priv fn connection_tab(s: State, id: i64, mut v: web.View<Msg>) {
                                         v.class(BTN_SMALL)
                                         v.attr("type", "button")
                                         v.attr("data-slot", "button")
-                                        v.on_click(.Unavailable)
+                                        v.on_click(.FillModels)
                                         icon(mut v, "file-text", "24", "mr-2 h-4 w-4")
                                         v.text("Fill Related Models")
                                     }

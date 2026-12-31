@@ -70,7 +70,7 @@ pub const SECTIONS: [Section; 39] = [
 ]
 
 /// Settings the gateway or the console acts on. The others are kept, and used by nothing yet.
-pub const WORKING: [str; 195] = [
+pub const WORKING: [str; 218] = [
     "MjAccountFilterEnabled",
     "MjActionCheckSuccessEnabled",
     "MjForwardUrlEnabled",
@@ -266,6 +266,29 @@ pub const WORKING: [str; 195] = [
     "WaffoPancakeReturnURL",
     "model_deployment.ionet.enabled",
     "model_deployment.ionet.api_key",
+    "DataExportDefaultTime",
+    "DrawingEnabled",
+    "global.chat_completions_to_responses_policy",
+    "grok.violation_deduction_enabled",
+    "grok.violation_deduction_amount",
+    "monitor_setting.channel_test_concurrency",
+    "performance_setting.monitor_enabled",
+    "performance_setting.monitor_cpu_threshold",
+    "performance_setting.monitor_memory_threshold",
+    "performance_setting.monitor_disk_threshold",
+    "SMTPInsecureSkipVerify",
+    "TaskPublicAddress",
+    "WorkerUrl",
+    "WorkerValidKey",
+    "WorkerAllowHttpImageRequestEnabled",
+    "passkey.enabled",
+    "passkey.rp_display_name",
+    "passkey.rp_id",
+    "passkey.legacy_rp_ids",
+    "passkey.user_verification",
+    "passkey.attachment_preference",
+    "passkey.allow_insecure_origin",
+    "passkey.origins",
 ]
 
 priv fn open(class: str) -> Item { Item { part: .Open, options: class.clone() } }
@@ -929,7 +952,6 @@ priv fn content_dashboard() -> Vec<Item> {
         open(SET_FORM),
         toggle("DataExportEnabled", "Enable Data Dashboard", ""),
         open("grid gap-6 sm:grid-cols-2"),
-        number("DataExportInterval", "Refresh interval (minutes)", "", "Keep this above 1 minute to avoid heavy database load"),
         choice("DataExportDefaultTime", "Default time granularity", "hour=Hour|day=Day|week=Week", "UI granularity only — data is still aggregated hourly"),
         end(),
         end(),
@@ -999,9 +1021,8 @@ priv fn operations_alerts() -> Vec<Item> {
     [
         open(SET_FORM),
         words_of("p", "text-muted-foreground text-xs", "Collect relay latency and success-rate metrics for the model square."),
-        open("grid grid-cols-1 gap-4 md:grid-cols-4"),
+        open("grid grid-cols-1 gap-4 md:grid-cols-3"),
         toggle("perf_metrics_setting.enabled", "Enable model performance metrics", ""),
-        number("perf_metrics_setting.flush_interval", "Flush interval (minutes)", "", ""),
         choice("perf_metrics_setting.bucket_time", "Aggregation bucket", "minute=1 minute|5min=5 minutes|hour=1 hour", ""),
         number("perf_metrics_setting.retention_days", "Retention days", "", "0 means data is kept permanently"),
         end(),
@@ -1081,17 +1102,6 @@ priv fn operations_logs() -> Vec<Item> {
 priv fn operations_performance() -> Vec<Item> {
     [
         open(SET_FORM),
-        open(""),
-        words_of("h4", "font-medium", "Disk Cache Settings"),
-        words_of("p", "text-muted-foreground mt-1 text-xs", "When enabled, large request bodies are temporarily stored on disk instead of memory, significantly reducing memory usage. SSD recommended."),
-        end(),
-        open("grid grid-cols-1 gap-4 md:grid-cols-3"),
-        toggle("performance_setting.disk_cache_enabled", "Enable Disk Cache", ""),
-        number("performance_setting.disk_cache_threshold_mb", "Disk Cache Threshold (MB)", "", "Use disk cache when request body exceeds this size"),
-        number("performance_setting.disk_cache_max_size_mb", "Max Disk Cache Size (MB)", "", ""),
-        end(),
-        field("performance_setting.disk_cache_path", "Cache Directory", "Leave empty to use system temp directory", ""),
-        rule(),
         open(""),
         words_of("h4", "font-medium", "System Performance Monitoring"),
         words_of("p", "text-muted-foreground mt-1 text-xs", "When performance monitoring is enabled and system resource usage exceeds the set threshold, new Relay requests will be rejected."),

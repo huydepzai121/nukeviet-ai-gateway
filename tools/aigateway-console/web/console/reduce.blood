@@ -95,6 +95,9 @@ pub enum Ask {
     DomainsSaved
     PassGone
     ResetKey
+    Pat(PatAsk)
+    /// The models that this kind of provider is known to have.
+    KnownModels
     Catalog
     HealthAll
     Ranks
@@ -818,6 +821,7 @@ priv fn load(mut s: State, mut cmds: web.Cmds<Msg>) {
             send(mut s, .Me, "GET", "/api/user/self", "", mut cmds)
             if !s.site.custom_oauth_providers.is_empty() { send(mut s, .Realm(.Own), "GET", "/api/user/oauth/bindings", "", mut cmds) }
             send(mut s, .Sessions, "GET", "/api/user/sessions", "", mut cmds)
+            load_pats(mut s, mut cmds)
             send(mut s, .StepStatus, "GET", "/api/user/2fa/status", "", mut cmds)
             send(mut s, .PassStatus, "GET", "/api/user/passkey", "", mut cmds)
         }
@@ -1098,6 +1102,10 @@ priv fn load_usage(mut s: State, path: str, from: i64, until: i64, more: str, mu
 
 /// The dashboard range and step from the saved preferences.
 priv fn State.default_dash(mut s: State) {
+    if !s.prefs.kept {
+        for i in 0u32..3u32 { if STEP_NAMES[i.to_u64()] == s.site.data_export_default_time { s.prefs.step = i } }
+        s.use_prefs()
+    }
     s.dash.from = s.now - s.prefs.days * DAY
     s.dash.until = s.now
     s.dash.step = s.prefs.step
@@ -1162,6 +1170,7 @@ priv const CALL_NAMES: [str; 3] = ["trend", "proportion", "top"]
 
 priv fn save_prefs(mut s: State, mut cmds: web.Cmds<Msg>) {
     s.prefs = s.prefs_form
+    s.prefs.kept = true
     s.use_prefs()
     s.default_dash()
     s.dialog = .None
@@ -1189,6 +1198,7 @@ priv fn read_prefs(mut s: State, text: str) {
         if CALL_NAMES[i.to_u64()] == p.calls { s.prefs.calls = i }
     }
     s.prefs.area = p.chart == "area"
+    s.prefs.kept = true
     s.use_prefs()
 }
 
@@ -1259,6 +1269,14 @@ pub fn State.field_text(s: State, field: Field) -> str {
         .ChannelTag => s.channel_form.tag.clone(),
         .ChannelRemark => s.channel_form.remark.clone(),
         .ChannelIgnored => s.channel_form.ignored.clone(),
+        .ChannelParams => s.channel_form.params.clone(),
+        .ChannelHeads => s.channel_form.heads.clone(),
+        .ChannelCodes => s.channel_form.codes.clone(),
+        .ChannelProxy => s.channel_form.proxy.clone(),
+        .PatName => s.pats.name.clone(),
+        .PatUntil => s.pats.until.clone(),
+        .LeaveName => s.pats.sure.clone(),
+        .ChannelPrompt => s.channel_form.prompt.clone(),
         .ProviderSearch => s.provider_word.clone(),
         .FilterKeyName => s.key_name.clone(),
         .FilterKeyText => s.key_text.clone(),
@@ -1539,6 +1557,20 @@ priv fn typed(mut s: State, field: Field, move text: str, mut cmds: web.Cmds<Msg
         .ChannelTag => s.channel_form.tag = text,
         .ChannelRemark => s.channel_form.remark = text,
         .ChannelIgnored => s.channel_form.ignored = text,
+        .ChannelParams => s.channel_form.params = text,
+        .ChannelHeads => s.channel_form.heads = text,
+        .ChannelCodes => s.channel_form.codes = text,
+        .ChannelProxy => s.channel_form.proxy = text,
+        .PatName => {
+            s.pats.name = text
+            s.pats.name_error = ""
+        }
+        .PatUntil => {
+            s.pats.until = text
+            s.pats.until_error = ""
+        }
+        .LeaveName => s.pats.sure = text,
+        .ChannelPrompt => s.channel_form.prompt = text,
         .ProviderSearch => s.provider_word = text,
         .FilterKeyName => {
             s.key_name = text
@@ -1864,7 +1896,7 @@ priv fn State.key_status_of(s: State, id: i64) -> i64 {
 
 priv fn channel_form_of(c: ChannelRow) -> ChannelForm {
     let w = watch_note(c.settings)
-    ChannelForm {
+    let f = ChannelForm {
         kind: c.kind,
         name: c.name.clone(),
         org: (c.openai_organization ?? "").clone(),
@@ -1883,6 +1915,8 @@ priv fn channel_form_of(c: ChannelRow) -> ChannelForm {
         status: c.status,
         watched: w.on, synced: w.sync, ignored: joined(w.ignored, ","), checked: w.checked, found: w.found.clone(),
     }
+    read_options(mut f, c)
+    f
 }
 
 /// Opens a tool about channel `id`, or false when it is not on the page.
@@ -2233,7 +2267,10 @@ priv fn save_channel(mut s: State, mut cmds: web.Cmds<Msg>) {
         ("remark", json_text(f.remark.trim())), ("openai_organization", json_text(f.org.trim())),
         ("auto_ban", if f.auto_ban { "1" } else { "0" }), ("settings", json_text(watch_settings(f))),
     ]
-    if bag(f.setting).texts("request_plugins") != f.sieves { fields.push(("setting", json_text(bound_setting(f)))) }
+    fields.push(("setting", json_text(bound_setting(f))))
+    fields.push(("param_override", json_text(f.params.trim())))
+    fields.push(("header_override", json_text(f.heads.trim())))
+    fields.push(("status_code_mapping", json_text(f.codes.trim())))
     if !f.key.trim().is_empty() { fields.push(("key", json_text(f.key.trim()))) }
     if id == 0 {
         let body = "{\"mode\":\"single\",\"channel\":${json_object(fields)}}"
@@ -2411,6 +2448,7 @@ priv fn proof_scope(s: State) -> (str, str) {
         .KeyOn => ("passkey.register", "{}"),
         .KeyOff => ("passkey.delete", "{}"),
         .ResetKey(id) => ("admin.user.passkey.reset", "{\"user_id\":$id}"),
+        .PatMake | .PatEdit | .PatDrop(_) | .Leave => pat_scope(s, s.proof),
     }
 }
 
@@ -2469,6 +2507,7 @@ priv fn proved(mut s: State, mut cmds: web.Cmds<Msg>) {
         }
         .KeyOff => send(mut s, .PassGone, "POST", "/api/user/passkey/remove", "", mut cmds),
         .ResetKey(id) => send(mut s, .ResetKey, "POST", "/api/user/$id/reset_passkey", "", mut cmds),
+        .PatMake | .PatEdit | .PatDrop(_) | .Leave => pat_proved(mut s, s.proof, mut cmds),
         .Manage(id, act) => send(mut s, .Acted(act), "POST", "/api/user/manage", "{\"id\":$id,\"action\":\"${act.word()}\"}", mut cmds),
         .DeleteUser(id) => send(mut s, .DropUser, "POST", "/api/user/$id/delete", "", mut cmds),
         .SaveUser(id) => send_user(mut s, id, mut cmds),
@@ -3130,6 +3169,7 @@ priv fn menu_selector(m: Menu, s_mobile: bool) -> str {
         .Realm(m) => realm_selector(m),
         .Sieve(m) => sieve_selector(m),
         .KeyRow(id) => "#menu-key-$id",
+        .PatRow(id) => "#menu-pat-$id",
         .SideChat => "#menu-side-chat",
         .CcModel(i) => "#menu-cc-$i",
         .Addresses => "#menu-addresses",
@@ -3751,6 +3791,7 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
         .Watch(act) => watch_act(mut s, act, mut cmds),
         .Sync(act) => sync_act(mut s, act, mut cmds),
         .Realm(act) => realm_act(mut s, act, mut cmds),
+        .Pat(act) => pat_act(mut s, act, mut cmds),
         .Sieve(act) => {
             if act == SieveAct.NameKey {
                 let k = web.KeyEvent.parse(ev.value)
@@ -3921,6 +3962,7 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
             save_channel(mut s, mut cmds)
         }
         .ChannelTab(tab) => s.channel_form.tab = tab,
+        .ChannelOption(opt) => set_option(mut s.channel_form, opt),
         .ChannelAutoBan => s.channel_form.auto_ban = !s.channel_form.auto_ban,
         .ChannelStatus(id) => {
             let to: i64 = 1
@@ -3932,6 +3974,7 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
             if i < s.channel_form.models.len() { let _ = s.channel_form.models.remove(i) catch { _ => return false } }
         }
         .ClearModels => s.channel_form.models = [],
+        .FillModels => send(mut s, .KnownModels, "GET", "/api/channel/default_models/${s.channel_form.kind}", "", mut cmds),
         .CopyModels => {
             cmds.clipboard_write(joined(s.channel_form.models, ","))
             toast(mut s, true, "Copied to clipboard", mut cmds)
@@ -3999,6 +4042,8 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
                 .ResetStep(id) => .ResetStep(id),
                 .KeyOff => .KeyOff,
                 .ResetKey(id) => .ResetKey(id),
+                .PatMake | .PatEdit => .PatForm,
+                .Leave => .LeaveSite,
                 _ => .None,
             }
             s.busy = false
@@ -4042,6 +4087,9 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
                 .StepOff => if s.two.sure { ask_proof(mut s, .StepOff, mut cmds) } else { s.busy = false },
                 .ResetStep(id) => ask_proof(mut s, .ResetStep(id), mut cmds),
                 .KeyOff => ask_proof(mut s, .KeyOff, mut cmds),
+                .PatForm | .PatShow => s.busy = false,
+                .PatDrop(id) => ask_proof(mut s, .PatDrop(id), mut cmds),
+                .LeaveSite => if s.pats.sure == s.user.username { ask_proof(mut s, .Leave, mut cmds) } else { s.busy = false },
                 .PassHelp => s.busy = false,
                 .DomainChange => send_domains(mut s, false, mut cmds),
                 .CreemForm | .WaffoForm | .PancakeBare => s.busy = false,
@@ -5604,6 +5652,7 @@ priv fn finish(mut s: State, ask: Ask, r: Reply, body: str, mut cmds: web.Cmds<M
                 s.user = me.clone()
                 s.wishes = NoticeForm.of(me.setting, s.site.purse())
                 read_side(mut s)
+                read_privacy(mut s)
                 adopt_lang(mut s, mut cmds)
             }
         }
@@ -6056,6 +6105,17 @@ priv fn finish(mut s: State, ask: Ask, r: Reply, body: str, mut cmds: web.Cmds<M
         .Watch(what) => watch_answer(mut s, what, r, body, mut cmds),
         .Sync(what) => sync_answer(mut s, what, r, body, mut cmds),
         .Realm(what) => realm_answer(mut s, what, r, body, mut cmds),
+        .KnownModels => {
+            if s.sheet is .Channel(_) {
+                let known = (std.json.decode<KnownReply>(body) ?? KnownReply {}).data
+                let before = s.channel_form.models.len()
+                for one in known { if !s.channel_form.models.contains(one) { s.channel_form.models.push(one.clone()) } }
+                s.channel_form.models_error = ""
+                let n = s.channel_form.models.len() - before
+                toast(mut s, n > 0, if n > 0 { s.say("Added {{count}} model(s)", [("count", "$n")]) } else { "No new models to add" }, mut cmds)
+            }
+        }
+        .Pat(what) => pat_answer(mut s, what, r, body, mut cmds),
         .Sieve(what) => sieve_answer(mut s, what, r, body, mut cmds),
         .Shops => {
             s.gates.looking = false

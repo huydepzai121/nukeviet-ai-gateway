@@ -497,6 +497,7 @@ trait Endpoints
         if (GoogleAuth::uses($up)) {
             [$key, $project] = GoogleAuth::token($this->db, $this->table, $this->crypt, $up, $key);
         }
+        isset($up['extras']) && $up['extras']->asked = $this->headers;
         $call = new Call($up, $key, $this->extraHeaders($up));
         $call->project = $project;
 

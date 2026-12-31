@@ -1892,14 +1892,15 @@ pub fn draw_security(s: State, mut v: web.View<Msg>) {
                                         v.class(BTN_SMALL)
                                         v.attr("type", "button")
                                         v.attr("data-slot", "button")
-                                        v.on_click(.Unavailable)
+                                        v.on_click(.Pat(.Records(0)))
                                         v.text("Access records")
                                     }
                                     v.button { v =>
                                         v.class(BTN_SMALL_PRIMARY)
                                         v.attr("type", "button")
                                         v.attr("data-slot", "button")
-                                        v.on_click(.Unavailable)
+                                        v.disabled(s.pats.catalog.max_tokens == 0 || s.pats.rows.len().to_i64() >= s.pats.catalog.max_tokens)
+                                        v.on_click(.Pat(.New))
                                         icon(mut v, "plus", "24", "")
                                         v.text("Create access token")
                                     }
@@ -1908,25 +1909,7 @@ pub fn draw_security(s: State, mut v: web.View<Msg>) {
                             v.div { v =>
                                 v.class("px-4 group-data-[size=sm]/card:px-3 space-y-2")
                                 v.attr("data-slot", "card-content")
-                                v.div { v =>
-                                    v.class(EMPTY_BOX)
-                                    v.attr("data-slot", "empty")
-                                    v.div { v =>
-                                        v.class("flex max-w-sm flex-col items-center gap-2")
-                                        v.attr("data-slot", "empty-header")
-                                        v.div { v =>
-                                            v.class(EMPTY_ICON)
-                                            v.attr("data-slot", "empty-icon")
-                                            v.attr("data-variant", "icon")
-                                            icon(mut v, "key-round", "24", "size-6")
-                                        }
-                                        v.div { v =>
-                                            v.class("text-sm font-medium tracking-tight")
-                                            v.attr("data-slot", "empty-title")
-                                            v.text("No access tokens")
-                                        }
-                                    }
-                                }
+                                pat_list(s, mut v)
                             }
                         }
                     }
@@ -1951,7 +1934,7 @@ pub fn draw_security(s: State, mut v: web.View<Msg>) {
                                     v.class(BTN_SMALL_DANGER)
                                     v.attr("type", "button")
                                     v.attr("data-slot", "button")
-                                    v.on_click(.Unavailable)
+                                    v.on_click(.Pat(.Leave))
                                     v.text("Delete Account")
                                 }
                             }
@@ -2001,14 +1984,15 @@ pub fn draw_security(s: State, mut v: web.View<Msg>) {
                                         v.attr("data-slot", "label")
                                         v.text("Record IP Address")
                                     }
-                                    switch(false, "Record IP Address", .Unavailable, mut v)
+                                    switch(s.pats.address, "Record IP Address", .Pat(.AddressLog), mut v)
                                 }
                                 box(mut v, "mt-4 flex justify-end") { v =>
                                     v.button { v =>
                                         v.class(BTN_PRIMARY)
                                         v.attr("type", "button")
                                         v.attr("data-slot", "button")
-                                        v.on_click(.Unavailable)
+                                        v.disabled(s.busy)
+                                        v.on_click(.Pat(.KeepPrivacy))
                                         v.text("Save Settings")
                                     }
                                 }

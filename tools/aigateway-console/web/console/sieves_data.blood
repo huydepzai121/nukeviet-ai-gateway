@@ -867,25 +867,6 @@ pub fn ask_sieves(mut s: State, mut cmds: web.Cmds<Msg>) {
     send(mut s, .Sieve(.Plugins), "GET", "/api/task_plugin_options", "", mut cmds)
 }
 
-/// The rules of a channel with its list of instances changed and everything else kept.
-pub fn bound_setting(f: ChannelForm) -> str {
-    let fields: Vec<(str, str)> = []
-    for (k, v) in bag(f.setting).fields { if k != "request_plugins" { fields.push((k.clone(), v.clone())) } }
-    if !f.sieves.is_empty() {
-        let ids: Vec<str> = []
-        for id in f.sieves { ids.push(json_text(id)) }
-        fields.push(("request_plugins", "[${joined(ids, ",")}]"))
-    }
-    json_object(fields)
-}
-
-test "a channel keeps its other rules" {
-    let f = ChannelForm { setting: "{\"proxy\":\"x\",\"request_plugins\":[\"a\"]}", sieves: ["b", "a"] }
-    assert bound_setting(f) == "{\"proxy\":\"x\",\"request_plugins\":[\"b\",\"a\"]}"
-    f.sieves = []
-    assert bound_setting(f) == "{\"proxy\":\"x\"}"
-}
-
 /// The instances a channel has not added yet, by their place in the list.
 pub fn State.left_sieves(s: State) -> Vec<u64> {
     let out: Vec<u64> = []
