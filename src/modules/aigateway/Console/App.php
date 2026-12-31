@@ -16,6 +16,10 @@ if (!defined('NV_MAINFILE')) {
 
 use NukeViet\Module\aigateway\Relay\Core;
 use NukeViet\Module\aigateway\Shared\Billing;
+use NukeViet\Module\aigateway\Tasks\Chase;
+use NukeViet\Module\aigateway\Tasks\Drawings;
+use NukeViet\Module\aigateway\Tasks\Results;
+use NukeViet\Module\aigateway\Tasks\Shelf;
 
 /**
  * Máy chủ của giao diện console: nhận yêu cầu /console/api/... và trả lời như New API
@@ -30,7 +34,7 @@ final class App
     /**
      * Bản của module, giao diện hiện ở góc trang. Đổi cùng version.php
      */
-    public const VERSION = '5.0.11';
+    public const VERSION = '5.0.12';
 
     public Members $members;
     public Options $options;
@@ -256,6 +260,11 @@ final class App
             'GET /api/verify/methods' => fn () => (new Proofs($this))->methods($me),
             'POST /api/verify' => fn () => (new Proofs($this))->verify($me),
             'GET /api/uptime/status' => fn () => Reply::data($this->options->on('console_setting.uptime_kuma_enabled') ? $this->options->json('kept.uptime') : []),
+            'GET /api/mj/self' => fn () => (new Drawings($this->core, null))->list($this->req, $me, false),
+            'GET /api/mj' => fn () => $me->isAdmin() ? (new Drawings($this->core, null))->list($this->req, $me, true) : Reply::forbidden(),
+            'GET /api/task/self' => fn () => (new Shelf($this->core))->list($this->req, $me, false),
+            'GET /api/task' => fn () => $me->isAdmin() ? (new Shelf($this->core))->list($this->req, $me, true) : Reply::forbidden(),
+            'GET /api/task_plugin_options' => fn () => $me->isAdmin() ? (new PluginDesk($this))->choices() : Reply::forbidden(),
             'GET /api/user/self/groups', 'GET /api/user/groups' => fn () => Reply::data($this->core->groups->shown($me->group)),
             'GET /api/user/models' => fn () => $this->modelsOf($me, $this->req->query('group')),
             'GET /api/token', 'GET /api/token/search' => fn () => $keys->list(),
@@ -295,6 +304,18 @@ final class App
         }
         if (preg_match('#^POST /api/token/(\d{1,9})/key$#', $route, $m)) {
             return $keys->reveal((int) $m[1]);
+        }
+        if (preg_match('#^GET /api/task/([\w-]{1,64})/artifacts$#', $route, $m)) {
+            return Results::forConsole($this->core)->list($me, $m[1], true);
+        }
+        if ($path === '/api/plugin/task' or str_starts_with($path, '/api/plugin/task/')) {
+            return $me->isRoot() ? (new PluginDesk($this))->route($route) : Reply::forbidden();
+        }
+        if ($path === '/api/deployments' or str_starts_with($path, '/api/deployments/')) {
+            return $me->isAdmin() ? (new Rigs($this))->route($this->req->method, substr($path, 16)) : Reply::forbidden();
+        }
+        if (str_starts_with($path, '/api/request_plugin/')) {
+            return (new SieveDesk($this))->route($route, $me);
         }
         if (str_starts_with($path, '/api/system-task/') or str_starts_with($path, '/api/system-info/')) {
             return $me->isRoot() ? $this->systemRoute($route) : Reply::forbidden();
@@ -513,12 +534,18 @@ final class App
     public function tick(): void
     {
         $chores = new Chores($this);
-        if (!$chores->due()) {
+        $chase = new Chase($this->core);
+        [$work, $ask] = [$chores->due(), $chase->due()];
+        if (!$work and !$ask and !$this->core->notices->waiting) {
             return;
         }
         Reply::letGo();
-        (new Nodes($this))->report();
-        $chores->run();
+        $ask && $chase->run();
+        if ($work) {
+            (new Nodes($this))->report();
+            $chores->run();
+        }
+        $this->core->notices->deliver();
     }
 
     /**

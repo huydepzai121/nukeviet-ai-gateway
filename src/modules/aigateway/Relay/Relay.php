@@ -14,7 +14,6 @@ if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
 }
 
-
 use NukeViet\Module\aigateway\Console\Member;
 use NukeViet\Module\aigateway\Gateway\ApiError;
 use NukeViet\Module\aigateway\Gateway\CapacityAdapter;
@@ -22,6 +21,9 @@ use NukeViet\Module\aigateway\Gateway\Limiter;
 use NukeViet\Module\aigateway\Gateway\Output;
 use NukeViet\Module\aigateway\Gateway\Thinking;
 use NukeViet\Module\aigateway\Shared\Combos;
+use NukeViet\Module\aigateway\Sieves\Sieves;
+use NukeViet\Module\aigateway\Sieves\Sift;
+use NukeViet\Module\aigateway\Sieves\Stopped;
 
 /**
  * Cổng gọi API theo cách của New API: xét khóa, chọn kênh, chuyển yêu cầu đi và tính tiền theo mức dùng mà kênh báo
@@ -47,11 +49,29 @@ final class Relay
 
     private static function refuse(string $way, int $status, string $code, string $message, string $rid): void
     {
+        self::say($status, Voice::error($way, $status, $code, $message . ' (request id: ' . $rid . ')'), $rid);
+    }
+
+    public static function say(int $status, string $answer, string $rid): void
+    {
         http_response_code($status);
         header('Content-Type: application/json; charset=utf-8');
         header('Cache-Control: no-store');
         header('X-Oneapi-Request-Id: ' . $rid);
-        echo Voice::error($way, $status, $code, $message . ' (request id: ' . $rid . ')');
+        echo $answer;
+    }
+
+    /**
+     * Ghi lại một yêu cầu bị plugin dừng trước khi gửi đi
+     */
+    public static function noteStop(Core $core, Stopped $e, Sieves $s, Token $token, string $username, string $model, string $group, string $path, bool $stream, string $rid): void
+    {
+        [$admin, $own] = $s->logFields();
+        $core->books->write([
+            'userid' => $token->userid, 'type' => Books::ERROR, 'content' => 'status_code=' . $e->status() . ', ' . $e->told(false), 'username' => $username, 'token_name' => $token->name, 'model_name' => $model,
+            'is_stream' => $stream, 'token_id' => $token->id, 'grp' => $group, 'ip' => $core->ip, 'request_id' => $rid,
+            'other' => ['admin_info' => ['use_channel' => []] + $admin] + $own + ['request_path' => $path]
+        ]);
     }
 
     /**
@@ -77,6 +97,10 @@ final class Relay
             Output::prepare();
             try {
                 $why = $flight->fly();
+            } catch (Stopped $e) {
+                $this->giveBack($flight);
+                self::noteStop($this->core, $e, $flight->sieves, $flight->token, $flight->username, $flight->model, $flight->group, $path, $flight->stream, $rid);
+                throw $e;
             } catch (\Throwable $e) {
                 $this->giveBack($flight);
                 throw $e;
@@ -87,6 +111,8 @@ final class Relay
                 throw new Refused($theirs ? 400 : 500, $theirs ? 'invalid_request' : 'channel_error', $why);
             }
             $flight->settle();
+        } catch (Stopped $e) {
+            self::say($e->status(), $e->answer($way, false, $rid), $rid);
         } catch (Refused $e) {
             self::refuse($way, $e->status, $e->reason, $e->getMessage(), $rid);
         } catch (BadBody) {
@@ -159,7 +185,7 @@ final class Relay
     }
 
     /**
-     * @throws Refused
+     * @throws Refused|Stopped
      */
     private function plan(string $path, string $way, array $headers, string $raw, string $query, ?Member $person, string $rid): ?Flight
     {
@@ -240,7 +266,22 @@ final class Relay
         if ($price === null and !$core->options->on('SelfUseModeEnabled') and empty($user->setting['accept_unset_model_ratio_model'])) {
             throw new Refused(500, 'model_price_error', 'Model ' . $model . ' has no price. Turn on self-use mode or set one.');
         }
+        $sieves = Sieves::live($core);
+        if ($sieves->all) {
+            $ask = new Sift(Flight::format($way, $path), $path, $model, $given ? $raw : '{}');
+            [$ask->stage, $ask->base, $ask->group, $ask->userid, $ask->username] = ['ingress', $core->names->base($model), $group, $user->id, $user->username];
+            [$ask->tokenId, $ask->tokenName] = [$token->id, $token->id > 0 ? $token->name : ''];
+            try {
+                $sieves->run($ask);
+            } catch (Stopped $e) {
+                self::noteStop($core, $e, $sieves, $token, $user->username, $model, $group, $path, $stream, $rid);
+                throw $e;
+            }
+            $raw = $ask->body;
+            $body = json_decode($raw);
+        }
         $flight = new Flight($core, $token, $way, $path, $model, $group, $rid, $raw, $body);
+        $flight->sieves = $sieves;
         $flight->guess = Bodies::guess($body);
         $guess = ($price ?? Price::unknown())->estimate($flight->guess, $core->groups->factorFor($user->group, $group), $core->options->float('quota_setting.pre_consume_multiplier'));
         $flight->hold = $core->funds->setAside($user, $token, $guess, $guess === 0 && !$core->options->on('quota_setting.enable_free_model_pre_consume'), $rid);

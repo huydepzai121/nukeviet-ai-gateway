@@ -16,6 +16,11 @@ if (!defined('NV_MAINFILE')) {
 
 use NukeViet\Module\aigateway\Gateway\Modality;
 use NukeViet\Module\aigateway\Gateway\TokenSaver;
+use NukeViet\Module\aigateway\Sieves\Sieve;
+use NukeViet\Module\aigateway\Sieves\Sieves;
+use NukeViet\Module\aigateway\Sieves\Sift;
+use NukeViet\Module\aigateway\Sieves\Stopped;
+use NukeViet\Module\aigateway\Sieves\Weigh;
 
 /**
  * Một yêu cầu trên đường đi: hỏi kênh, kênh hỏng thì sang kênh khác, dịch câu trả lời cho bên gọi và ghi lại mức dùng
@@ -46,6 +51,8 @@ final class Flight
     public Hold $hold;
     public Voice $voice;
     public bool $savers = true;
+    /** Các plugin xét yêu cầu và câu trả lời, null khi site không dùng */
+    public ?Sieves $sieves = null;
 
     /** Các kênh đã hỏi */
     public array $tried = [];
@@ -63,6 +70,9 @@ final class Flight
     private float $lastOut = 0.0;
     private bool $hungUp = false;
     private string $type = '';
+    /** Câu trả lời đang chờ plugin đọc xong */
+    private bool $waits = false;
+    private string $whole = '';
 
     public function __construct(private Core $core, public Token $token, public string $way, public string $path, public string $model, public string $group, public string $rid, private string $raw, private \stdClass $body)
     {
@@ -100,8 +110,13 @@ final class Flight
         if (!$manner->think->isStrong() and $model !== $this->model) {
             $manner->think = $this->core->names->split($this->model)[1] ?? $manner->think;
         }
+        $effort = $this->newEffort($c, $model);
+        if ($effort !== '') {
+            $manner->think = Intent::ofEffort($effort);
+            $manner->think->named = true;
+        }
         $problem = '';
-        $seal = fn (Call $call) => $this->dressed($call, $c, $to, $asSent);
+        $seal = fn (Call $call) => $this->sifted($this->dressed($call, $c, $to, $asSent), $c, $manner->model, $to);
         if ($to === Ask::OPENAI and $this->way === Ask::OPENAI) {
             if ($asSent) {
                 $text = $this->raw;
@@ -193,6 +208,82 @@ final class Flight
         return $call;
     }
 
+    /**
+     * Những gì plugin được biết về yêu cầu này trên đường tới kênh $c
+     */
+    private function sift(Channel $c, string $model, string $stage, string $format, string $body): Sift
+    {
+        $ask = new Sift($format, $this->path, $this->model, $body);
+        [$ask->stage, $ask->upstream, $ask->base, $ask->group] = [$stage, $model, $this->core->names->base($this->model), $this->group];
+        [$ask->userid, $ask->username, $ask->tokenId, $ask->tokenName] = [$this->token->userid, $this->username, $this->token->id, $this->token->id > 0 ? $this->token->name : ''];
+        [$ask->channelId, $ask->channelType, $ask->bound, $ask->attempt] = [$c->id, $c->type, Sieve::bound($c->setting), count($this->tried)];
+
+        return $ask;
+    }
+
+    /**
+     * Tên định dạng theo cách plugin gọi
+     */
+    public static function format(string $way, string $path): string
+    {
+        return $way !== Ask::OPENAI ? $way : (['/v1/responses' => 'openai_responses', '/v1/embeddings' => 'embedding'][$path] ?? 'openai');
+    }
+
+    /**
+     * Mức suy nghĩ mà plugin chọn, rỗng khi không đổi
+     */
+    private function newEffort(Channel $c, string $model): string
+    {
+        if (!$this->sieves?->all) {
+            return '';
+        }
+        $format = self::format($this->way, $this->path);
+        $ask = $this->sift($c, $model, 'request', $format, $this->raw);
+        if (!$this->sieves->inScope($ask)) {
+            return '';
+        }
+        $ask->effort = ($this->core->names->split($this->model)[1] ?? null)?->asEffort() ?: Weigh::effort($format, $this->raw);
+        $ask->summary = Weigh::summary($this->raw, $ask->effort);
+
+        return $this->sieves->run($ask);
+    }
+
+    /**
+     * Cho plugin xét phần sắp gửi đi. Plugin từ chối thì cả yêu cầu dừng, không thử kênh khác
+     *
+     * @throws Stopped
+     */
+    private function sifted(Call $call, Channel $c, string $model, string $to): Call
+    {
+        if (!$this->sieves?->all) {
+            return $call;
+        }
+        $ask = $this->sift($c, $model, 'ingress', self::format($to, $to === $this->way ? $this->path : ''), $call->body);
+        foreach (['ingress', 'outbound', 'egress'] as $stage) {
+            [$ask->stage, $ask->late] = [$stage, $stage === 'ingress'];
+            $this->sieves->run($ask);
+        }
+        $call->body = $ask->body;
+        foreach ($ask->heads as [$name, $value]) {
+            $value === null ? $call->without($name) : $call->without($name)->with($name, $value);
+        }
+
+        return $call;
+    }
+
+    /**
+     * Cho các plugin đọc câu trả lời bắt đầu nghe kênh $c
+     */
+    private function lendEar(Channel $c): void
+    {
+        if ($this->sieves?->all) {
+            $this->sieves->closeEar();
+            if ($this->way !== Ask::OPENAI or in_array($this->path, ['/v1/chat/completions', '/v1/responses'], true)) {
+                $this->sieves->listen($this->sift($c, $c->mapped($this->model, $this->core->names), 'reply', self::format($this->way, $this->path), ''), $this->stream);
+            }
+        }
+    }
+
     private function mayGoOn(): bool
     {
         return ($this->tries > 0 && $this->rest) || $this->later;
@@ -222,6 +313,7 @@ final class Flight
                 $this->channel = $c;
                 $this->heard = (string) $c->speech();
                 $this->tried[] = $c->id;
+                $this->lendEar($c);
 
                 return $call;
             }
@@ -233,6 +325,7 @@ final class Flight
      * Hỏi các kênh tới khi có câu trả lời gửi đi được
      *
      * @return string Lý do chưa kênh nào được hỏi, rỗng khi đã trả lời bên gọi
+     * @throws Stopped
      */
     public function fly(): string
     {
@@ -246,7 +339,11 @@ final class Flight
                 return '';
             }
             [$failed, $group, $status, $reply] = [$this->channel, $this->group, $this->status, $this->kept];
-            $next = $this->nextCall();
+            try {
+                $next = $this->nextCall();
+            } catch (Stopped $e) {
+                $next = $e->told(false);
+            }
             if (is_string($next)) {
                 $this->channel = $failed;
                 $this->group = $group;
@@ -266,7 +363,7 @@ final class Flight
      */
     private function ask(Call $call): bool
     {
-        [$this->status, $this->kept, $this->pending, $this->type] = [0, '', '', ''];
+        [$this->status, $this->kept, $this->pending, $this->type, $this->whole] = [0, '', '', '', ''];
         $this->events = 0;
         $back = null;
         $headers = [];
@@ -288,7 +385,8 @@ final class Flight
             if ($back === null) {
                 $back = $this->keepsBack();
                 $this->type = $headers['content-type'] ?? '';
-                $back || $this->open($headers);
+                $this->waits = !$back && !$this->stream && $this->status === 200 && $this->sieves?->ear !== null;
+                $back || $this->waits || $this->open($headers);
             }
 
             return $back;
@@ -311,7 +409,7 @@ final class Flight
                     return 0;
                 }
                 $judge();
-                $this->out($this->take($first, false));
+                $this->out($this->said($first, false));
 
                 return strlen($chunk);
             }
@@ -320,7 +418,7 @@ final class Flight
 
                 return strlen($this->kept) >= self::MAX_FAILURE && !$this->isTest ? 0 : strlen($chunk);
             }
-            $this->out($this->take($chunk, false));
+            $this->out($this->said($chunk, false));
             if (connection_aborted()) {
                 $this->hungUp = true;
 
@@ -344,7 +442,7 @@ final class Flight
         if ($back === null and $first !== null and !$this->hungUp) {
             // Luồng kết thúc khi chưa đủ một sự kiện
             $judge();
-            $this->out($this->take($first, false));
+            $this->out($this->said($first, false));
         }
         if ($back === null and $errno !== 0 and !$this->hungUp) {
             // Không mở được kết nối, hoặc đứt trước khi có chữ nào
@@ -368,7 +466,7 @@ final class Flight
         if ($code > 0) {
             return true;
         }
-        $this->out($this->take('', true));
+        $this->out($this->said('', true));
 
         return true;
     }
@@ -416,13 +514,13 @@ final class Flight
     /**
      * Gửi mã trạng thái và header
      */
-    private function open(array $headers): void
+    private function open(array $headers, int $status = 0): void
     {
         if ($this->sent) {
             return;
         }
         $this->sent = true;
-        http_response_code($this->status);
+        http_response_code($status ?: $this->status);
         $translated = $this->heard !== $this->way;
         header('Content-Type: ' . ($translated || $this->type === '' ? ($this->stream && $this->status === 200 ? 'text/event-stream' : 'application/json; charset=utf-8') : str_replace(["\r", "\n"], '', $this->type)));
         header('Cache-Control: no-cache');
@@ -454,6 +552,32 @@ final class Flight
         $this->type = 'application/json; charset=utf-8';
         $this->open([]);
         $this->out($this->take($reply, true));
+    }
+
+    /**
+     * Phần bên gọi nhận được, sau khi các plugin đọc câu trả lời
+     */
+    private function said(string $chunk, bool $done): string
+    {
+        $text = $this->take($chunk, $done);
+        $ear = $this->sieves?->ear;
+        if ($ear === null or $this->status !== 200) {
+            return $text;
+        }
+        if ($this->stream) {
+            return $ear->flow($text, $done, $this->way, $this->rid);
+        }
+        // Câu trả lời trọn vẹn được đọc xong mới tới bên gọi
+        $this->whole .= $text;
+        if (!$done) {
+            return '';
+        }
+        $text = $ear->all($this->whole);
+        [$this->whole, $this->waits] = ['', false];
+        $this->type = 'application/json; charset=utf-8';
+        $this->open([], $ear->stop?->status() ?? 200);
+
+        return $text ?? $ear->stop->answer($this->way, true, $this->rid);
     }
 
     /**
@@ -573,14 +697,16 @@ final class Flight
         $ms = fn (float $at) => (int) (($at - $this->startedAt) * 1000);
         $first = $this->stream && $this->firstAt > 0 ? $ms($this->firstAt) : -1;
         $hold = $this->hold;
+        [$forAdmin, $forOwner] = $this->sieves?->logFields() ?? [[], []];
         $other = fn (int $moved) => [
-            'admin_info' => ['usage_billing_path' => $silent ? 'local' : 'upstream', 'use_channel' => array_map('strval', $this->tried)],
+            'admin_info' => ['usage_billing_path' => $silent ? 'local' : 'upstream', 'use_channel' => array_map('strval', $this->tried)] + $forAdmin] + $forOwner + [
             'request_conversion' => $this->heard === $this->way ? [Ask::label($this->way)] : [Ask::label($this->way), Ask::label($this->heard)]
         ] + ($this->heard === Ask::CLAUDE ? ['claude' => true] : []) + $hold->about($moved) + [
             'cache_ratio' => $price->cache, 'cache_tokens' => $usage->cached, 'completion_ratio' => $price->completion, 'frt' => $first >= 0 ? $first : -1000,
             'group_ratio' => $factor, 'model_price' => $price->perCall, 'model_ratio' => $price->model, 'request_path' => $this->path, 'user_group_ratio' => $special ?? -1
         ] + Books::cacheFacts($usage, $price, $this->heard === Ask::CLAUDE);
-        $core->sql->atomic(function () use ($core, $ok, $quota, $usage, $other, $ended) {
+        $moved = 0;
+        $core->sql->atomic(function () use ($core, $ok, $quota, $usage, $other, $ended, &$moved) {
             $moved = $core->funds->settle($this->hold, $this->token->userid, $this->token->id, $quota, $this->rid, $ok ? 1 : 0);
             if ($ok) {
                 $core->sql->exec('UPDATE ' . $core->table . '_relay_hits SET ok=1 WHERE userid=? AND ok=0 ORDER BY id DESC LIMIT 1', [$this->token->userid]);
@@ -596,6 +722,7 @@ final class Flight
             }
         });
         $core->billing->settleIfDue($this->token->userid);
+        $core->notices->low($this->token->userid, $hold, $moved, $quota);
         if ($ok) {
             Affinity::bind($core, $this->session, $this->tried[0], $this->channel->id);
         }

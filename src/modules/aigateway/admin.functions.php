@@ -86,7 +86,12 @@ function nv_aigw_find_user(string $q): array
 }
 
 /**
- * Khối rule Apache đưa /v1/*, /v1beta/* và /console/* về aigw.php, đặt ngoài khối NUKEVIET_* nên hệ thống không ghi đè khi lưu cấu hình rewrite
+ * Đường dẫn riêng của các nhà cung cấp video, ảnh, nhạc và Midjourney, khách gọi bằng SDK của chính nhà cung cấp đó
+ */
+const NV_AIGW_TASK_PATHS = 'mj(?:-fast|-relax|-turbo)?|suno|sunoapi|ali|alibaba|doubao|google|hailuo|jimeng|kling|vertex-ai|vidu|xai|ent|text-to-video|image-to-video|omni-video|api/(?:v1|v3|common)';
+
+/**
+ * Khối rule Apache đưa /v1/*, /v1beta/*, /console/* và đường dẫn tác vụ về aigw.php, đặt ngoài khối NUKEVIET_* nên hệ thống không ghi đè khi lưu cấu hình rewrite
  */
 function nv_aigw_apache_rule(): string
 {
@@ -95,6 +100,7 @@ function nv_aigw_apache_rule(): string
         . "  RewriteEngine On\n"
         . '  RewriteBase ' . NV_BASE_SITEURL . "\n"
         . "  RewriteRule ^((?:v1(?:beta)?|console)(?:/.*)?)$ aigw.php?_p=$1 [L,QSA]\n"
+        . '  RewriteRule ^((?:' . NV_AIGW_TASK_PATHS . ")/.+)$ aigw.php?_p=$1 [L,QSA]\n"
         . "</IfModule>\n"
         . "#AIGATEWAY_END\n";
 }
@@ -115,6 +121,9 @@ function nv_aigw_nginx_rule(): string
         . "location ~ ^{$base}console(/|\$) {\n"
         . "    rewrite ^{$base}(console.*)\$ {$base}aigw.php?_p=\$1 last;\n"
         . "}\n"
+        . "location ~ ^{$base}(?:" . NV_AIGW_TASK_PATHS . ")/ {\n"
+        . "    rewrite ^{$base}(.*)\$ {$base}aigw.php?_p=\$1 last;\n"
+        . "}\n"
         . "location = {$base}aigw.php {\n"
         . "    include fastcgi_params;\n"
         . "    fastcgi_param SCRIPT_FILENAME \$document_root{$base}aigw.php;\n"
@@ -125,7 +134,7 @@ function nv_aigw_nginx_rule(): string
 }
 
 /**
- * Trạng thái rule rewrite trong .htaccess: null nếu máy chủ không phải Apache, false khi chưa có hoặc là bản cũ thiếu /v1beta, /console
+ * Trạng thái rule rewrite trong .htaccess: null nếu máy chủ không phải Apache, false khi chưa có hoặc là bản cũ thiếu /v1beta, /console, đường dẫn tác vụ
  */
 function nv_aigw_apache_rule_exists(): ?bool
 {
@@ -136,7 +145,7 @@ function nv_aigw_apache_rule_exists(): ?bool
     }
     $file = NV_ROOTDIR . '/.htaccess';
 
-    return file_exists($file) and str_contains((string) file_get_contents($file), '|console)(?:/.*)?)$ aigw.php?_p=$1');
+    return file_exists($file) and str_contains((string) file_get_contents($file), NV_AIGW_TASK_PATHS . ')/.+)$ aigw.php?_p=$1');
 }
 
 /**

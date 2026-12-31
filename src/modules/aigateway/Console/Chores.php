@@ -15,7 +15,6 @@ if (!defined('NV_MAINFILE')) {
 }
 
 use NukeViet\Module\aigateway\Relay\Channel;
-use NukeViet\Module\aigateway\Relay\Core;
 
 /**
  * Việc chạy nền của cổng: thử kênh, hỏi số dư, dò model mới, dọn nhật ký. Việc chạy sau khi đã trả lời xong một yêu cầu,
@@ -374,6 +373,7 @@ final class Chores
         }));
         [$up, $desk] = [new Upstream($this->app), new ChannelDesk($this->app)];
         $sum = ['checked_channels' => count($list), 'changed_channels' => 0, 'detected_add_models' => 0, 'detected_remove_models' => 0, 'failed_channels' => 0, 'auto_added_models' => 0];
+        $names = ['lines' => [], 'new' => [], 'old' => [], 'lost' => []];
         $this->begin($c, count($list));
         foreach ($list as $i => $ch) {
             $told = $up->models($ch);
@@ -381,6 +381,7 @@ final class Chores
             $this->progress($c, $i + 1, count($list));
             if (is_string($told)) {
                 ++$sum['failed_channels'];
+                $names['lost'][] = $ch->id;
                 continue;
             }
             $w = Watch::read((string) $this->app->core->channels->find($ch->id)?->settings);
@@ -388,13 +389,18 @@ final class Chores
             $sum['detected_add_models'] += $add;
             $sum['detected_remove_models'] += count($w->gone);
             $sum['auto_added_models'] += $auto;
-            $sum['changed_channels'] += $add + count($w->gone) > 0 ? 1 : 0;
+            if ($add + count($w->gone) > 0) {
+                ++$sum['changed_channels'];
+                $names['lines'][] = '- ' . $ch->name . ' (+' . $add . ' / -' . count($w->gone) . ')';
+            }
+            $names['new'] = array_values(array_unique([...$names['new'], ...$w->found]));
+            $names['old'] = array_values(array_unique([...$names['old'], ...$w->gone]));
         }
-        $this->tellChanges($sum);
+        $this->tellChanges($sum, $names);
         $this->end($c, $sum);
     }
 
-    private function tellChanges(array $sum): void
+    private function tellChanges(array $sum, array $names): void
     {
         if ($sum['changed_channels'] + $sum['failed_channels'] === 0) {
             return;
@@ -405,7 +411,7 @@ final class Chores
             return;
         }
         $this->app->options->save(['kept.model_notice' => time() . $mark]);
-        $this->app->core->tell('model_update', $sum);
+        $this->app->core->tell('model_update', $sum + $names);
     }
 
     // Trang trạng thái Uptime Kuma hiện ở bảng điều khiển

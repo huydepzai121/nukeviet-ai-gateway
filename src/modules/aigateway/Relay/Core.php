@@ -34,6 +34,7 @@ final class Core
     public Funds $funds;
     public Books $books;
     public Members $members;
+    public Notices $notices;
     public Subs $subs;
 
     /**
@@ -54,6 +55,7 @@ final class Core
         $this->funds = new Funds($this);
         $this->books = new Books($this);
         $this->members = new Members($this, $moduleAdmins);
+        $this->notices = new Notices($this);
         $this->subs = new Subs($this);
     }
 
@@ -113,10 +115,11 @@ final class Core
     }
 
     /**
-     * Báo cho quản trị một việc cổng tự làm, ví dụ tắt kênh hỏng. Ghi vào nhật ký hệ thống của NukeViet
+     * Báo cho quản trị một việc cổng tự làm, ví dụ tắt kênh hỏng, và ghi vào nhật ký hệ thống của NukeViet
      */
     public function tell(string $what, array $about): void
     {
         nv_insert_logs(NV_LANG_DATA, 'aigateway', $what, Field::encode($about), 0);
+        $what === 'model_update' ? $this->notices->models($about) : $this->notices->channels($what, $about);
     }
 }

@@ -21,6 +21,8 @@ final class Call
 {
     /** @var array<string, string> */
     public array $headers = ['Content-Type' => 'application/json'];
+    /** @var string[] Địa chỉ đã kiểm tra của tên miền, theo dạng CURLOPT_RESOLVE */
+    public array $pins = [];
     /** @var array<string, string> Header của câu trả lời, tên viết thường, có sau khi gọi send() */
     public array $heard = [];
 
@@ -39,6 +41,17 @@ final class Call
     public function with(string $name, string $value): self
     {
         $this->headers[$name] = $value;
+
+        return $this;
+    }
+
+    public function without(string $name): self
+    {
+        foreach (array_keys($this->headers) as $k) {
+            if (strcasecmp((string) $k, $name) === 0) {
+                unset($this->headers[$k]);
+            }
+        }
 
         return $this;
     }
@@ -65,6 +78,7 @@ final class Call
             CURLOPT_CUSTOMREQUEST => $this->method, CURLOPT_HTTPHEADER => $lines, CURLOPT_CONNECTTIMEOUT => $connect, CURLOPT_TIMEOUT => $seconds,
             CURLOPT_FOLLOWLOCATION => false, CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS, CURLOPT_ENCODING => '', CURLOPT_TCP_KEEPALIVE => 1
         ]);
+        $this->pins && curl_setopt($ch, CURLOPT_RESOLVE, $this->pins);
         if ($this->method !== 'GET') {
             curl_setopt($ch, CURLOPT_POSTFIELDS, $this->body);
         }
