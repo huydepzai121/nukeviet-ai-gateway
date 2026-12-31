@@ -21,7 +21,7 @@ use NukeViet\Module\aigateway\Relay\Core;
  */
 final class Members
 {
-    private const COLUMNS = 'u.userid, u.username, u.password, u.email, u.first_name, u.last_name, u.gender, u.active, u.active2step, u.secretkey, u.sec_keys, u.in_groups, u.regdate, u.last_login, u.last_agent, u.last_ip, u.last_openid, u.language, u.pass_creation_time, u.delete_at,
+    private const COLUMNS = 'u.userid, u.username, u.password, u.email, u.first_name, u.last_name, u.gender, u.active, u.active2step, u.secretkey, u.sec_keys, u.in_groups, u.regdate, u.last_login, u.last_agent, u.last_ip, u.last_openid, u.language, u.pass_creation_time, u.delete_at, u.photo, u.group_id, u.idsite,
         m.display_name, m.grp, m.setting, m.remark, m.aff_code, m.aff_count, m.aff_quota, m.aff_history, m.inviter_id';
 
     /**
@@ -49,6 +49,51 @@ final class Members
         $this->fillMoney($member);
 
         return $member;
+    }
+
+    private function from(): string
+    {
+        return ' FROM ' . $this->core->users . ' u LEFT JOIN ' . $this->core->table . '_members m ON m.userid=u.userid LEFT JOIN ' . NV_AUTHORS_GLOBALTABLE . ' a ON a.admin_id=u.userid AND a.lev!=0 AND a.is_suspend=0 ';
+    }
+
+    /**
+     * Biểu thức SQL cho quyền của tài khoản, cùng cách tính với adminRole()
+     */
+    public function roleSql(): string
+    {
+        $admins = implode(',', array_filter(array_map('intval', explode(',', $this->moduleAdmins)))) ?: '0';
+
+        return '(CASE WHEN a.lev IN (1, 2) THEN ' . Member::ROLE_ROOT . ' WHEN a.lev=3 AND u.userid IN (' . $admins . ') THEN ' . Member::ROLE_ADMIN . ' ELSE ' . Member::ROLE_USER . ' END)';
+    }
+
+    public function count(string $where, array $args): int
+    {
+        return (int) $this->core->sql->val('SELECT COUNT(*)' . $this->from() . $where, $args);
+    }
+
+    /**
+     * Một trang tài khoản, đã có quyền và số dư
+     *
+     * @param string $rest WHERE, ORDER BY và LIMIT trên các bảng u (users), m (_members), a (quản trị)
+     * @return Member[]
+     */
+    public function many(string $rest, array $args): array
+    {
+        return array_map(function ($row) {
+            $member = new Member($row);
+            $member->role = (int) $row['site_role'];
+            $this->fillMoney($member);
+
+            return $member;
+        }, $this->core->sql->all('SELECT ' . self::COLUMNS . ', ' . $this->roleSql() . ' AS site_role' . $this->from() . $rest, $args));
+    }
+
+    /**
+     * Cấp quản trị trên cả site kể cả khi đang bị đình chỉ, 0 là thành viên thường
+     */
+    public function siteLevel(int $userid): int
+    {
+        return (int) $this->core->sql->val('SELECT lev FROM ' . NV_AUTHORS_GLOBALTABLE . ' WHERE admin_id=?', [$userid]);
     }
 
     /**

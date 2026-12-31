@@ -10,6 +10,7 @@ declare(strict_types=1);
 
 namespace NukeViet\Module\aigateway\Gateway;
 
+use NukeViet\Module\aigateway\Console\Member;
 use NukeViet\Module\aigateway\Gateway\Bedrock\EventStreamDecoder;
 use NukeViet\Module\aigateway\Gateway\Bedrock\SigV4;
 use NukeViet\Module\aigateway\Gateway\Convert\AnthropicToOpenaiStream;
@@ -32,6 +33,7 @@ use NukeViet\Module\aigateway\Relay\Hold;
 use NukeViet\Module\aigateway\Relay\Price;
 use NukeViet\Module\aigateway\Relay\Refused;
 use NukeViet\Module\aigateway\Relay\Relay;
+use NukeViet\Module\aigateway\Relay\Token;
 use NukeViet\Module\aigateway\Shared\Billing;
 use NukeViet\Module\aigateway\Shared\Combos;
 use NukeViet\Module\aigateway\Shared\Keys;
@@ -97,6 +99,11 @@ class Kernel
     private string $rid;
     private string $path = '';
 
+    /**
+     * Người đang đăng nhập gọi từ sân chơi, null khi gọi bằng khóa
+     */
+    private ?Member $person = null;
+
     public function __construct($db, private Core $core, $request = null)
     {
         $this->db = $db;
@@ -122,10 +129,19 @@ class Kernel
         return $out;
     }
 
+    /**
+     * Trả lời một lượt chat từ sân chơi của console
+     */
+    public function play(Member $person): void
+    {
+        $this->person = $person;
+        $this->run('v1/chat/completions', 'POST');
+    }
+
     public function run(string $path, string $method): void
     {
         Output::prepare();
-        Output::cors();
+        $this->person === null && Output::cors();
         $path = trim($path, '/');
         // Base URL là https://domain/v1 nên client Anthropic gọi /v1/v1/messages: gộp lại thành một /v1
         while (str_starts_with($path, 'v1/v1/') or $path === 'v1/v1') {
@@ -224,7 +240,7 @@ class Kernel
      */
     private function relay(): bool
     {
-        return (new Relay($this->core, $this->db, $this->limiter))->handle($this->path, $this->headers, (string) file_get_contents('php://input'), $this->query('key'));
+        return (new Relay($this->core, $this->db, $this->limiter))->handle($this->person === null ? $this->path : Relay::PLAYGROUND, $this->headers, (string) file_get_contents('php://input'), $this->query('key'), $this->person);
     }
 
     /**
@@ -234,7 +250,7 @@ class Kernel
      */
     private function enter(): array
     {
-        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        $key = $this->person === null ? $this->limiter->authenticate(Limiter::extractKey($this->headers)) : $this->playerKey($this->person);
         $groups = $this->core->tokens->groupsOf($key['token'], $key['user']);
         if (!$groups) {
             throw new ApiError(503, 'overloaded_error', 'None of the auto groups is open to this user');
@@ -245,11 +261,21 @@ class Kernel
     }
 
     /**
+     * Thế chỗ khóa cho lượt gọi từ sân chơi. Relay đã kiểm tra người này được dùng nhóm họ chọn
+     */
+    private function playerKey(Member $person): array
+    {
+        $asked = $this->body(false)[0]['group'] ?? '';
+
+        return Limiter::keyOf(Token::playground($person->id, is_string($asked) && $asked !== '' ? $asked : $person->group), $person);
+    }
+
+    /**
      * Đọc body JSON của request
      *
      * @throws ApiError
      */
-    private function body(): array
+    private function body(bool $strip = true): array
     {
         if ($this->converted !== null) {
             return [$this->converted, Json::encode($this->converted)];
@@ -258,6 +284,11 @@ class Kernel
         $req = json_decode($raw, true);
         if (!is_array($req)) {
             throw new ApiError(400, 'invalid_request_error', 'Request body must be valid JSON');
+        }
+        if ($this->person !== null and isset($req['group']) and $strip) {
+            // Nhóm giá là của riêng cổng, nhà cung cấp không nhận
+            unset($req['group']);
+            $raw = Json::encode($req);
         }
 
         return [$req, $raw];
@@ -369,6 +400,14 @@ class Kernel
     }
 
     /**
+     * Sân chơi không có khóa nên phân biệt theo người
+     */
+    private static function owner(array $key): string
+    {
+        return $key['id'] ? (string) $key['id'] : 'u' . $key['userid'];
+    }
+
+    /**
      * Mã phiên dùng cho sticky session
      */
     private function sessionHash(array $req, array $key, string $model): string
@@ -383,13 +422,13 @@ class Kernel
         ];
         foreach ($candidates as $c) {
             if (is_string($c) and $c !== '') {
-                return sha1($key['id'] . '|' . $c);
+                return sha1(self::owner($key) . '|' . $c);
             }
         }
         // Không có mã phiên: dùng phần đầu hội thoại (system + tin nhắn đầu tiên không đổi giữa các lượt)
         $first = $req['messages'][0] ?? ($req['input'][0] ?? ($req['input'] ?? ''));
 
-        return sha1($key['id'] . '|' . $model . '|' . mb_substr(json_encode([$req['system'] ?? '', $first], JSON_UNESCAPED_UNICODE), 0, 4000));
+        return sha1(self::owner($key) . '|' . $model . '|' . mb_substr(json_encode([$req['system'] ?? '', $first], JSON_UNESCAPED_UNICODE), 0, 4000));
     }
 
     /**
@@ -447,7 +486,7 @@ class Kernel
         }
         if ($isCombo) {
             $conversation = SystemOne::sessionId($this->headers, $req);
-            $runner->withSmart($conversation === null ? null : $key['id'] . '|' . $conversation, fn (array $q, array $models, string $m) => $this->chooseModel($q, $models, $m));
+            $runner->withSmart($conversation === null ? null : self::owner($key) . '|' . $conversation, fn (array $q, array $models, string $m) => $this->chooseModel($q, $models, $m));
             $result = $runner->run($model, $req, $raw);
         } else {
             // Model không đọc được ảnh, PDF... thì chạy các model dự phòng trước, null là không cần

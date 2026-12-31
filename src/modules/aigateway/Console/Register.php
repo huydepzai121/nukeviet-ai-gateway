@@ -142,9 +142,26 @@ final class Register
         return Reply::ok();
     }
 
+    /**
+     * Site đã đủ số thành viên cho phép thì trả câu báo, còn chỗ thì trống
+     */
+    public function full(): string
+    {
+        global $global_config, $nv_Lang;
+
+        $most = (int) $global_config['max_user_number'];
+        if ($most <= 0) {
+            return '';
+        }
+        $site = (int) $global_config['idsite'];
+        $has = (int) $this->app->sql->val('SELECT COUNT(*) FROM ' . $this->app->users . ($site > 0 ? ' WHERE idsite=' . $site : ''));
+
+        return $has < $most ? '' : Guard::plain($nv_Lang->getGlobal('limit_user_number', $most));
+    }
+
     public function register(): Reply
     {
-        global $global_config, $crypt, $nv_Lang;
+        global $global_config, $crypt;
 
         $why = $this->closed();
         if ($why !== '') {
@@ -156,13 +173,9 @@ final class Register
         if (Auth::mustUseSite() or $custom) {
             return Reply::redirect($auth->siteUrl('register'), 'Redirecting');
         }
-        if ($global_config['max_user_number'] > 0) {
-            $has = $global_config['idsite'] > 0
-                ? $this->app->sql->val('SELECT COUNT(*) FROM ' . $this->app->users . ' WHERE idsite=?', [(int) $global_config['idsite']])
-                : $this->app->sql->val('SELECT COUNT(*) FROM ' . $this->app->users);
-            if ($has >= $global_config['max_user_number']) {
-                return Reply::refuse(Guard::plain($nv_Lang->getGlobal('limit_user_number', $global_config['max_user_number'])));
-            }
+        $why = $this->full();
+        if ($why !== '') {
+            return Reply::refuse($why);
         }
 
         $req = $this->app->req;
@@ -213,7 +226,7 @@ final class Register
     /**
      * Thêm tài khoản đã kích hoạt, cùng các việc mà trang đăng ký của module users làm
      */
-    public function create(string $name, string $hash, string $email, bool $verified, int $inviter): int
+    public function create(string $name, string $hash, string $email, bool $verified, int $inviter, bool $gift = true): int
     {
         global $global_config, $global_users_config, $nv_Cache;
 
@@ -265,7 +278,7 @@ final class Register
         if ($inviter) {
             $this->app->sql->exec('UPDATE ' . $this->app->table . '_members SET aff_count=aff_count+1 WHERE userid=?', [$inviter]);
         }
-        (new Funds($this->app))->welcome($userid, $inviter);
+        $gift && (new Funds($this->app))->welcome($userid, $inviter);
         if (!str_ends_with($email, Member::NO_EMAIL)) {
             nv_sendmail_template_async(['users', Emails::NEW_INFO], [[
                 'to' => $email,

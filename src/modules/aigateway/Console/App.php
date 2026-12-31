@@ -30,7 +30,7 @@ final class App
     /**
      * Bản của module, giao diện hiện ở góc trang. Đổi cùng version.php
      */
-    public const VERSION = '5.0.09';
+    public const VERSION = '5.0.10';
 
     public Members $members;
     public Options $options;
@@ -107,6 +107,18 @@ final class App
         return $reply;
     }
 
+    /**
+     * Người gọi từ sân chơi, trang này dùng phiên đăng nhập thay cho khóa API
+     */
+    public function player(): Member|Reply
+    {
+        if (!$this->sameOrigin()) {
+            return Reply::forbidden();
+        }
+
+        return $this->sessions->member() ?? Reply::json(401, ['error' => ['message' => 'Unauthorized, invalid access token', 'type' => 'new_api_error', 'param' => '', 'code' => null]]);
+    }
+
     private function route(): Reply
     {
         $path = rtrim($this->req->path, '/');
@@ -134,6 +146,11 @@ final class App
             'POST /api/user/auth/refresh' => fn () => $auth->refresh(),
             'POST /api/user/auth/logout' => fn () => $auth->logout(),
             'GET /api/pricing' => fn () => (new Square($this))->prices($this->viewer('nav.pricing')),
+            'GET /api/rankings' => function () {
+                $this->viewer('nav.rankings');
+
+                return (new Rankings($this))->show();
+            },
             'GET /api/perf-metrics/summary' => fn () => (new Health($this, $this->viewer('nav.pricing')))->summary(),
             'GET /api/perf-metrics' => fn () => (new Health($this, $this->viewer('nav.pricing')))->of(),
             default => null
@@ -224,15 +241,22 @@ final class App
     private function systemRoute(string $route): Reply
     {
         $chores = new Chores($this);
+        $nodes = new Nodes($this);
         $do = match ($route) {
             'POST /api/system-task/log-cleanup' => fn () => $chores->cleanLogs(),
             'GET /api/system-task/list' => fn () => $chores->list(),
             'DELETE /api/system-task/history', 'POST /api/system-task/history/clear' => fn () => $chores->forget(),
             'GET /api/system-task/current' => fn () => $chores->current(),
+            'GET /api/system-info/instances' => fn () => $nodes->list(),
+            'GET /api/system-info/sync' => fn () => $nodes->sync(),
+            'DELETE /api/system-info/stale-instances', 'POST /api/system-info/stale-instances/clear' => fn () => $nodes->forgetStale(),
             default => null
         };
         if ($do !== null) {
             return $do();
+        }
+        if (preg_match('#^(?:DELETE /api/system-info/instances/([^/]+)|POST /api/system-info/instances/([^/]+)/delete)$#', $route, $m)) {
+            return $nodes->forget($m[2] ?? $m[1]);
         }
 
         return preg_match('#^GET /api/system-task/([\w-]{1,50})$#', $route, $m) ? $chores->show($m[1]) : Reply::missing($route);
@@ -244,6 +268,7 @@ final class App
         $chores = new Chores($this);
         $models = new Catalogue($this);
         $logs = new Logbook($this, null);
+        $people = new People($this, $me);
         $root = fn (callable $do) => fn () => $me->isRoot() ? $do() : Reply::forbidden();
         $do = match ($route) {
             'GET /api/group' => fn () => Reply::data(array_map('strval', array_keys($this->core->groups->all()))),
@@ -268,6 +293,10 @@ final class App
             'POST /api/channel/upstream_updates/apply' => fn () => $desk->applyUpdates(),
             'POST /api/channel/upstream_updates/apply_all' => fn () => $desk->applyAllUpdates(),
             'POST /api/channel/fix' => fn () => $desk->check(),
+            'GET /api/user', 'GET /api/user/search' => fn () => $people->list(),
+            'POST /api/user' => fn () => $people->add(),
+            'PUT /api/user' => fn () => $people->update(),
+            'POST /api/user/manage' => fn () => $people->manage(),
             'GET /api/log' => fn () => $logs->list(),
             'DELETE /api/log' => $root(fn () => $logs->clean()),
             'GET /api/log/stat' => fn () => $logs->stat(),
@@ -308,6 +337,10 @@ final class App
             'GET /api/channel/update_balance/:id' => fn () => $desk->balance($id),
             'GET /api/channel/:id/vllm/status' => fn () => (new Upstream($this))->engine($id, false),
             'GET /api/channel/:id/sglang/status' => fn () => (new Upstream($this))->engine($id, true),
+            'GET /api/user/:id' => fn () => $people->show($id),
+            'DELETE /api/user/:id', 'POST /api/user/:id/delete' => fn () => $people->delete($id),
+            'DELETE /api/user/:id/2fa', 'POST /api/user/:id/2fa/disable' => fn () => $people->dropTwoStep($id),
+            'DELETE /api/user/:id/reset_passkey', 'POST /api/user/:id/reset_passkey' => fn () => $people->dropPasskeys($id),
             'DELETE /api/models/:id', 'POST /api/models/:id/delete' => fn () => $models->delete($me, $id),
             'DELETE /api/vendors/:id', 'POST /api/vendors/:id/delete' => fn () => $models->deleteVendor($id),
             default => null
@@ -355,6 +388,7 @@ final class App
             return;
         }
         Reply::letGo();
+        (new Nodes($this))->report();
         $chores->run();
     }
 

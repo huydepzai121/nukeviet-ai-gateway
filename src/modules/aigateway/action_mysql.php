@@ -15,7 +15,7 @@ $_t = $db_config['prefix'] . '_' . $module_data;
 
 $sql_drop_module = [];
 // upstreams, models, keys, logs là bảng của các bản trước 5.0.09, site nâng cấp còn giữ làm bản sao
-foreach (['upstreams', 'models', 'keys', 'logs', 'channels', 'tokens', 'usage_logs', 'catalogue', 'vendors', 'model_prices', 'holds', 'relay_hits', 'affinity', 'system_tasks', 'perf_metrics', 'audit_logs', 'combos', 'combo_sessions', 'balance', 'transactions', 'topups', 'sticky', 'inflight', 'rate', 'config', 'options', 'members', 'sessions', 'flows'] as $_name) {
+foreach (['upstreams', 'models', 'keys', 'logs', 'channels', 'tokens', 'usage_logs', 'catalogue', 'vendors', 'model_prices', 'holds', 'relay_hits', 'affinity', 'system_tasks', 'nodes', 'perf_metrics', 'audit_logs', 'combos', 'combo_sessions', 'balance', 'transactions', 'topups', 'sticky', 'inflight', 'rate', 'config', 'options', 'members', 'sessions', 'flows'] as $_name) {
     $sql_drop_module[] = 'DROP TABLE IF EXISTS ' . $_t . '_' . $_name;
 }
 
@@ -213,6 +213,16 @@ $sql_create_module[] = 'CREATE TABLE ' . $_t . "_system_tasks (
  PRIMARY KEY (id),
  UNIQUE KEY task_id (task_id),
  KEY status (status, type)
+) ENGINE=InnoDB";
+
+// Các máy chủ đang chạy site
+$sql_create_module[] = 'CREATE TABLE ' . $_t . "_nodes (
+ node_name varchar(100) NOT NULL,
+ info text NOT NULL COMMENT 'JSON, tình trạng máy tự báo',
+ started_at int(11) unsigned NOT NULL DEFAULT '0',
+ last_seen_at int(11) unsigned NOT NULL DEFAULT '0',
+ created_at int(11) unsigned NOT NULL DEFAULT '0',
+ PRIMARY KEY (node_name)
 ) ENGINE=InnoDB";
 
 // Tỷ lệ thành công, độ trễ và tốc độ của từng model theo từng khoảng thời gian
@@ -434,8 +444,6 @@ $sql_create_module[] = 'CREATE TABLE ' . $_t . "_sessions (
  clid char(32) NOT NULL COMMENT 'Trình duyệt, như bảng users_login',
  logtime int(11) unsigned NOT NULL DEFAULT '0' COMMENT 'Lần đăng nhập trong users_login, 0 là phiên quản trị',
  is_admin tinyint(1) unsigned NOT NULL DEFAULT '0',
- access_hash char(64) NOT NULL DEFAULT '',
- access_expires_at int(11) unsigned NOT NULL DEFAULT '0',
  expires_at int(11) unsigned NOT NULL DEFAULT '0',
  login_method varchar(30) NOT NULL DEFAULT '',
  ip varchar(64) NOT NULL DEFAULT '',
@@ -443,7 +451,6 @@ $sql_create_module[] = 'CREATE TABLE ' . $_t . "_sessions (
  created_at int(11) unsigned NOT NULL DEFAULT '0',
  last_active_at int(11) unsigned NOT NULL DEFAULT '0',
  PRIMARY KEY (sid),
- KEY access_hash (access_hash),
  KEY userid (userid, clid),
  KEY expires_at (expires_at)
 ) ENGINE=InnoDB";

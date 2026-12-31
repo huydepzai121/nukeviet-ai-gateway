@@ -13,7 +13,9 @@ if (!defined('NV_MAINFILE') or !defined('NV_AIGW_ENTRY')) {
 }
 
 use NukeViet\Module\aigateway\Console;
+use NukeViet\Module\aigateway\Gateway\Kernel;
 use NukeViet\Module\aigateway\Relay\Core;
+use NukeViet\Module\aigateway\Relay\Relay;
 
 // Đường dẫn lấy thô từ địa chỉ gọi, để tên model hay mã có ký tự đặc biệt không bị cắt
 $aigw_uri = rawurldecode(explode('?', (string) $_SERVER['REQUEST_URI'], 2)[0]);
@@ -70,7 +72,15 @@ $aigw_app = new Console\App(
 if (ob_get_level()) {
     ob_end_clean();
 }
-if ($aigw_is_api) {
+if ($aigw_path === Relay::PLAYGROUND and $aigw_method === 'POST') {
+    $aigw_player = $aigw_app->player();
+    if ($aigw_player instanceof Console\Member) {
+        (new Kernel($db, $aigw_core, $nv_Request))->play($aigw_player);
+        $aigw_app->tick();
+        exit();
+    }
+    $aigw_reply = $aigw_player;
+} elseif ($aigw_is_api) {
     $aigw_reply = $aigw_app->run();
 } elseif ($aigw_method !== 'GET' and $aigw_method !== 'HEAD') {
     $aigw_reply = Console\Reply::json(405, ['message' => 'Method not allowed', 'success' => false]);

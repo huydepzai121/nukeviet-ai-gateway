@@ -89,26 +89,39 @@ final class Square
         return array_column(array_filter($rows, fn ($r) => isset($listed[$r['model_name']]) && $r[$by] > 0), 'model_name');
     }
 
-    private function maker(string $name, array $vendors, array &$guessed): int
+    /**
+     * Đoán hãng làm ra model từ tên
+     *
+     * @return array{0: string, 1: string}|null Tên hãng và biểu tượng
+     */
+    public static function makerOf(string $name): ?array
     {
         $low = strtolower($name);
-        foreach (self::MAKERS as $i => [$part, $maker, $icon]) {
-            if (!str_contains($low, $part)) {
-                continue;
+        foreach (self::MAKERS as [$part, $maker, $icon]) {
+            if (str_contains($low, $part)) {
+                return [$maker, $icon];
             }
-            foreach ($vendors as $v) {
-                if ($v['name'] === $maker) {
-                    return (int) $v['id'];
-                }
-            }
-            // Dòng đầu tiên của một hãng đại diện cho mọi dòng của hãng đó
-            $id = -1001 - array_search($maker, array_column(self::MAKERS, 1), true);
-            $guessed[$id] = ['id' => $id, 'name' => $maker, 'icon' => $icon];
-
-            return $id;
         }
 
-        return 0;
+        return null;
+    }
+
+    private function maker(string $name, array $vendors, array &$guessed): int
+    {
+        $found = self::makerOf($name);
+        if ($found === null) {
+            return 0;
+        }
+        foreach ($vendors as $v) {
+            if ($v['name'] === $found[0]) {
+                return (int) $v['id'];
+            }
+        }
+        // Dòng đầu tiên của một hãng đại diện cho mọi dòng của hãng đó
+        $id = -1001 - array_search($found[0], array_column(self::MAKERS, 1), true);
+        $guessed[$id] = ['id' => $id, 'name' => $found[0], 'icon' => $found[1]];
+
+        return $id;
     }
 
     public function prices(?Member $user): Reply
