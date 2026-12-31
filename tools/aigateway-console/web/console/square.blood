@@ -155,7 +155,7 @@ priv fn public_header(s: State, mut v: web.View<Msg>) {
                             v.attr("data-slot", "dialog-trigger")
                             v.attr("aria-label", "System updates, current version: v0.1.0-blood")
                             v.attr("title", "System updates, current version: v0.1.0-blood")
-                            v.on_click(.Unavailable)
+                            v.on_click(.Go(.About))
                             icon(mut v, "info", "24", "@min-[22rem]/system-brand:hidden")
                             leaf(mut v, "span", VERSION_TEXT, "v0.1.0-blood")
                         }
@@ -388,7 +388,7 @@ priv fn public_links(s: State) -> Vec<PublicLink> {
     for (name, path, label, msg) in [
         ("home", "/", "Home", Msg.Go(.Home)), ("console", "/dashboard", "Console", Msg.Go(s.home())),
         ("pricing", "/pricing", "Model Square", Msg.Go(.Square)), ("rankings", "/rankings", "Rankings", Msg.Go(.Rankings)),
-        ("docs", "", "Docs", Msg.Unavailable), ("about", "/about", "About", Msg.Go(.About)),
+        ("docs", "", "Docs", Msg.CloseNav), ("about", "/about", "About", Msg.Go(.About)),
     ] {
         if s.hides("nav.$name") { continue }
         let to = if name == "docs" { s.site.docs_link.clone() } else { path.clone() }

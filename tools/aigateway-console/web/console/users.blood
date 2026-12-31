@@ -1129,11 +1129,12 @@ priv fn proof_text(s: State) -> (str, str) {
         .DeleteUser(_) => ("Verify to delete user", "Confirm your identity before permanently deleting the account $name."),
         .SaveUser(_) => ("Verify to update user credentials", change),
         .AddAdmin => ("Verify to create administrator", "Confirm your identity before creating an administrator account."),
+        .Leave => ("Delete Account", "Confirm your identity before accessing this sensitive action."),
         .Enter => ("Complete sign-in", "Verify your identity to finish signing in."),
         .ResetStep(_) => ("Verify to reset 2FA", change),
         .ResetKey(_) => ("Verify to reset passkey", change),
         .Untie(_, _) => ("Verify to unbind account", s.say("Confirm your identity before unbinding {{provider}} from this user.", [("provider", s.ties.label.clone())])),
-        .BindEmail | .Bind(_) | .StepOn | .StepCodes | .StepOff | .KeyOn | .KeyOff | .BindWechat | .Unlink(_) => ("Security verification", "Confirm your identity before accessing this sensitive action."),
+        .BindEmail | .Bind(_) | .StepOn | .StepCodes | .StepOff | .KeyOn | .KeyOff | .BindWechat | .Unlink(_) | .PatMake | .PatEdit | .PatDrop(_) => ("Security verification", "Confirm your identity before accessing this sensitive action."),
     }
 }
 

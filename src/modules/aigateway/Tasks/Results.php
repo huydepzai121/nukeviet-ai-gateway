@@ -156,7 +156,7 @@ final class Results
             return self::lost(502);
         }
 
-        return Call::get($c->origin() . '/v1/videos/' . rawurlencode($t->upstream_id) . '/content', trim($c->key));
+        return Call::get($c->origin() . '/v1/videos/' . rawurlencode($t->upstream_id) . '/content', trim($c->key))->via($c);
     }
 
     /**

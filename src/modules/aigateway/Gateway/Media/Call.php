@@ -12,6 +12,7 @@ namespace NukeViet\Module\aigateway\Gateway\Media;
 
 use NukeViet\Module\aigateway\Gateway\ApiError;
 use NukeViet\Module\aigateway\Gateway\UpstreamClient;
+use NukeViet\Module\aigateway\Relay\Extras;
 
 if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
@@ -38,6 +39,7 @@ class Call
     private array $extra;
     /** @var callable */
     private $http;
+    private ?Extras $extras;
 
     /**
      * @param array $up Upstream đã qua ProviderCatalog::adapt
@@ -54,6 +56,7 @@ class Call
         $this->timeout = max(30, (int) $up['timeout']);
         $this->key = $key;
         $this->extra = $extra;
+        $this->extras = $up['extras'] ?? null;
         $this->http = $http ?? [UpstreamClient::class, 'request'];
     }
 
@@ -69,11 +72,12 @@ class Call
     public function request(string $method, string $url, array $headers, ?string $body = null, int $timeout = 0): array
     {
         $headers += $this->extra;
+        $headers = $this->extras?->headers($headers, $this->key) ?? $headers;
         foreach ($headers as $k => $v) {
             // Header chỉ nhận ký tự Latin-1
             $headers[$k] = trim((string) preg_replace('/[^\x20-\x7E]/', '', (string) $v));
         }
-        $res = ($this->http)($method, $url, $headers, $body, $timeout ?: $this->timeout);
+        $res = ($this->http)($method, $url, $headers, $body, $timeout ?: $this->timeout, [], $this->extras);
         if ($res['errno'] !== 0) {
             throw new ApiError($res['errno'] === CURLE_OPERATION_TIMEDOUT ? 504 : 502, 'api_error', $this->hide('Upstream connection error: ' . $res['error']));
         }

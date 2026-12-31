@@ -153,6 +153,12 @@ final class Account
     public function saveWishes(): Reply
     {
         $req = $this->app->req;
+        // Khung Privacy chỉ gửi một tùy chọn, không đụng tới cách nhận thông báo
+        if (array_keys($req->body()) === ['record_ip_log']) {
+            $this->app->members->patchSetting($this->me->id, ['record_ip_log' => $req->bool('record_ip_log')]);
+
+            return Reply::data(null, 'Settings updated');
+        }
         $way = $req->str('notify_type');
         $threshold = $req->body()['quota_warning_threshold'] ?? 0;
         $priority = $req->int('gotify_priority');
@@ -205,7 +211,7 @@ final class Account
             'gotify_token' => $keep('gotify', 'gotify_token'),
             'gotify_priority' => $way !== 'gotify' ? 0 : ($priority < 0 || $priority > 10 ? 5 : $priority)
         ];
-        $switches = $this->me->isAdmin() ? ['quota_warning_enabled', 'upstream_model_update_notify_enabled', 'channel_notify_enabled'] : ['quota_warning_enabled'];
+        $switches = $this->me->isAdmin() ? ['quota_warning_enabled', 'record_ip_log', 'upstream_model_update_notify_enabled', 'channel_notify_enabled'] : ['quota_warning_enabled', 'record_ip_log'];
         foreach ($switches as $name) {
             if (isset($req->body()[$name])) {
                 $patch[$name] = $req->bool($name);

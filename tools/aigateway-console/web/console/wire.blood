@@ -210,6 +210,9 @@ pub struct MailFlow {
 pub struct MailFlowReply { pub success: bool = false, pub code: str = "", pub data: Option<MailFlow> = .None }
 
 @derive(std.Json)
+pub struct KnownReply { pub data: Vec<str> = [] }
+
+@derive(std.Json)
 pub struct ServiceFlow { pub flow_token: str = "", pub authorization_url: str = "" }
 
 @derive(std.Json)
@@ -296,6 +299,9 @@ pub struct ChannelRow {
     pub remark: Option<str> = .None
     pub settings: str = ""
     pub setting: Option<str> = .None
+    pub param_override: Option<str> = .None
+    pub header_override: Option<str> = .None
+    pub status_code_mapping: Option<str> = .None
 }
 
 @derive(std.Json)

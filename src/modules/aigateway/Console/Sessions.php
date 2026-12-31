@@ -29,6 +29,8 @@ final class Sessions
     private string $table;
     /** @var array|null Phiên của yêu cầu đang xử lý */
     public ?array $current = null;
+    /** @var array|null Dòng của token truy cập, mảng rỗng là đã tìm mà không có */
+    private ?array $token = null;
 
     public function __construct(private App $app)
     {
@@ -64,6 +66,9 @@ final class Sessions
      */
     public function member(): ?Member
     {
+        if ($this->app->req->accessToken() !== '') {
+            return $this->byToken();
+        }
         $row = $this->rowOf($this->app->req->bearer());
         if ($row === null or !$this->alive($row)) {
             return null;
@@ -76,6 +81,32 @@ final class Sessions
         $member->role = $row['is_admin'] ? $this->app->members->adminRole($member->id) : Member::ROLE_USER;
 
         return $member;
+    }
+
+    /**
+     * Người dùng của token truy cập. Quyền của token do App::route() xét, ở đây chỉ biết token là của ai
+     */
+    private function byToken(): ?Member
+    {
+        $tokens = new AccessTokens($this->app);
+        $this->token ??= $tokens->find($this->app->req->accessToken()) ?? [];
+        $member = $this->token && !AccessTokens::expired($this->token) ? $this->app->members->find((int) $this->token['userid']) : null;
+        if ($member === null or $member->status !== 1) {
+            return null;
+        }
+        $tokens->touch($this->token);
+        $this->current = ['sid' => 'pat:' . $this->token['id']];
+        $member->role = $this->app->members->adminRole($member->id);
+
+        return $member;
+    }
+
+    /**
+     * Dòng của token truy cập trong yêu cầu, null khi yêu cầu không dùng token có thật
+     */
+    public function token(): ?array
+    {
+        return $this->token ?: null;
     }
 
     /**

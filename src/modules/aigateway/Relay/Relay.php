@@ -89,6 +89,7 @@ final class Relay
         $way = self::speechOf($path);
         $seat = 0;
         try {
+            Load::check($this->core);
             $flight = $this->plan($path, $way, $headers, $raw, $query, $person, $rid);
             if ($flight === null) {
                 return false;
@@ -174,9 +175,10 @@ final class Relay
         if (!in_array($path, ['/v1/messages', '/v1/chat/completions', '/v1/responses', '/v1/embeddings'], true) and self::speechOf($path) !== Ask::GEMINI) {
             return false;
         }
+        [$chat, $rules] = [$path === '/v1/messages' || $path === '/v1/chat/completions', $this->core->options->json('global.chat_completions_to_responses_policy')];
         foreach ($found as $c) {
             // Kênh dạng OpenAI của bản trước chưa chắc có Responses, phần Gateway đổi sang chat cho nó
-            if (!$c->isPlain() or ($path === '/v1/responses' and (!$c->speaksOpenai() or ($c->legacy['provider'] ?? '') === 'openai_compat'))) {
+            if (!$c->isPlain() or ($chat && $c->wantsResponses($model, $rules)) or ($path === '/v1/responses' and (!$c->speaksOpenai() or ($c->legacy['provider'] ?? '') === 'openai_compat'))) {
                 return true;
             }
         }
@@ -288,6 +290,7 @@ final class Relay
         [$flight->username, $flight->ownGroup, $flight->stream, $flight->beta] = [$user->username, $user->group, $stream, $headers['anthropic-beta'] ?? ''];
         $flight->voice = new Voice($way, $stream, $model, time(), 'chatcmpl-' . $rid, Field::bool(Field::get($body, 'stream_options'), 'include_usage'));
         [$flight->rest, $flight->later, $flight->tries, $flight->retryOn, $flight->session] = [$options, $later, 1 + $core->options->int('RetryTimes'), $core->options->get('AutomaticRetryStatusCodes'), $tie->hash];
+        $flight->asked = $headers;
         $flight->savers = strtolower($headers['x-aigw-token-saver'] ?? $headers['x-9router-token-saver'] ?? '') !== 'off';
 
         return $flight;

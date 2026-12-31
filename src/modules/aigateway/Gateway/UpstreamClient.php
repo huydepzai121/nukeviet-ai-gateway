@@ -14,6 +14,9 @@ if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
 }
 
+use NukeViet\Module\aigateway\Relay\Extras;
+use NukeViet\Module\aigateway\Relay\Pool;
+
 /**
  * Gọi upstream bằng cURL, đọc dữ liệu theo luồng
  */
@@ -26,7 +29,7 @@ class UpstreamClient
      * @param callable $onData function(string $chunk): bool, trả false để ngắt kết nối (client đã thoát)
      * @return array status, headers, body (khi lỗi hoặc không stream), errno, error
      */
-    public static function send(string $url, array $headers, string $body, int $timeout, ?callable $onData = null): array
+    public static function send(string $url, array $headers, string $body, int $timeout, ?callable $onData = null, ?Extras $extras = null): array
     {
         $result = ['status' => 0, 'headers' => [], 'body' => '', 'errno' => 0, 'error' => '', 'aborted' => false];
         $ch = curl_init($url);
@@ -75,9 +78,9 @@ class UpstreamClient
                 return $len;
             }
         ]);
-        curl_exec($ch);
-        $result['errno'] = curl_errno($ch);
-        $result['error'] = curl_error($ch);
+        $extras?->tune($ch);
+        $result['errno'] = Pool::exec($ch);
+        $result['error'] = $result['errno'] ? (curl_error($ch) ?: (string) curl_strerror($result['errno'])) : '';
         if (!$result['status']) {
             $result['status'] = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         }
@@ -85,6 +88,7 @@ class UpstreamClient
         if ($result['aborted']) {
             $result['errno'] = 0;
         }
+        $result['status'] = $extras?->code($result['status']) ?? $result['status'];
 
         return $result;
     }
@@ -96,7 +100,7 @@ class UpstreamClient
      * @param array $pin Tên miền gắn sẵn IP theo dạng CURLOPT_RESOLVE
      * @return array status, headers, body, errno, error
      */
-    public static function request(string $method, string $url, array $headers, ?string $body, int $timeout, array $pin = []): array
+    public static function request(string $method, string $url, array $headers, ?string $body, int $timeout, array $pin = [], ?Extras $extras = null): array
     {
         $h = ['Expect:'];
         foreach ($headers as $k => $v) {
@@ -128,8 +132,10 @@ class UpstreamClient
         ]);
         $body !== null && curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
         $pin && curl_setopt($ch, CURLOPT_RESOLVE, $pin);
+        $extras?->tune($ch);
         $out = curl_exec($ch);
-        $res = ['status' => (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE), 'headers' => $seen, 'body' => (string) $out, 'errno' => curl_errno($ch), 'error' => curl_error($ch)];
+        $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        $res = ['status' => $extras?->code($status) ?? $status, 'headers' => $seen, 'body' => (string) $out, 'errno' => curl_errno($ch), 'error' => curl_error($ch)];
         curl_close($ch);
 
         return $res;
@@ -168,8 +174,9 @@ class UpstreamClient
                 CURLOPT_FOLLOWLOCATION => false,
                 CURLOPT_ENCODING => ''
             ]);
+            ($prep['extras'] ?? null)?->tune($ch);
             curl_multi_add_handle($mh, $ch);
-            $active[spl_object_id($ch)] = [$seat, $ch];
+            $active[spl_object_id($ch)] = [$seat, $ch, $prep['extras'] ?? null];
         };
         foreach ($seats as $seat) {
             $start($seat);
@@ -179,10 +186,11 @@ class UpstreamClient
             curl_multi_exec($mh, $running);
             while ($info = curl_multi_info_read($mh)) {
                 $ch = $info['handle'];
-                [$seat] = $active[spl_object_id($ch)];
+                [$seat, , $extras] = $active[spl_object_id($ch)];
+                $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
                 unset($active[spl_object_id($ch)]);
                 $state = $done($seat, [
-                    'status' => (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE),
+                    'status' => $extras?->code($status) ?? $status,
                     'body' => (string) curl_multi_getcontent($ch),
                     'errno' => (int) $info['result'],
                     'error' => curl_error($ch)

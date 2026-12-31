@@ -299,6 +299,7 @@ class OptionDefaults
         'kept.chase' => '0',
         'kept.everywhere' => '',
         'kept.host' => '',
+        'kept.mail_stand_in' => '',
         'kept.model_notice' => '',
         'kept.node' => '',
         'kept.node_named' => '',

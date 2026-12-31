@@ -85,10 +85,14 @@ class Router
         $now = time();
         $ready = [];
         $cooling = [];
+        $rules = $this->core->options->json('global.chat_completions_to_responses_policy');
         foreach ($this->core->channels->serving($model, $this->groupOf($model)) as $channel) {
             $row = ProviderCatalog::adapt($this->seat($channel, $model), $clientFormat);
             if ($row === null) {
                 continue;
+            }
+            if ($row['api_format'] === 'openai' and in_array($clientFormat, ['openai', 'anthropic'], true) and $channel->wantsResponses($model, $rules)) {
+                $row['api_format'] = 'responses';
             }
             $row['_cooling'] = false;
             if ((int) $row['max_concurrency'] > 0 and $this->inflight((int) $row['id'], (int) $row['timeout']) >= (int) $row['max_concurrency']) {

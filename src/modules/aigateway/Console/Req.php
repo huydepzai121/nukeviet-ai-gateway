@@ -44,6 +44,14 @@ final class Req
         return preg_match('/^Bearer\s+([A-Za-z0-9.]{32,160})$/', $value, $m) ? $m[1] : '';
     }
 
+    /**
+     * Token truy cập mà người dùng tạo cho script, khác với mã truy cập của phiên đăng nhập
+     */
+    public function accessToken(): string
+    {
+        return preg_match('/^Bearer\s+(nap_[A-Za-z0-9]{43})$/', $this->header('Authorization'), $m) ? $m[1] : '';
+    }
+
     public function query(string $name, string $default = ''): string
     {
         return $this->request->get_string($name, 'get', $default, false, false);

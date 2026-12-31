@@ -23,6 +23,8 @@ class Override
 
     /** @var array<string, string> Header đã đặt, tên viết thường */
     private array $heads = [];
+    /** @var array<string, string> Header của người gọi, chỉ luật của kênh được xem */
+    private array $asked = [];
 
     private function __construct(private Tree $doc, private Tree $about)
     {
@@ -51,6 +53,22 @@ class Override
         }
 
         return '{"body":' . $o->doc->write() . ($heads === '' ? '' : ',"headers":{"set":{' . $heads . '}}') . '}';
+    }
+
+    /**
+     * Luật của một kênh. Khác với plugin, luật này đọc và chuyển tiếp được header của người gọi, và chọn được mã lỗi
+     *
+     * @param array<string, string> $asked Header của người gọi, tên viết thường
+     * @return array{body: string, heads: array<string, string>, refused: array{0: string, 1: string, 2: int}|null}
+     */
+    public static function ofChannel(string $body, string $rules, string $about, array $asked): array
+    {
+        $o = new self(Tree::read($body), Tree::read($about));
+        $o->asked = array_filter(array_map('trim', $asked), 'strlen');
+        $o->about->v['request_headers'] = new Tree(Tree::DICT, array_map(Tree::ofText(...), $o->asked));
+        $no = $o->all(Tree::read($rules));
+
+        return ['body' => $no ? $body : $o->doc->write(), 'heads' => $o->heads, 'refused' => $no];
     }
 
     private static function kind(?Tree $n): string
@@ -307,6 +325,39 @@ class Override
         $this->putHead($name, implode(',', array_unique($out)));
     }
 
+    /**
+     * Tên các header mà pass_headers kể ra, viết thường
+     *
+     * @return string[]
+     */
+    private static function passed(Tree $v): array
+    {
+        self::checkPassed($v);
+        $names = [];
+        if ($v->shape === Tree::LEAF) {
+            $t = trim($v->shown());
+            if ($t[0] === '[' or $t[0] === '{') {
+                try {
+                    return self::passed(Tree::read($t));
+                } catch (Unfit) {
+                    // Không phải JSON thì là danh sách cách nhau bằng dấu phẩy
+                }
+            }
+            $names = explode(',', $t);
+        } elseif ($v->shape === Tree::LIST) {
+            $names = array_map(fn (Tree $x) => $x->shown(), $v->v);
+        } else {
+            foreach (['headers', 'names'] as $key) {
+                if ($x = $v->member($key)) {
+                    return self::passed($x);
+                }
+            }
+            $x = $v->member('header') and $names = [$x->shown()];
+        }
+
+        return array_values(array_unique(array_filter(array_map(fn ($n) => trim(strtolower($n)), $names), 'strlen')));
+    }
+
     private static function checkPassed(Tree $v): void
     {
         if ($v->shape === Tree::LEAF) {
@@ -530,7 +581,7 @@ class Override
     }
 
     /**
-     * @return array{0: string, 1: string}
+     * @return array{0: string, 1: string, 2: int} Mã, lời nhắn, mã trạng thái
      */
     private static function refusal(Tree $v): array
     {
@@ -538,6 +589,7 @@ class Override
             throw new Unfit('return_error value is required');
         }
         $code = 'invalid_request';
+        $status = 400;
         if ($v->isText()) {
             $message = trim($v->shown());
         } elseif ($v->shape === Tree::DICT) {
@@ -551,6 +603,7 @@ class Override
                     if ((float) $s->raw < 100 or (float) $s->raw > 511) {
                         throw new Unfit('return_error status code out of range: ' . $s->raw);
                     }
+                    $status = (int) $s->raw;
                     break;
                 }
             }
@@ -558,13 +611,13 @@ class Override
             throw new Unfit('return_error value must be string or object');
         }
 
-        return $message === '' ? throw new Unfit('return_error message is required') : [$code, $message];
+        return $message === '' ? throw new Unfit('return_error message is required') : [$code, $message, $status];
     }
 
     /**
      * Chạy lần lượt từng luật, trả về [mã, lời nhắn] khi một luật từ chối yêu cầu
      *
-     * @return array{0: string, 1: string}|null
+     * @return array{0: string, 1: string, 2: int}|null
      */
     private function all(Tree $rules): ?array
     {
@@ -655,8 +708,9 @@ class Override
                 if ($a === '' or $b === '') {
                     throw new Unfit('operation ' . $mode . ' failed: ' . $mode . ' from/to is required');
                 }
-                if (isset($this->heads[$a])) {
-                    $this->setHead($b, Tree::ofText($this->heads[$a]), $op->yes('keep_origin'));
+                $t = $this->heads[$a] ?? $this->asked[$a] ?? '';
+                if ($t !== '') {
+                    $this->setHead($b, Tree::ofText($t), $op->yes('keep_origin'));
                     if ($mode === 'move_header' and $a !== $b) {
                         unset($this->heads[$a]);
                     }
@@ -664,8 +718,11 @@ class Override
 
                 return;
             case 'pass_headers':
-                // Plugin không được xem header của người gọi nên không có gì để chuyển tiếp
-                self::checkPassed($v);
+                // Plugin không được xem header của người gọi nên với nó không có gì để chuyển tiếp
+                foreach (self::passed($v) as $n) {
+                    $t = $this->heads[$n] ?? $this->asked[$n] ?? '';
+                    $t === '' || $this->setHead($n, Tree::ofText($t), $op->yes('keep_origin'));
+                }
 
                 return;
             case 'sync_fields':
@@ -673,7 +730,8 @@ class Override
                 $got = [];
                 foreach ($sides as $i => [$inHead, $key]) {
                     if ($inHead) {
-                        $t = $this->heads[trim(strtolower($key))] ?? '';
+                        $n = trim(strtolower($key));
+                        $t = $this->heads[$n] ?? $this->asked[$n] ?? '';
                         $got[$i] = $t === '' ? null : Tree::ofText($t);
                     } else {
                         $x = $this->doc->dig(self::fromEnd($this->doc, $key));

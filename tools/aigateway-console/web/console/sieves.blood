@@ -741,17 +741,6 @@ priv fn sieve_setting(s: State, at: SvAt, mut v: web.View<Msg>) {
                     v.text(s.sv_title(f))
                     sieve_star(f.needed, mut v)
                 }
-                if d.plugin == "param-override" && f.name == "override" {
-                    v.button { v =>
-                        v.class(BTN_SMALL)
-                        v.attr("type", "button")
-                        v.attr("data-slot", "button")
-                        v.disabled(d.keeping)
-                        v.on_click(.Unavailable)
-                        icon(mut v, "wand-sparkles", "24", "")
-                        v.text("Visual edit")
-                    }
-                }
             }
             if !about.is_empty() {
                 v.p { v =>

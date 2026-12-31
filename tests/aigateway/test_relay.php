@@ -97,6 +97,20 @@ $told = function (string $name): string {
 foreach (['gpt-5-high' => 'gpt-5 high', 'o3-low' => 'o3 low', 'openai/gpt-5.1-none' => 'openai/gpt-5.1 none', 'claude-opus-4-6-thinking' => 'claude-opus-4-6 high', 'gemini-2.5-pro-thinking-1024' => 'gemini-2.5-pro low', 'gemini-2.5-flash-nothinking' => 'gemini-2.5-flash none', 'gpt-5' => '', 'qwen-max' => '', 'claude-x-thinking-more' => ''] as $name => $want) {
     same('tên ' . $name, $told($name), $want);
 }
+foreach (['deepseek-v4-pro-none' => 'deepseek-v4-pro none', 'deepseek-flash-max' => 'deepseek-flash max', 'deepseek-chat-low' => ''] as $name => $want) {
+    same('tên ' . $name, $told($name), $want);
+}
+$options = (new ReflectionClass(\NukeViet\Module\aigateway\Console\Options::class))->newInstanceWithoutConstructor();
+(new ReflectionProperty($options, 'rows'))->setValue($options, ['global.thinking_model_blacklist' => '["kimi-k2-thinking","re:^raw/.+$","re:["]', 'claude.thinking_adapter_enabled' => 'true', 'gemini.thinking_adapter_enabled' => 'true']);
+$names = new \NukeViet\Module\aigateway\Relay\Names($options);
+$told = function (string $name) use ($names): string {
+    $s = $names->split($name);
+
+    return $s ? $s[0] . ' ' . $s[1]->asEffort() : '';
+};
+foreach (['gpt-4o@effort:high' => 'gpt-4o high', 'gpt-5-low@effort:HIGH' => 'gpt-5 high', 'qwen-max@thinking:off' => 'qwen-max none', 'claude-opus-4-6@thinking:2048' => 'claude-opus-4-6 medium', 'glm-5@effort:low@thinking:on' => 'glm-5 low', 'gpt-4o@effort:none@thinking:on' => 'gpt-4o high', 'gpt-4o@effort:abc' => '', 'claude-x@20250101' => '', 'kimi-k2-thinking@effort:high' => 'kimi-k2-thinking high', 'raw/gpt-5-high' => '', 'gpt-5-high' => 'gpt-5 high'] as $name => $want) {
+    same('tên ' . $name, $told($name), $want);
+}
 same('tắt bộ đọc tên Claude', Intent::splitName('claude-opus-4-6-thinking', false, true), null);
 
 $claude = fn (string $m, Intent $i, int $most = 8192, bool $chosen = true) => ClaudeWords::thought($m, $i, $most, $chosen, 0.8);

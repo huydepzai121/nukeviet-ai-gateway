@@ -218,6 +218,10 @@ pub fn draw_layers(s: State, mut v: web.View<Msg>) {
         .PancakeBare => draw_pancake_bare(s, mut v),
         .KeyOff => plain_confirm("Remove Passkey?", "Removing Passkey will require you to sign in with your password next time. You can re-register anytime.", "Remove", s.busy, mut v),
         .ResetKey(id) => draw_reset_key(s, id, mut v),
+        .PatForm => draw_pat_form(s, mut v),
+        .PatShow => draw_pat_show(s, mut v),
+        .PatDrop(_) => confirm_dialog(s, "Revoke", "Revoke this access token? Scripts using it stop working immediately.", "Revoke", mut v),
+        .LeaveSite => draw_leave(s, mut v),
         .Orders => draw_orders(s, mut v),
         .Transfer => draw_transfer(s, mut v),
         .CcSwitch => draw_cc_switch(s, mut v),
@@ -241,6 +245,7 @@ pub fn draw_layers(s: State, mut v: web.View<Msg>) {
             .SideChat => draw_side_chats(s, mut v),
             .CcModel(i) => draw_cc_models(s, i, mut v),
             .KeyRow(id) => draw_key_menu(s, id, mut v),
+            .PatRow(id) => draw_pat_menu(s, id, mut v),
             .Addresses => draw_addresses(s, mut v),
             .KeyStatus => draw_key_statuses(s, mut v),
             .ChannelRow(id) => draw_channel_menu(s, id, mut v),
@@ -361,7 +366,7 @@ priv fn draw_header(s: State, mut v: web.View<Msg>) {
                     v.attr("data-slot", "dialog-trigger")
                     v.attr("aria-label", "System updates, current version: v0.1.0-blood")
                     v.attr("title", "System updates, current version: v0.1.0-blood")
-                    v.on_click(.Unavailable)
+                    v.on_click(.Go(.About))
                     icon(mut v, "info", "24", "@min-[22rem]/system-brand:hidden")
                     leaf(mut v, "span", VERSION_TEXT, "v0.1.0-blood")
                 }

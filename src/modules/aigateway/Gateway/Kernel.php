@@ -35,6 +35,7 @@ use NukeViet\Module\aigateway\Relay\Price;
 use NukeViet\Module\aigateway\Relay\Refused;
 use NukeViet\Module\aigateway\Relay\Relay;
 use NukeViet\Module\aigateway\Relay\Token;
+use NukeViet\Module\aigateway\Relay\Violation;
 use NukeViet\Module\aigateway\Shared\Billing;
 use NukeViet\Module\aigateway\Shared\Combos;
 use NukeViet\Module\aigateway\Shared\Keys;
@@ -190,7 +191,7 @@ class Kernel
             if (empty($this->config['gateway_enabled'])) {
                 throw new ApiError(503, 'overloaded_error', 'The gateway is temporarily disabled');
             }
-            if (preg_match('#^(models|messages|chat|completions|responses|embeddings|moderations|systemone|images|audio|videos|video|tasks|search|web|api)(/|$)#', $path)) {
+            if (preg_match('#^(models|messages|chat|completions|responses|embeddings|moderations|systemone|images|audio|videos|video|tasks|search|web|api|dashboard)(/|$)#', $path)) {
                 $path = 'v1/' . $path;
             }
             $this->path = '/' . $path;
@@ -403,8 +404,9 @@ class Kernel
                 continue;
             }
             [$url, $headers] = $this->anthropicTarget($up, false);
+            $headers = $this->headed($headers, [[], []], $up);
             $url = preg_replace('#/messages$#', '/messages/count_tokens', $url);
-            $res = UpstreamClient::send($url, $headers, Json::patchRaw($raw, ['model' => $up['upstream_model']], ['stream']), 30);
+            $res = UpstreamClient::send($url, $headers, Json::patchRaw($raw, ['model' => $up['upstream_model']], ['stream']), 30, null, $up['extras'] ?? null);
             if ($res['status'] === 200) {
                 $this->out->json(200, $res['body']);
 
@@ -596,13 +598,14 @@ class Kernel
     /**
      * Cho các plugin xét phần sắp gửi tới một upstream, rồi nghe câu trả lời của nó
      *
-     * @return array{0: string, 1: array} Thân yêu cầu, và các header cần đặt hoặc bỏ
+     * @return array{0: string, 1: array{0: array, 1: array}} Thân yêu cầu, và các header cần đặt hoặc bỏ: theo ý chung của site, rồi theo ý riêng của kênh
      * @throws Stopped
      */
     private function siftOut(string $body, string $upFormat, array $up, bool $stream): array
     {
-        if (!$this->sieves?->all) {
-            return [$body, []];
+        $extras = $up['extras'] ?? null;
+        if (!$this->sieves?->all and $extras === null) {
+            return [$body, [[], []]];
         }
         $channel = $this->core->channels->find((int) $up['id']);
         $ask = $this->siftOf('ingress', ['anthropic' => Ask::CLAUDE, 'responses' => 'openai_responses', 'embedding' => 'embedding'][$upFormat] ?? 'openai', $body);
@@ -612,14 +615,37 @@ class Kernel
         }
         foreach (['ingress', 'outbound', 'egress'] as $stage) {
             [$ask->stage, $ask->late] = [$stage, $stage === 'ingress'];
-            $this->sieves->run($ask);
+            $this->sieves?->run($ask);
         }
-        [$body, $heads] = [$ask->body, $ask->heads];
+        [$body, $heads] = [$ask->body, [$ask->heads, []]];
+        if ($extras !== null and !$extras->untouched) {
+            $extras->asked = $this->headers;
+            [$body, $heads[1]] = $extras->override($ask);
+        }
+        if (!$this->sieves?->all) {
+            return [$body, $heads];
+        }
         $ear = clone $ask;
         [$ear->stage, $ear->format, $ear->heads] = ['reply', $this->sifting['format'], []];
         $this->sifting['format'] === 'embedding' || $this->sieves->listen($ear, $stream);
 
         return [$body, $heads];
+    }
+
+    /**
+     * Header gửi upstream, sau khi site rồi tới kênh sửa
+     *
+     * @param array{0: array, 1: array} $heads Như siftOut() trả
+     */
+    private function headed(array $headers, array $heads, array $up): array
+    {
+        $headers = self::patched($headers, $heads[0]);
+        if (isset($up['extras'])) {
+            $up['extras']->asked = $this->headers;
+            $headers = $up['extras']->headers($headers, $this->secret((string) $up['api_key']));
+        }
+
+        return self::patched($headers, $heads[1]);
     }
 
     /**
@@ -694,7 +720,10 @@ class Kernel
                 $usage[$k] += $v;
             }
         }
-        $quota = $cost > 0 ? max((int) round($cost * Price::QUOTA_PER_UNIT), 1) : 0;
+        // Luồng tắt mà không nói gì, và kênh được đặt không tính tiền những lần như vậy
+        $mute = $stream && empty($result['ttft']) && $usage['output'] <= 0 && (($result['upstream'] ?? $this->lastUpstream)['extras'] ?? null)?->freeEmpty;
+        $quota = $cost > 0 && !$mute ? max((int) round($cost * Price::QUOTA_PER_UNIT), 1) : 0;
+        $fine = !$result['ok'] && Violation::in((string) ($result['message'] ?? ''));
         $up = $result['upstream'] ?? $this->lastUpstream;
         $name = (string) ($result['model'] ?? $model);
         $group = $this->router->groupOf($name);
@@ -706,30 +735,34 @@ class Kernel
         $channel = (int) ($up['id'] ?? 0);
         $prompt = (int) ($usage['input'] + $usage['cache_read'] + $usage['cache_write']);
         $special = $core->groups->special($own, $group);
+        $rate = $special ?? $core->groups->factor($group);
+        $fine && $quota = Violation::fee($core, $rate);
         $hold = $this->hold;
         [$forAdmin, $forOwner] = $this->sieves?->logFields() ?? [[], []];
         $other = fn (int $moved) => [
             'admin_info' => ['usage_billing_path' => 'upstream', 'use_channel' => $channel ? [(string) $channel] : []] + $forAdmin
         ] + $forOwner + ($up !== null && $up['api_format'] === 'anthropic' ? ['claude' => true] : []) + $hold->about($moved) + [
             'cache_ratio' => $price->cache, 'cache_tokens' => (int) $usage['cache_read'], 'completion_ratio' => $price->completion, 'frt' => $first >= 0 ? $first : -1000,
-            'group_ratio' => $special ?? $core->groups->factor($group), 'model_price' => $price->perCall, 'model_ratio' => $price->model, 'request_path' => $this->path, 'user_group_ratio' => $special ?? -1
+            'group_ratio' => $rate, 'model_price' => $price->perCall, 'model_ratio' => $price->model, 'request_path' => $this->path, 'user_group_ratio' => $special ?? -1
         ] + Books::cacheFacts(new \NukeViet\Module\aigateway\Relay\Usage($prompt, 0, 0, (int) $usage['cache_write']), $price, true) + array_filter(['combo' => $isCombo ? $model : '', 'units' => $usage['units'], 'endpoint' => $endpoint])
             + (in_array($up['upstream_model'] ?? '', ['', $name], true) ? [] : ['is_model_mapped' => true, 'upstream_model_name' => $up['upstream_model']]);
         $moved = 0;
-        $core->sql->atomic(function () use ($core, $key, $quota, $ok, $channel, $name, $usage, $prompt, $took, $stream, $group, $other, $hold, $statusCode, $result, &$moved) {
+        $core->sql->atomic(function () use ($core, $key, $quota, $ok, $fine, $rate, $channel, $name, $usage, $prompt, $took, $stream, $group, $other, $hold, $statusCode, $result, &$moved) {
             $moved = $core->funds->settle($hold, (int) $key['userid'], (int) $key['id'], $quota, $this->rid, $ok ? 1 : 0);
             $this->hold = null;
             if ($ok) {
                 $core->sql->exec('UPDATE ' . $this->table . '_relay_hits SET ok=1 WHERE userid=? AND ok=0 ORDER BY id DESC LIMIT 1', [(int) $key['userid']]);
-                $core->sql->exec('UPDATE ' . $this->table . '_channels SET used_quota=used_quota+? WHERE id=?', [$quota, $channel]);
             }
+            $quota > 0 && $core->sql->exec('UPDATE ' . $this->table . '_channels SET used_quota=used_quota+? WHERE id=?', [$quota, $channel]);
             if (!$ok or $core->options->on('LogConsumeEnabled')) {
-                $core->books->write([
+                $row = [
                     'userid' => (int) $key['userid'], 'type' => $ok ? Books::CONSUME : Books::ERROR, 'content' => $ok ? '' : mb_substr('status_code=' . $statusCode . ', ' . $result['message'], 0, 1000),
-                    'username' => $key['user']->username, 'token_name' => $key['token']->name, 'model_name' => $name, 'quota' => $quota, 'prompt_tokens' => $prompt,
+                    'username' => $key['user']->username, 'token_name' => $key['token']->name, 'model_name' => $name, 'quota' => $fine ? 0 : $quota, 'prompt_tokens' => $prompt,
                     'completion_tokens' => (int) $usage['output'], 'use_time' => intdiv($took, 1000), 'is_stream' => $stream, 'channel_id' => $channel, 'token_id' => (int) $key['id'],
                     'grp' => $group, 'ip' => $core->ip, 'request_id' => $this->rid, 'other' => $other($moved)
-                ]);
+                ];
+                $core->books->write($row);
+                $fine && $quota > 0 && Violation::note($core, $row, $quota, $rate);
             }
         });
         $this->billing->settleIfDue((int) $key['userid']);
@@ -767,7 +800,8 @@ class Kernel
     {
         [$base, $headers] = $this->openaiTarget($up);
         [$url, $name] = SystemOne::target($base, (string) $up['upstream_model']);
-        $res = UpstreamClient::send($url, $headers, Json::patchRaw($raw, ['model' => $name]), $timeout);
+        $headers = $this->headed($headers, [[], []], $up);
+        $res = UpstreamClient::send($url, $headers, Json::patchRaw($raw, ['model' => $name]), $timeout, null, $up['extras'] ?? null);
         if ($res['errno'] !== 0 or $res['status'] < 200 or $res['status'] >= 300) {
             return $this->failure($res);
         }
@@ -865,8 +899,8 @@ class Kernel
             [$base, $headers] = $this->openaiTarget($up);
             $prep = Embeddings::request($up, $base, $headers, $req);
             [$prep['body'], $heads] = $this->siftOut($prep['body'], 'embedding', $up, false);
-            $prep['headers'] = self::patched($prep['headers'], $heads);
-            $res = UpstreamClient::send($prep['url'], $prep['headers'], $prep['body'], max(30, (int) $up['timeout']));
+            $prep['headers'] = $this->headed($prep['headers'], $heads, $up);
+            $res = UpstreamClient::send($prep['url'], $prep['headers'], $prep['body'], max(30, (int) $up['timeout']), null, $up['extras'] ?? null);
             if ($res['errno'] !== 0 or $res['status'] < 200 or $res['status'] >= 300) {
                 return $this->failure($res);
             }
@@ -1119,11 +1153,13 @@ class Kernel
     public function probe(Channel $c, string $model, string $format): string
     {
         $req = ['model' => $model] + ($format === 'responses' ? ['input' => 'hi'] : ['max_tokens' => 16, 'messages' => [['role' => 'user', 'content' => 'hi']]]);
+        // Không có ai đứng sau lượt thử, plugin và luật của kênh vẫn chạy như thường
+        $this->sifting = ['key' => ['userid' => 0, 'user' => (object) ['username' => ''], 'token' => new Token()], 'model' => $model, 'format' => $format, 'stream' => false];
         try {
             $prep = $this->buildRequest($format, $req, Json::encode($req), $this->router->seat($c, $model), false);
             $prep['timeout'] = 90;
             $res = $this->runPlain($format, $prep, $model, new Usage());
-        } catch (ApiError $e) {
+        } catch (ApiError | Stopped $e) {
             return $e->getMessage();
         }
 
@@ -1265,9 +1301,13 @@ class Kernel
             $body = Json::encode($arr);
         }
         $off = $this->headers['x-aigw-token-saver'] ?? ($this->headers['x-9router-token-saver'] ?? '');
-        $body = TokenSaver::apply($body, $upFormat, $this->config, strtolower($off) !== 'off');
         $timeout = max(30, (int) $up['timeout']);
-        if ($entry !== null or $this->thinking !== null) {
+        $extras = $up['extras'] ?? null;
+        $untouched = $extras !== null && $extras->untouched && $clientFormat === $upFormat;
+        if ($untouched) {
+            // Kênh nhận nguyên thân yêu cầu, chỉ đổi tên model
+            $body = Json::patchRaw($raw, ['model' => $upModel]);
+        } elseif ($entry !== null or $this->thinking !== null) {
             $body = ProviderRules::apply($body, $upFormat, $up, (string) ($up['client_model'] ?? $upModel), Thinking::intent($req, $this->thinking), $stream);
         }
         if (!$stream and !empty($entry['force_stream']) and $upFormat === 'openai') {
@@ -1275,14 +1315,21 @@ class Kernel
             $body = Json::patchRaw($body, ['stream' => true, 'stream_options' => ['include_usage' => true]]);
         }
 
+        if (!$untouched) {
+            $body = TokenSaver::apply($body, $upFormat, $this->config, strtolower($off) !== 'off');
+            $body = $extras?->prompted($body, ['anthropic' => Ask::CLAUDE, 'responses' => 'openai_responses'][$upFormat] ?? 'openai') ?? $body;
+        }
         [$body, $heads] = $this->siftOut($body, $upFormat, $up, $stream);
         if ($provider === 'bedrock') {
-            return $this->bedrockRequest($up, $body, $stream, $timeout) + ['names' => $names];
+            $prep = $this->bedrockRequest($up, $body, $stream, $timeout) + ['names' => $names, 'extras' => $extras];
+            $prep['headers'] = $this->headed($prep['headers'], $heads, $up);
+
+            return $prep;
         }
         if ($upFormat === 'anthropic') {
             [$url, $headers] = $this->anthropicTarget($up, $stream);
 
-            return ['url' => $url, 'headers' => self::patched($headers, $heads), 'body' => $body, 'format' => 'anthropic', 'transport' => 'sse', 'timeout' => $timeout, 'names' => $names];
+            return ['url' => $url, 'headers' => $this->headed($headers, $heads, $up), 'body' => $body, 'format' => 'anthropic', 'transport' => 'sse', 'timeout' => $timeout, 'names' => $names, 'extras' => $extras];
         }
 
         if ($provider === 'gemini' or $google) {
@@ -1304,7 +1351,8 @@ class Kernel
 
         return [
             'url' => $url,
-            'headers' => self::patched($headers, $heads),
+            'headers' => $this->headed($headers, $heads, $up),
+            'extras' => $extras,
             'lift' => !empty($entry['quirks']['reasoningAliasFields']),
             'names' => $names,
             'body' => $body,
@@ -1364,7 +1412,7 @@ class Kernel
      */
     private function runPlain(string $clientFormat, array $prep, string $model, Usage $usage): array
     {
-        return $this->readPlain($clientFormat, $prep, $model, $usage, UpstreamClient::send($prep['url'], $prep['headers'], $prep['body'], $prep['timeout']));
+        return $this->readPlain($clientFormat, $prep, $model, $usage, UpstreamClient::send($prep['url'], $prep['headers'], $prep['body'], $prep['timeout'], null, $prep['extras'] ?? null));
     }
 
     /**
@@ -1597,7 +1645,7 @@ class Kernel
             return !$out->aborted;
         };
 
-        $res = UpstreamClient::send($prep['url'], $prep['headers'], $prep['body'], $prep['timeout'], $onData);
+        $res = UpstreamClient::send($prep['url'], $prep['headers'], $prep['body'], $prep['timeout'], $onData, $prep['extras'] ?? null);
 
         if ($state['early'] !== null) {
             return ['ok' => false, 'status' => $state['early']['status'], 'errno' => 0, 'type' => self::errorType($state['early']['status']), 'message' => $state['early']['message']];

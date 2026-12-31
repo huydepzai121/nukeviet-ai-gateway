@@ -192,6 +192,8 @@ final class TwoStep
             $this->app->sql->exec('DELETE FROM ' . $this->app->users . '_backupcodes WHERE userid=?', [$member->id]);
             $this->endOtherWaysIn($member->id, $sid);
         });
+        // Lần khóa vì nhập sai nhiều là của khóa cũ
+        Guard::strict()->reset(LoginTracker::getScopeKey('tfa', $member->id));
         self::tell($member, Tpl2Step::DEACTIVATE_2STEP);
         nv_insert_logs(NV_LANG_DATA, NV_2STEP_VERIFICATION_MODULE, 'log_deactive_2step', '', $member->id);
     }

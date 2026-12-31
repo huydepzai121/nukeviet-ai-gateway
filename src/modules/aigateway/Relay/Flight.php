@@ -51,6 +51,8 @@ final class Flight
     public Hold $hold;
     public Voice $voice;
     public bool $savers = true;
+    /** @var array<string, string> Header của bên gọi, tên viết thường */
+    public array $asked = [];
     /** Các plugin xét yêu cầu và câu trả lời, null khi site không dùng */
     public ?Sieves $sieves = null;
 
@@ -103,7 +105,8 @@ final class Flight
         }
         $o = $this->core->options;
         $model = $c->mapped($this->model, $this->core->names);
-        $asSent = $this->token->id > 0 && $to === $this->way && $o->on('global.pass_through_request_enabled');
+        $c->extras()->asked = $this->asked;
+        $asSent = $this->token->id > 0 && $to === $this->way && ($o->on('global.pass_through_request_enabled') || $c->extras()->untouched);
         $manner = Bodies::manner($this->core, $to, $model, $this->stream);
         $manner->router = $c->type === Channel::OPENROUTER;
         // Kênh biết model bằng tên khác thì tên mà bên gọi dùng cũng tính
@@ -116,7 +119,7 @@ final class Flight
             $manner->think->named = true;
         }
         $problem = '';
-        $seal = fn (Call $call) => $this->sifted($this->dressed($call, $c, $to, $asSent), $c, $manner->model, $to);
+        $seal = fn (Call $call) => $this->sifted($this->dressed($call, $c, $to, $asSent), $c, $manner->model, $to, $asSent);
         if ($to === Ask::OPENAI and $this->way === Ask::OPENAI) {
             if ($asSent) {
                 $text = $this->raw;
@@ -204,6 +207,9 @@ final class Flight
             $call->body = Modality::strip($call->body, $format, $c->mapped($this->model, $this->core->names))[1] ?? $call->body;
             $call->body = TokenSaver::apply($call->body, $format, $this->core->config, $this->savers);
         }
+        if (!$asSent) {
+            $call->body = $c->extras()->prompted($call->body, self::format($to, $to === $this->way ? $this->path : ''));
+        }
 
         return $call;
     }
@@ -253,19 +259,25 @@ final class Flight
      *
      * @throws Stopped
      */
-    private function sifted(Call $call, Channel $c, string $model, string $to): Call
+    private function sifted(Call $call, Channel $c, string $model, string $to, bool $asSent): Call
     {
-        if (!$this->sieves?->all) {
-            return $call;
-        }
         $ask = $this->sift($c, $model, 'ingress', self::format($to, $to === $this->way ? $this->path : ''), $call->body);
         foreach (['ingress', 'outbound', 'egress'] as $stage) {
             [$ask->stage, $ask->late] = [$stage, $stage === 'ingress'];
-            $this->sieves->run($ask);
+            $this->sieves?->run($ask);
         }
+        $put = function (array $heads) use ($call) {
+            foreach ($heads as [$name, $value]) {
+                $value === null ? $call->without($name) : $call->without($name)->with($name, $value);
+            }
+        };
         $call->body = $ask->body;
-        foreach ($ask->heads as [$name, $value]) {
-            $value === null ? $call->without($name) : $call->without($name)->with($name, $value);
+        $put($ask->heads);
+        // Ý của riêng kênh đặt sau, nên thắng ý chung của site
+        $call->via($c);
+        if (!$asSent) {
+            [$call->body, $heads] = $c->extras()->override($ask);
+            $put($heads);
         }
 
         return $call;
@@ -339,6 +351,11 @@ final class Flight
                 return '';
             }
             [$failed, $group, $status, $reply] = [$this->channel, $this->group, $this->status, $this->kept];
+            if (Violation::in($reply)) {
+                $this->deliver($status, $reply);
+
+                return '';
+            }
             try {
                 $next = $this->nextCall();
             } catch (Stopped $e) {
@@ -373,7 +390,7 @@ final class Flight
         curl_setopt_array($ch, [CURLOPT_LOW_SPEED_LIMIT => 1, CURLOPT_LOW_SPEED_TIME => 600, CURLOPT_BUFFERSIZE => 16384, CURLOPT_NOPROGRESS => false]);
         curl_setopt($ch, CURLOPT_HEADERFUNCTION, function ($ch, $line) use (&$headers) {
             if (preg_match('#^HTTP/[\d.]+\s+(\d{3})#', $line, $m)) {
-                $this->status = (int) $m[1];
+                $this->status = $this->channel->extras()->code((int) $m[1]);
                 $headers = [];
             } elseif (($at = strpos($line, ':')) !== false) {
                 $headers[strtolower(trim(substr($line, 0, $at)))] = trim(substr($line, $at + 1));
@@ -402,6 +419,7 @@ final class Flight
                 }
                 $code = self::brokenStart($first);
                 if ($code > 0) {
+                    $code = $this->channel->extras()->code($code);
                     [$this->status, $this->kept] = [$code, self::firstData($first)];
                     $back = $this->keepsBack();
                     $back || $this->deliver($code, $this->kept);
@@ -428,16 +446,9 @@ final class Flight
             return strlen($chunk);
         });
         $every = $this->pingSeconds();
-        curl_setopt($ch, CURLOPT_PROGRESSFUNCTION, function () use ($every) {
-            if ($every > 0 and $this->sent and $this->between and microtime(true) - $this->lastOut >= $every) {
-                $this->out(self::PING);
-            }
-
-            // Bên gọi bỏ đi trước khi có câu trả lời thì không cần chờ nữa
-            return connection_aborted() && ($this->hungUp = true) ? 1 : 0;
-        });
-        curl_exec($ch);
-        $errno = curl_errno($ch);
+        // Bên gọi bỏ đi trước khi có câu trả lời thì không cần chờ nữa
+        curl_setopt($ch, CURLOPT_PROGRESSFUNCTION, fn () => connection_aborted() && ($this->hungUp = true) ? 1 : 0);
+        $errno = $every > 0 ? $this->listen($ch, $every) : Pool::exec($ch);
         curl_close($ch);
         if ($back === null and $first !== null and !$this->hungUp) {
             // Luồng kết thúc khi chưa đủ một sự kiện
@@ -469,6 +480,33 @@ final class Flight
         $this->out($this->said('', true));
 
         return true;
+    }
+
+    /**
+     * Nghe một kênh, giữa các sự kiện im lặng đủ lâu thì gửi ping để kết nối của bên gọi không bị cắt
+     *
+     * @param int $every Số giây im lặng
+     * @return int Mã lỗi của curl
+     */
+    private function listen(\CurlHandle $ch, int $every): int
+    {
+        $errno = 0;
+        $group = curl_multi_init();
+        curl_multi_add_handle($group, $ch);
+        do {
+            curl_multi_exec($group, $running);
+            while ($told = curl_multi_info_read($group)) {
+                $errno = $told['result'];
+            }
+            if ($this->sent and $this->between and microtime(true) - $this->lastOut >= $every) {
+                $this->out(self::PING);
+            }
+            $running && curl_multi_select($group, 0.1);
+        } while ($running);
+        curl_multi_remove_handle($group, $ch);
+        curl_multi_close($group);
+
+        return $errno;
     }
 
     /**
@@ -692,7 +730,10 @@ final class Flight
         }
         $special = $core->groups->special($this->ownGroup, $this->group);
         $factor = $special ?? $core->groups->factor($this->group);
-        $quota = $ok ? $price->quota($usage, $factor) : 0;
+        $fine = !$ok && Violation::in($this->kept);
+        // Luồng tắt mà không nói gì, và kênh được đặt không tính tiền những lần như vậy
+        $mute = $this->stream && $this->events === 0 && $usage->completion === 0 && $this->channel->extras()->freeEmpty;
+        $quota = $ok ? ($mute ? 0 : $price->quota($usage, $factor)) : ($fine ? Violation::fee($core, $factor) : 0);
         $ok || $core->channels->ban($this->channel->id, $this->status, $this->kept);
         $ms = fn (float $at) => (int) (($at - $this->startedAt) * 1000);
         $first = $this->stream && $this->firstAt > 0 ? $ms($this->firstAt) : -1;
@@ -706,19 +747,21 @@ final class Flight
             'group_ratio' => $factor, 'model_price' => $price->perCall, 'model_ratio' => $price->model, 'request_path' => $this->path, 'user_group_ratio' => $special ?? -1
         ] + Books::cacheFacts($usage, $price, $this->heard === Ask::CLAUDE);
         $moved = 0;
-        $core->sql->atomic(function () use ($core, $ok, $quota, $usage, $other, $ended, &$moved) {
+        $core->sql->atomic(function () use ($core, $ok, $fine, $quota, $factor, $usage, $other, $ended, &$moved) {
             $moved = $core->funds->settle($this->hold, $this->token->userid, $this->token->id, $quota, $this->rid, $ok ? 1 : 0);
             if ($ok) {
                 $core->sql->exec('UPDATE ' . $core->table . '_relay_hits SET ok=1 WHERE userid=? AND ok=0 ORDER BY id DESC LIMIT 1', [$this->token->userid]);
-                $core->sql->exec('UPDATE ' . $core->table . '_channels SET used_quota=used_quota+? WHERE id=?', [$quota, $this->channel->id]);
             }
+            $quota > 0 && $core->sql->exec('UPDATE ' . $core->table . '_channels SET used_quota=used_quota+? WHERE id=?', [$quota, $this->channel->id]);
             if (!$ok or $core->options->on('LogConsumeEnabled')) {
-                $core->books->write([
+                $row = [
                     'userid' => $this->token->userid, 'type' => $ok ? Books::CONSUME : Books::ERROR, 'content' => $ok ? '' : 'The upstream answered with status ' . $this->status,
-                    'username' => $this->username, 'token_name' => $this->token->name, 'model_name' => $this->model, 'quota' => $quota, 'prompt_tokens' => $usage->prompt,
+                    'username' => $this->username, 'token_name' => $this->token->name, 'model_name' => $this->model, 'quota' => $fine ? 0 : $quota, 'prompt_tokens' => $usage->prompt,
                     'completion_tokens' => $usage->completion, 'use_time' => (int) ($ended - $this->startedAt), 'is_stream' => $this->stream, 'channel_id' => $this->channel->id,
                     'token_id' => $this->token->id, 'grp' => $this->group, 'ip' => $core->ip, 'request_id' => $this->rid, 'other' => $other($moved)
-                ]);
+                ];
+                $core->books->write($row);
+                $fine && $quota > 0 && Violation::note($core, $row, $quota, $factor);
             }
         });
         $core->billing->settleIfDue($this->token->userid);

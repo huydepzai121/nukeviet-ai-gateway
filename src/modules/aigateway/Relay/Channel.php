@@ -86,6 +86,10 @@ final class Channel
     /** Phần khai báo của bản trước 5.0.09: provider, catalog, api_format, aws_*, extra_headers, max_concurrency, timeout, và tail là phần cuối địa chỉ đã cắt khỏi baseUrl */
     public array $legacy = [];
     public int $cooldownUntil = 0;
+    public string $paramOverride = '';
+    public string $headerOverride = '';
+    public string $statusMapping = '';
+    private ?Extras $extras = null;
     private array $row = [];
 
     public static function fromRow(array $row, $crypt): self
@@ -119,6 +123,7 @@ final class Channel
         $c->plugin = (string) $row['plugin'];
         $c->settings = (string) $row['settings'];
         $c->setting = (string) $row['setting'];
+        [$c->paramOverride, $c->headerOverride, $c->statusMapping] = [(string) $row['param_override'], (string) $row['header_override'], (string) $row['status_code_mapping']];
         $c->legacy = json_decode((string) $row['legacy'], true) ?: [];
         $c->cooldownUntil = (int) $row['cooldown_until'];
 
@@ -134,6 +139,11 @@ final class Channel
         [$c->type, $c->key, $c->baseUrl] = [$type, $key, $baseUrl];
 
         return $c;
+    }
+
+    public function extras(): Extras
+    {
+        return $this->extras ??= Extras::of($this->setting, $this->paramOverride, $this->headerOverride, $this->statusMapping);
     }
 
     public static function isPlan(string $base): bool
@@ -293,6 +303,28 @@ final class Channel
     }
 
     /**
+     * Yêu cầu chat của model này gửi tới kênh bằng Responses API, theo quy định "ChatCompletions -> Responses" ở trang Global
+     *
+     * @param array $rules enabled, all_channels, channel_ids, channel_types, model_patterns
+     */
+    public function wantsResponses(string $model, array $rules): bool
+    {
+        if (empty($rules['enabled']) or !$this->speaksOpenai()) {
+            return false;
+        }
+        if (empty($rules['all_channels']) and !in_array($this->id, (array) ($rules['channel_ids'] ?? [])) and !in_array($this->type, (array) ($rules['channel_types'] ?? []))) {
+            return false;
+        }
+        foreach ((array) ($rules['model_patterns'] ?? []) as $pattern) {
+            if (is_string($pattern) and $pattern !== '' and @preg_match("\x01" . str_replace("\x01", '', $pattern) . "\x01u", $model) === 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Kênh viết theo khuôn upstream của phần Gateway (combo, ảnh, giọng nói, video, Bedrock, Vertex, Azure)
      */
     public function seat(string $model, string $upstreamModel): array
@@ -303,7 +335,8 @@ final class Channel
             'id' => $this->id, 'name' => $this->name, 'provider' => 'openai_compat', 'catalog' => '', 'api_format' => 'openai', 'base_url' => '',
             'api_key' => $this->sealedKey, 'models' => str_replace(',', "\n", $this->models), 'priority' => $this->priority, 'weight' => $this->weight + 1,
             'aws_region' => '', 'aws_access_key' => '', 'aws_secret_key' => '', 'extra_headers' => '', 'max_concurrency' => 0, 'timeout' => 600,
-            'cooldown_until' => $this->cooldownUntil, 'access_token' => $this->row['access_token'] ?? null, 'upstream_model' => $upstreamModel, 'client_model' => $model
+            'cooldown_until' => $this->cooldownUntil, 'access_token' => $this->row['access_token'] ?? null, 'upstream_model' => $upstreamModel, 'client_model' => $model,
+            'extras' => $this->extras()
         ];
         if (isset($old['provider'])) {
             foreach ($seat as $name => $_) {
@@ -350,9 +383,9 @@ final class Channel
             'status' => $this->status, 'name' => $this->name, 'weight' => $this->weight, 'created_time' => $this->createdTime, 'test_time' => $this->testTime,
             'response_time' => $this->responseTime, 'base_url' => $this->baseUrl, 'other' => '', 'balance' => $this->balance,
             'balance_updated_time' => $this->balanceTime, 'balance_detail' => $this->detail(), 'models' => $this->models, 'group' => $this->group,
-            'used_quota' => $this->usedQuota, 'model_mapping' => $this->mapping, 'status_code_mapping' => '', 'priority' => $this->priority,
+            'used_quota' => $this->usedQuota, 'model_mapping' => $this->mapping, 'status_code_mapping' => $this->statusMapping, 'priority' => $this->priority,
             'auto_ban' => $this->autoBan, 'other_info' => '', 'tag' => $this->tag, 'setting' => $this->setting === '' ? null : $this->setting,
-            'param_override' => null, 'header_override' => null, 'remark' => $this->remark,
+            'param_override' => $this->paramOverride ?: null, 'header_override' => $this->headerOverride ?: null, 'remark' => $this->remark,
             'channel_info' => ['is_multi_key' => false, 'multi_key_size' => 0, 'multi_key_status_list' => null, 'multi_key_polling_index' => 0, 'multi_key_mode' => ''],
             'settings' => $this->settings
         ];

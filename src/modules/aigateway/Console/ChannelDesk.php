@@ -16,6 +16,7 @@ if (!defined('NV_MAINFILE')) {
 
 
 use NukeViet\Module\aigateway\Relay\Channel;
+use NukeViet\Module\aigateway\Relay\Extras;
 
 /**
  * Trang Channels: danh sách, thêm, sửa, xóa, sao chép và đổi theo nhãn
@@ -145,6 +146,21 @@ final class ChannelDesk
         }
     }
 
+    /**
+     * Các ô ghi đè của kênh, dừng lại khi có ô không dùng được
+     */
+    private static function extras(Req $f, string $setting, ?Channel $old = null): array
+    {
+        $out = [
+            'param_override' => trim($f->str('param_override', $old->paramOverride ?? '')), 'header_override' => trim($f->str('header_override', $old->headerOverride ?? '')),
+            'status_code_mapping' => trim($f->str('status_code_mapping', $old->statusMapping ?? ''))
+        ];
+        $why = Extras::problem($setting, ...array_values($out));
+        $why === '' || Stop::refuse($why);
+
+        return array_map(fn ($s) => $s === '' ? null : $s, $out);
+    }
+
     public function add(): Reply
     {
         $body = $this->app->req->body();
@@ -162,6 +178,7 @@ final class ChannelDesk
             'test_model' => self::orNull($f->str('test_model'), 190), 'openai_organization' => self::orNull($f->str('openai_organization'), 190),
             'setting' => self::rules($f->str('setting')), 'settings' => Watch::edited($f->str('settings'), '')
         ];
+        $row += self::extras($f, $row['setting']);
         self::checkNumbers($row);
         $list = array_filter(array_map('trim', ($body['mode'] ?? 'single') === 'batch' ? explode("\n", $keys) : [$keys]), 'strlen');
         $ids = $this->app->sql->atomic(fn () => array_map(fn ($key) => $this->app->sql->insert($this->table, $row + ['api_key' => $this->app->core->crypt->encrypt($key)]), array_values($list)));
@@ -194,6 +211,7 @@ final class ChannelDesk
             'test_model' => self::orNull($f->str('test_model', (string) $old->testModel), 190), 'setting' => self::rules($f->str('setting', $old->setting)),
             'settings' => $f->has('settings') ? Watch::edited($f->str('settings'), $old->settings) : $old->settings
         ];
+        $row += self::extras($f, $row['setting'], $old);
         self::checkNumbers($row);
         // Danh sách không bao giờ trả khóa nên để trống nghĩa là không đổi
         if ($key !== '') {

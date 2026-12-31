@@ -276,6 +276,13 @@ final class Intent
     {
         $bare = self::last($name);
         $claude = str_starts_with($bare, 'claude-');
+        // DeepSeek V4 có đuôi -none, -low và -max
+        if (preg_match('/^(deepseek-flash|deepseek-v4-.+)-(none|low|max)$/D', $name, $m)) {
+            $out = self::ofEffort($m[2]);
+            $out->named = true;
+
+            return [$m[1], $out];
+        }
         if (!$claude and !str_starts_with($bare, 'gemini-')) {
             // gpt-5.1-codex-max là tên thật của một model
             if (!preg_match('/^(gpt-|o[1-9])/', $bare) or $bare === 'gpt-5.1-codex-max' or ($cut = self::cutEffort($name)) === null) {

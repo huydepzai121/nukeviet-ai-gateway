@@ -26,9 +26,10 @@ final class Proofs
         'account.binding.bind', 'account.binding.unbind', 'admin.user.binding.clear',
         'admin.user.create', 'admin.user.update', 'admin.user.delete', 'admin.user.manage', 'admin.user.2fa.disable',
         'admin.user.passkey.reset', 'passkey.register', 'passkey.delete',
+        'account.delete', 'access_token.generate', 'access_token.update', 'access_token.revoke',
         '2fa.setup', '2fa.disable', '2fa.backup_codes.regenerate'
     ];
-    private const CONTEXT = ['user_id' => 0, 'action' => '', 'role' => 0, 'provider' => '', 'email' => '', 'provider_id' => 0, 'binding_type' => '', 'code' => ''];
+    private const CONTEXT = ['user_id' => 0, 'action' => '', 'role' => 0, 'provider' => '', 'email' => '', 'provider_id' => 0, 'binding_type' => '', 'code' => '', 'scopes' => [], 'expires_at' => 0, 'token_id' => 0];
 
     public function __construct(private App $app)
     {
@@ -59,6 +60,9 @@ final class Proofs
             $value = $given[$name] ?? $empty;
             if (gettype($value) !== gettype($empty)) {
                 Stop::refuse('Invalid parameters');
+            }
+            if (is_array($value)) {
+                sort($value, SORT_STRING);
             }
             $out[$name] = $value;
         }

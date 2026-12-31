@@ -58,7 +58,7 @@ final class Bodies
         }
         $named = $core->names->split($model);
         // Một cổng khác đứng sau kênh dạng OpenAI tự hiểu tên kiểu claude-...-thinking
-        if ($named !== null and ($to !== Ask::OPENAI or (!str_contains($named[0], 'claude-') and !str_contains($named[0], 'gemini-')))) {
+        if ($named !== null and ($to !== Ask::OPENAI or (!str_contains($named[0], 'claude-') and !str_contains($named[0], 'gemini-')) or str_contains($model, '@'))) {
             [$m->model, $m->think] = $named;
         }
 
@@ -99,6 +99,13 @@ final class Bodies
                 // OpenAI và Azure từ chối đối tượng mà nơi khác nhận
                 if ($type === 1 or $type === 3) {
                     $drop[] = 'reasoning';
+                }
+                if ($type === 43 and $m->think->isStrong()) {
+                    // DeepSeek có công tắc riêng, mức chỉ gửi khi được nêu
+                    $t = $m->think->settled();
+                    $more['thinking'] = ['type' => $t->mode === 'off' ? 'disabled' : 'enabled'];
+                    $effort = $t->mode === 'off' || ($t->effort === '' && $t->budget === null) ? '' : $effort;
+                    $drop[] = 'reasoning_effort';
                 }
                 if ($effort !== '') {
                     $more['reasoning_effort'] = $effort;

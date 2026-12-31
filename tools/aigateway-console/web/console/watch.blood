@@ -382,7 +382,7 @@ pub fn watch_badges(c: ChannelRow, mut v: web.View<Msg>) {
 // ── The form's tab "Other Settings" ──────────────────────────────────────────
 
 /// A block of settings is framed in blue once something in it is set.
-priv fn block_class(set: bool) -> str {
+pub fn block_class(set: bool) -> str {
     if set { "rounded-lg border p-4 transition-colors border-primary/35 ring-primary/20 ring-1 flex flex-col gap-4" } else { "border-border/60 rounded-lg border p-4 transition-colors flex flex-col gap-4" }
 }
 
@@ -393,7 +393,7 @@ pub fn ChannelForm.routed(f: ChannelForm) -> bool {
     (std.num.parse_i64(f.priority.trim()) ?? 0) != 0 || (std.num.parse_i64(f.weight.trim()) ?? 0) != 0 || !f.test_model.trim().is_empty() || !f.auto_ban
 }
 
-priv fn set_mark(on: bool, mut v: web.View<Msg>) {
+pub fn set_mark(on: bool, mut v: web.View<Msg>) {
     if on {
         v.span { v =>
             v.class("inline-flex shrink-0 items-center text-success")
@@ -405,7 +405,7 @@ priv fn set_mark(on: bool, mut v: web.View<Msg>) {
     }
 }
 
-priv fn form_switch(row: str, on: bool, off: bool, label: str, text: str, msg: Msg, mut v: web.View<Msg>) {
+pub fn form_switch(row: str, on: bool, off: bool, label: str, text: str, msg: Msg, mut v: web.View<Msg>) {
     v.div { v =>
         v.class(row)
         v.attr("data-slot", "form-item")
@@ -524,6 +524,7 @@ pub fn other_tab(s: State, mut v: web.View<Msg>) {
                 }
             }
         }
+        detour_block(s, mut v)
         v.div { v =>
             v.class(block_class(f.noted()))
             v.attr("role", "group")

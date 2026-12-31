@@ -98,7 +98,7 @@ final class Upstream
             if ($call === null or (in_array($c->type, [14, 24], true) and !Call::clean($key))) {
                 return 'the base URL or the key is not valid';
             }
-            [$status, $reply] = $call->send(self::SECONDS);
+            [$status, $reply] = $call->via($c)->send(self::SECONDS);
             if ($status !== 200) {
                 return $native ? 'server returned error ' . ($status ?: 502) . ': ' . self::withoutKey($reply, $key) : 'status code: ' . ($status ?: 502);
             }
@@ -179,16 +179,16 @@ final class Upstream
             };
         }
         $key = self::firstKey($c->key);
-        $ask = function (string $url, string $bearer) {
+        $ask = function (string $url, string $bearer) use ($c) {
             $call = self::get($url, $bearer);
             if ($call === null) {
                 return self::BAD_ADDRESS;
             }
 
-            return self::heard($call);
+            return self::heard($call->via($c));
         };
         if ($c->type === 10) {
-            $r = Call::clean(trim($c->key)) ? self::heard(Call::get($origin . '/api/report/getUserOverview')->with('Api-Key', trim($c->key))) : self::BAD_ADDRESS;
+            $r = Call::clean(trim($c->key)) ? self::heard(Call::get($origin . '/api/report/getUserOverview')->with('Api-Key', trim($c->key))->via($c)) : self::BAD_ADDRESS;
         } else {
             $r = $ask($origin . match ($c->type) {
                 12, 13 => '/dashboard/billing/credit_grants',

@@ -26,8 +26,9 @@ final class Stopped extends \RuntimeException
     /**
      * @param string $by     Mã của mục đã dừng
      * @param bool   $failed Plugin hỏng, không phải nó từ chối
+     * @param int    $status Mã trạng thái khi từ chối, luật của kênh tự chọn được
      */
-    public function __construct(public string $by, public string $why, public string $words, public bool $failed, public string $detail = '')
+    public function __construct(public string $by, public string $why, public string $words, public bool $failed, public string $detail = '', private int $status = 400)
     {
         parent::__construct($words);
     }
@@ -39,7 +40,7 @@ final class Stopped extends \RuntimeException
 
     public function status(): int
     {
-        return $this->failed ? 500 : 400;
+        return $this->failed ? 500 : $this->status;
     }
 
     /**
