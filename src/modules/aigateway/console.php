@@ -13,8 +13,7 @@ if (!defined('NV_MAINFILE') or !defined('NV_AIGW_ENTRY')) {
 }
 
 use NukeViet\Module\aigateway\Console;
-use NukeViet\Module\aigateway\Shared\Billing;
-use NukeViet\Module\aigateway\Shared\Settings;
+use NukeViet\Module\aigateway\Relay\Core;
 
 // Đường dẫn lấy thô từ địa chỉ gọi, để tên model hay mã có ký tự đặc biệt không bị cắt
 $aigw_uri = rawurldecode(explode('?', (string) $_SERVER['REQUEST_URI'], 2)[0]);
@@ -58,21 +57,13 @@ if ($aigw_is_api) {
     require NV_ROOTDIR . '/modules/users/functions.php';
 }
 
-$aigw_table = $db_config['prefix'] . '_' . $sys_mods[$aigw_module]['module_data'];
-$aigw_config = Settings::load($db, $aigw_table);
-$aigw_rate = max((float) $aigw_config['usd_rate'], 0.000001);
-$aigw_sql = new Console\Sql($db);
+$aigw_core = Core::ofSite($aigw_module);
 $aigw_app = new Console\App(
     new Console\Req($nv_Request, $aigw_method, $aigw_path),
-    $aigw_sql,
-    new Console\Options($aigw_sql, $aigw_table, $crypt, (string) $global_config['site_name'], rtrim(NV_MY_DOMAIN . NV_BASE_SITEURL, '/'), $aigw_rate),
-    new Billing($db, $aigw_table, $aigw_config, $db_config['prefix']),
-    $aigw_table,
-    NV_USERS_GLOBALTABLE,
+    $aigw_core,
     $client_info['clid'],
-    (string) $sys_mods[$aigw_module]['admins'],
     $aigw_base,
-    $aigw_rate,
+    (float) $aigw_core->options->get('USDExchangeRate'),
     $aigw_visitor
 );
 
@@ -87,3 +78,4 @@ if ($aigw_is_api) {
     $aigw_reply = Console\Shell::page($aigw_app);
 }
 $aigw_reply->send();
+$aigw_is_api && $aigw_app->tick();

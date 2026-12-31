@@ -14,56 +14,31 @@ if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
 }
 
+use NukeViet\Module\aigateway\Relay\Core;
+use NukeViet\Module\aigateway\Relay\Price;
+
 /**
- * Bảng giá model và tính chi phí
+ * Giá theo khuôn của phần Gateway: USD cho 1 triệu token và cho mỗi đơn vị. Nguồn giá là Relay\Prices
  */
 class Pricing
 {
-    private static ?array $models = null;
-
     /**
-     * Danh sách model đang bật
+     * Tên này có giá của riêng nó, không tính giá tìm theo tiền tố
      */
-    public static function all($db, string $table, bool $reload = false): array
+    public static function named(Core $core, string $model): bool
     {
-        if (self::$models === null or $reload) {
-            self::$models = [];
-            $result = $db->query('SELECT * FROM ' . $table . '_models WHERE status=1 ORDER BY weight ASC, model ASC');
-            while ($row = $result->fetch()) {
-                self::$models[$row['model']] = $row;
-            }
-        }
-
-        return self::$models;
+        return isset($core->prices->own()[$model]) || Price::builtin($model) !== null;
     }
 
     /**
-     * Tìm model theo tên đúng hoặc theo tiền tố dài nhất
-     * (claude-sonnet-4-5 khớp claude-sonnet-4-5-20250929)
-     *
      * @param string|null $kind Rỗng là chat và embeddings, image|tts|stt|video|web là endpoint ngoài chat, null là loại nào cũng được
      */
-    public static function find($db, string $table, string $model, ?string $kind = ''): ?array
+    public static function find(Core $core, string $model, ?string $kind = ''): ?array
     {
-        $all = self::all($db, $table);
-        if (isset($all[$model])) {
-            return self::usable($all[$model], $kind) ? $all[$model] : null;
-        }
-        $best = null;
-        $bestLen = 0;
-        foreach ($all as $name => $row) {
-            // Tên nhà cung cấp tìm kiếm (gemini, openai) không được khớp thay cho model chat
-            if ($row['kind'] === 'web' or !self::usable($row, $kind)) {
-                continue;
-            }
-            $len = strlen((string) $name);
-            if ($len > $bestLen and str_starts_with($model, (string) $name)) {
-                $best = $row;
-                $bestLen = $len;
-            }
-        }
+        $price = $core->prices->find($model);
+        $row = $price === null ? null : $price->row($model);
 
-        return $best;
+        return $row !== null && self::usable($row, $kind) ? $row : null;
     }
 
     /**
@@ -83,15 +58,19 @@ class Pricing
     }
 
     /**
-     * Chi phí USD của một request
+     * Chi phí USD của một request, chưa nhân hệ số nhóm
      *
-     * @param array $price Dòng trong bảng _models
-     * @param array $usage input, output, cache_write, cache_read, units (số ảnh, phút, giây hoặc lượt gọi)
+     * @param array|null $price Xem Price::row
+     * @param array      $usage input, output, cache_write, cache_read, units (số ảnh, phút, giây hoặc lượt gọi)
      */
     public static function costUsd(?array $price, array $usage): float
     {
         if (empty($price)) {
             return 0.0;
+        }
+        $units = (float) ($usage['units'] ?? 0);
+        if ($units == 0.0 and ($price['per_call'] ?? -1) >= 0) {
+            return (float) $price['per_call'];
         }
 
         return (
@@ -99,28 +78,6 @@ class Pricing
             ($usage['output'] ?? 0) * (float) $price['price_output'] +
             ($usage['cache_write'] ?? 0) * (float) $price['price_cache_write'] +
             ($usage['cache_read'] ?? 0) * (float) $price['price_cache_read']
-        ) / 1000000 + ($usage['units'] ?? 0) * (float) $price['price_unit'];
-    }
-
-    /**
-     * Quy đổi USD sang tiền tính phí của site (có hệ số giá bán)
-     */
-    public static function toCharge(float $usd, array $config): float
-    {
-        $rate = $config['currency'] === 'USD' ? 1.0 : (float) $config['usd_rate'];
-        $markup = (float) $config['price_markup'];
-        if ($markup <= 0) {
-            $markup = 1.0;
-        }
-
-        return round($usd * $rate * $markup, 4);
-    }
-
-    /**
-     * Giá bán cho 1 triệu token theo tiền của site
-     */
-    public static function displayPrice(float $usdPerM, array $config): float
-    {
-        return self::toCharge($usdPerM, $config);
+        ) / 1000000 + $units * (float) $price['price_unit'];
     }
 }

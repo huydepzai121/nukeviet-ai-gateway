@@ -29,16 +29,11 @@
             <div class="col-6 col-md-4 col-lg-2 offset-lg-1">
                 <h3>{$LANG->getModule('ag_footer_product')}</h3>
                 <ul>
-                    {if $AG.gw and $AG.is_user}
+                    {if $AG.gw}
                     <li><a href="{$AG.models_url}">{$LANG->getModule('ag_nav_pricing')}</a></li>
                     <li><a href="{$AG.docs_url}">{$LANG->getModule('ag_nav_docs')}</a></li>
                     <li><a href="{$AG.docs_url}#doc-endpoints">{$LANG->getModule('ag_footer_endpoints')}</a></li>
                     <li><a href="{$AG.docs_url}#doc-errors">{$LANG->getModule('ag_footer_errors')}</a></li>
-                    {elseif $AG.gw}
-                    <li><a href="{$AG.home_url}#features">{$LANG->getModule('ag_nav_features')}</a></li>
-                    <li><a href="{$AG.home_url}#pricing">{$LANG->getModule('ag_nav_pricing')}</a></li>
-                    <li><a href="{$AG.home_url}#integrations">{$LANG->getModule('ag_nav_integrations')}</a></li>
-                    <li><a href="{$AG.home_url}#faq">{$LANG->getModule('ag_nav_faq')}</a></li>
                     {/if}
                 </ul>
             </div>

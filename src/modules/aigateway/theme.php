@@ -26,14 +26,14 @@ function nv_aigw_page(string $file, array $vars): string
     $is_user = defined('NV_IS_USER');
     $users_url = NV_BASE_SITEURL . 'index.php?' . NV_LANG_VARIABLE . '=' . NV_LANG_DATA . '&amp;' . NV_NAME_VARIABLE . '=users';
     $urls = [
-        'home' => nv_aigw_url('main'),
-        'dashboard' => nv_aigw_url('dashboard'),
-        'keys' => nv_aigw_url('keys'),
-        'usage' => nv_aigw_url('usage'),
+        'home' => nv_aigw_console_url(),
+        'dashboard' => nv_aigw_console_url('dashboard'),
+        'keys' => nv_aigw_console_url('keys'),
+        'usage' => nv_aigw_console_url('usage-logs/common'),
         'topup' => nv_aigw_url('topup'),
-        'models' => nv_aigw_url('models'),
+        'models' => nv_aigw_console_url('pricing'),
         'docs' => nv_aigw_url('docs'),
-        'login' => $users_url . '&amp;' . NV_OP_VARIABLE . '=login&amp;nv_redirect=' . nv_redirect_encrypt(NV_MY_DOMAIN . str_replace('&amp;', '&', nv_aigw_url('dashboard'))),
+        'login' => $users_url . '&amp;' . NV_OP_VARIABLE . '=login&amp;nv_redirect=' . nv_redirect_encrypt(NV_MY_DOMAIN . nv_aigw_console_url('dashboard')),
         'register' => $users_url . '&amp;' . NV_OP_VARIABLE . '=register',
         'account' => $users_url,
         'logout' => $users_url . '&amp;' . NV_OP_VARIABLE . '=logout',
@@ -57,12 +57,13 @@ function nv_aigw_page(string $file, array $vars): string
     if ($is_user) {
         $userid = (int) $user_info['userid'];
         $name = trim(($user_info['first_name'] ?? '') . ' ' . ($user_info['last_name'] ?? ''));
+        $balance = $aigw_billing->info($userid);
         $tpl->assign('ME', [
             'username' => $user_info['username'],
             'name' => $name !== '' ? $name : $user_info['username'],
             'initial' => nv_strtoupper(nv_substr($name !== '' ? $name : $user_info['username'], 0, 1)),
-            'balance' => $aigw_billing->info($userid),
-            'can_spend' => $aigw_billing->canSpend($userid)
+            'balance' => $balance,
+            'can_spend' => $balance['balance'] > 0
         ]);
     }
     foreach ($vars as $k => $v) {

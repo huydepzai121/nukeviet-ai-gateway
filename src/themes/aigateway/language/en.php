@@ -138,9 +138,6 @@ $lang_module['ag_footer_endpoints'] = 'Endpoints';
 $lang_module['ag_footer_errors'] = 'Error codes';
 $lang_module['ag_footer_terms'] = 'Terms of use';
 $lang_module['ag_rights'] = 'All rights reserved.';
-$lang_module['ag_nav_features'] = 'Features';
-$lang_module['ag_nav_integrations'] = 'Integrations';
-$lang_module['ag_nav_faq'] = 'FAQ';
 
 // Sign-in, sign-up and password recovery pages
 $lang_module['ag_auth_kicker_login'] = 'Member sign-in';

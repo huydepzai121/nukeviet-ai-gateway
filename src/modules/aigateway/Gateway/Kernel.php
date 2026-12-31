@@ -24,12 +24,19 @@ use NukeViet\Module\aigateway\Gateway\Convert\ResponsesRequests;
 use NukeViet\Module\aigateway\Gateway\Convert\ResponsesToChatStream;
 use NukeViet\Module\aigateway\Gateway\Convert\Usage;
 use NukeViet\Module\aigateway\Gateway\Media\Endpoints;
+use NukeViet\Module\aigateway\Relay\Bodies;
+use NukeViet\Module\aigateway\Relay\Books;
+use NukeViet\Module\aigateway\Relay\Channel;
+use NukeViet\Module\aigateway\Relay\Core;
+use NukeViet\Module\aigateway\Relay\Hold;
+use NukeViet\Module\aigateway\Relay\Price;
+use NukeViet\Module\aigateway\Relay\Refused;
+use NukeViet\Module\aigateway\Relay\Relay;
 use NukeViet\Module\aigateway\Shared\Billing;
 use NukeViet\Module\aigateway\Shared\Combos;
 use NukeViet\Module\aigateway\Shared\Keys;
 use NukeViet\Module\aigateway\Shared\Pricing;
 use NukeViet\Module\aigateway\Shared\ProviderCatalog;
-use NukeViet\Module\aigateway\Shared\Settings;
 use NukeViet\Module\aigateway\Shared\Topup;
 
 if (!defined('NV_MAINFILE')) {
@@ -49,6 +56,9 @@ class Kernel
         'gemini' => 'https://generativelanguage.googleapis.com/v1beta/openai'
     ];
 
+    /** Các đường dẫn mà Relay trả lời theo cách của New API */
+    private const RELAYED = ['v1/messages', 'v1/chat/completions', 'v1/completions', 'v1/responses', 'v1/embeddings', 'v1/moderations'];
+
     private $db;
     private $crypt;
     private string $table;
@@ -58,8 +68,6 @@ class Kernel
     private Limiter $limiter;
     private Router $router;
     private Billing $billing;
-    private string $clientIp;
-    private string $userAgent;
     /** @var \NukeViet\Core\Request|null */
     private $request;
     private int $attempts = 0;
@@ -80,20 +88,28 @@ class Kernel
      */
     private ?array $converted = null;
 
-    public function __construct($db, string $dbPrefix, string $moduleData, $crypt, string $clientIp = '', string $userAgent = '', $request = null)
+    /**
+     * Tiền đang giữ trước cho request này, null khi chưa giữ hoặc đã tính xong
+     */
+    private ?Hold $hold = null;
+    private ?array $holder = null;
+    private int $guess = 0;
+    private string $rid;
+    private string $path = '';
+
+    public function __construct($db, private Core $core, $request = null)
     {
         $this->db = $db;
-        $this->crypt = $crypt;
-        $this->table = $dbPrefix . '_' . $moduleData;
-        $this->config = Settings::load($db, $this->table);
+        $this->crypt = $core->crypt;
+        $this->table = $core->table;
+        $this->config = $core->config;
         $this->headers = self::requestHeaders();
         $this->out = new Output();
-        $this->limiter = new Limiter($db, $this->table, $this->config, $dbPrefix . '_users');
-        $this->router = new Router($db, $this->table, $this->config);
-        $this->billing = new Billing($db, $this->table, $this->config, $dbPrefix);
-        $this->clientIp = $clientIp;
-        $this->userAgent = $userAgent;
+        $this->limiter = new Limiter($db, $core);
+        $this->router = new Router($db, $core);
+        $this->billing = $core->billing;
         $this->request = $request;
+        $this->rid = Core::requestId();
     }
 
     public static function requestHeaders(): array
@@ -147,15 +163,22 @@ class Kernel
             if (empty($this->config['gateway_enabled'])) {
                 throw new ApiError(503, 'overloaded_error', 'The gateway is temporarily disabled');
             }
-            if (preg_match('#^(models|messages|chat|responses|embeddings|systemone|images|audio|videos|search|web|api)(/|$)#', $path)) {
+            if (preg_match('#^(models|messages|chat|completions|responses|embeddings|moderations|systemone|images|audio|videos|search|web|api)(/|$)#', $path)) {
                 $path = 'v1/' . $path;
+            }
+            $this->path = '/' . $path;
+            if ($method === 'POST' and (in_array($path, self::RELAYED, true) or preg_match('#^v1(beta)?/models/.+:(generateContent|streamGenerateContent)$#', $path)) and $this->relay()) {
+                return;
             }
             if (str_starts_with($path, 'v1beta/models')) {
                 $this->gemini(trim(substr($path, 13), '/'), $method);
             } elseif ($path === 'v1/api/tags' and $method === 'GET') {
-                $this->out->json(200, Ollama::tags($this->visibleModels($this->limiter->authenticate(Limiter::extractKey($this->headers)), '')));
+                $this->out->json(200, Ollama::tags($this->visibleModels($this->enter(), '')));
             } elseif ($path === 'v1/models' and $method === 'GET') {
                 $this->models('');
+            } elseif (preg_match('#^v1/dashboard/billing/(subscription|usage)$#', $path, $m) and $method === 'GET') {
+                [$status, $body] = (new Relay($this->core, $this->db, $this->limiter))->billing($this->headers, $m[1] === 'usage');
+                $this->out->json($status, $body);
             } elseif ($this->mediaRoute($path, $method)) {
                 return;
             } elseif ($method !== 'POST') {
@@ -186,11 +209,39 @@ class Kernel
             trigger_error('AI Gateway: ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine(), E_USER_WARNING);
             $this->out->error($format, 500, 'api_error', 'Internal gateway error');
         } finally {
+            $this->giveBack();
             $this->limiter->releaseAll();
             if (random_int(1, 50) === 1) {
                 $this->cleanup();
             }
         }
+    }
+
+    /**
+     * Trả lời theo cách của New API
+     *
+     * @return bool false khi request cần phần này: combo, danh mục nhà cung cấp, Bedrock, Vertex, Azure
+     */
+    private function relay(): bool
+    {
+        return (new Relay($this->core, $this->db, $this->limiter))->handle($this->path, $this->headers, (string) file_get_contents('php://input'), $this->query('key'));
+    }
+
+    /**
+     * Xác thực khóa trong header và lấy các nhóm giá nó được dùng
+     *
+     * @throws ApiError
+     */
+    private function enter(): array
+    {
+        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        $groups = $this->core->tokens->groupsOf($key['token'], $key['user']);
+        if (!$groups) {
+            throw new ApiError(503, 'overloaded_error', 'None of the auto groups is open to this user');
+        }
+        $this->router->useGroups($groups);
+
+        return $key;
     }
 
     /**
@@ -224,7 +275,7 @@ class Kernel
             $this->headers['x-goog-api-key'] = $this->query('key');
         }
         if ($method === 'GET' and $target === '') {
-            $this->out->json(200, Gemini::models($this->visibleModels($this->limiter->authenticate(Limiter::extractKey($this->headers)), '')));
+            $this->out->json(200, Gemini::models($this->visibleModels($this->enter(), '')));
 
             return;
         }
@@ -233,12 +284,11 @@ class Kernel
         }
         [$model, $stream] = Gemini::target($target);
         [$req, $raw] = $this->body();
-        $prices = Pricing::all($this->db, $this->table);
-        if (str_starts_with($model, 'gemini/') and !isset($prices[$model]) and !isset(Combos::all($this->db, $this->table)[$model])) {
+        if (str_starts_with($model, 'gemini/') and !Pricing::named($this->core, $model) and !isset(Combos::all($this->db, $this->table)[$model])) {
             // 9Router nhận cả tên có tiền tố nhà cung cấp
             $model = substr($model, 7);
         }
-        if (Gemini::wantsAudio($req) or ($prices[$model]['kind'] ?? '') === 'tts') {
+        if (Gemini::wantsAudio($req) or Pricing::find($this->core, $model, 'tts') !== null && Pricing::find($this->core, $model) === null) {
             $this->geminiSpeech($model, $req, $raw, $stream);
 
             return;
@@ -267,7 +317,7 @@ class Kernel
      */
     private function models(string $kind): void
     {
-        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        $key = $this->enter();
         $list = $this->visibleModels($key, $kind);
         if (isset($this->headers['anthropic-version'])) {
             $data = array_map([self::class, 'anthropicModel'], $list);
@@ -281,8 +331,9 @@ class Kernel
             return;
         }
         $this->out->json(200, [
+            'data' => array_map([self::class, 'openaiModel'], $list),
             'object' => 'list',
-            'data' => array_map([self::class, 'openaiModel'], $list)
+            'success' => true
         ]);
     }
 
@@ -291,7 +342,7 @@ class Kernel
      */
     private function countTokens(): void
     {
-        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        $key = $this->enter();
         [$req, $raw] = $this->body();
         $model = (string) ($req['model'] ?? '');
         $candidates = [];
@@ -348,7 +399,7 @@ class Kernel
     {
         $started = microtime(true);
         $errFormat = $clientFormat === 'anthropic' ? 'anthropic' : 'openai';
-        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        $key = $this->enter();
         [$req, $raw] = $this->body();
         $model = trim((string) ($req['model'] ?? ''));
         // "model(mức)": mức suy nghĩ ghi ngay trong tên model
@@ -371,7 +422,8 @@ class Kernel
         }
         $pools = CapacityAdapter::pools((string) $this->config['capacity_adapter']);
         $needs = CapacityAdapter::models($pools) === [] ? [] : ComboRunner::requiredCaps($req);
-        $inflight = $this->admit($key);
+        $this->guess = Bodies::guess(json_decode($raw) ?? new \stdClass());
+        $inflight = $this->admit($key, $isCombo ? ComboRunner::leaves($combos, $model) : [$model]);
         $stream = !empty($req['stream']);
         $session = $this->sessionHash($req, $key, $model);
         $this->attempts = 0;
@@ -429,20 +481,46 @@ class Kernel
     }
 
     /**
-     * Kiểm tra số dư, hạn mức, tốc độ và giữ một chỗ trong giới hạn đồng thời
+     * Kiểm tra tốc độ, giữ trước tiền và một chỗ trong giới hạn đồng thời
      *
+     * @param string[] $models Các model có thể được gọi, giữ theo model đắt nhất
      * @return int Mã chỗ đang giữ
      * @throws ApiError
      */
-    private function admit(array $key): int
+    private function admit(array $key, array $models): int
     {
-        if (!$this->billing->canSpend((int) $key['userid'])) {
-            throw new ApiError(402, 'billing_error', 'Insufficient balance. Please top up your account');
-        }
-        $this->limiter->checkSpend($key);
         $this->limiter->checkRpm($key);
+        $group = $this->router->groupOf($models[0] ?? '');
+        $why = $this->core->tokens->overLimit((int) $key['userid'], $group);
+        if ($why !== null) {
+            throw new ApiError(429, 'rate_limit_error', $why);
+        }
+        $cost = 0;
+        foreach ($models as $m) {
+            $price = $this->core->prices->find(Thinking::suffix($m)[0]) ?? Price::unknown();
+            $one = $price->estimate($this->guess, $this->core->groups->factorFor($key['user']->group, $this->router->groupOf($m)), $this->core->options->float('quota_setting.pre_consume_multiplier'));
+            $cost = max($cost, $one + (int) ($price->unit * Price::QUOTA_PER_UNIT));
+        }
+        $inflight = $this->limiter->acquire($key);
+        try {
+            $this->hold = $this->core->funds->setAside($key['user'], $key['token'], $cost, false, $this->rid);
+            $this->holder = $key;
+        } catch (Refused $e) {
+            throw new ApiError($e->status, $e->status === 429 ? 'rate_limit_error' : 'billing_error', $e->getMessage());
+        }
 
-        return $this->limiter->acquire($key);
+        return $inflight;
+    }
+
+    /**
+     * Trả lại tiền giữ trước khi request không đi tới chỗ tính tiền
+     */
+    private function giveBack(): void
+    {
+        if ($this->hold !== null and $this->hold->taken > 0) {
+            $this->core->sql->atomic(fn () => $this->core->funds->settle($this->hold, (int) $this->holder['userid'], (int) $this->holder['id'], 0, $this->rid, 0));
+        }
+        $this->hold = null;
     }
 
     /**
@@ -450,40 +528,56 @@ class Kernel
      */
     private function settle(array $key, string $endpoint, string $model, bool $isCombo, bool $stream, float $started, array $result, int $statusCode): void
     {
-        $userid = (int) $key['userid'];
-        $usageArr = (new Usage())->toArray() + ['units' => 0.0];
-        $costUsd = 0.0;
+        $core = $this->core;
+        $usage = (new Usage())->toArray() + ['units' => 0.0];
+        $cost = 0.0;
+        $own = $key['user']->group;
         foreach ($result['spent'] ?? [] as $spent) {
-            $costUsd += Pricing::costUsd($spent['price'], $spent['usage']);
+            $factor = $core->groups->factorFor($own, $this->router->groupOf((string) ($spent['price']['model'] ?? $model)));
+            $cost += Pricing::costUsd($spent['price'], $spent['usage']) * $factor;
             foreach ($spent['usage'] as $k => $v) {
-                $usageArr[$k] += $v;
+                $usage[$k] += $v;
             }
         }
-        $charge = $costUsd > 0 ? Pricing::toCharge($costUsd, $this->config) : 0.0;
-        if ($charge > 0) {
-            $this->billing->charge($userid, $charge);
-        }
-        $this->updateKey($key, $usageArr, $charge);
+        $quota = $cost > 0 ? max((int) round($cost * Price::QUOTA_PER_UNIT), 1) : 0;
         $up = $result['upstream'] ?? $this->lastUpstream;
+        $name = (string) ($result['model'] ?? $model);
+        $group = $this->router->groupOf($name);
+        $price = $core->prices->find($name) ?? Price::unknown();
         $ttft = (int) ($result['ttft'] ?? 0);
-        $this->log([
-            'key_id' => (int) $key['id'],
-            'userid' => $userid,
-            'upstream_id' => (int) ($up['id'] ?? 0),
-            'endpoint' => $endpoint,
-            'model' => $result['model'] ?? $model,
-            'combo' => $isCombo ? $model : '',
-            'upstream_model' => $up['upstream_model'] ?? '',
-            'is_stream' => $stream ? 1 : 0,
-            'status_code' => $statusCode,
-            'attempts' => min(255, $this->attempts),
-            'usage' => $usageArr,
-            'cost_usd' => $costUsd,
-            'charged' => $charge,
-            'duration_ms' => (int) round((microtime(true) - $started) * 1000),
-            'ttft_ms' => $ttft > 0 ? max(0, $ttft - (int) round($started * 1000)) : 0,
-            'error' => $result['ok'] ? ($this->out->aborted ? 'client disconnected' : '') : (string) $result['message']
-        ]);
+        $first = $ttft > 0 ? max(0, $ttft - (int) round($started * 1000)) : -1;
+        $took = (int) round((microtime(true) - $started) * 1000);
+        $ok = $result['ok'];
+        $channel = (int) ($up['id'] ?? 0);
+        $prompt = (int) ($usage['input'] + $usage['cache_read'] + $usage['cache_write']);
+        $special = $core->groups->special($own, $group);
+        $other = [
+            'admin_info' => ['usage_billing_path' => 'upstream', 'use_channel' => $channel ? [(string) $channel] : []]
+        ] + ($up !== null && $up['api_format'] === 'anthropic' ? ['claude' => true] : []) + $this->hold->about() + [
+            'cache_ratio' => $price->cache, 'cache_tokens' => (int) $usage['cache_read'], 'completion_ratio' => $price->completion, 'frt' => $first >= 0 ? $first : -1000,
+            'group_ratio' => $special ?? $core->groups->factor($group), 'model_price' => $price->perCall, 'model_ratio' => $price->model, 'request_path' => $this->path, 'user_group_ratio' => $special ?? -1
+        ] + Books::cacheFacts(new \NukeViet\Module\aigateway\Relay\Usage($prompt, 0, 0, (int) $usage['cache_write']), $price, true) + array_filter(['combo' => $isCombo ? $model : '', 'units' => $usage['units'], 'endpoint' => $endpoint]);
+        if (($up['upstream_model'] ?? '') !== '' and $up['upstream_model'] !== $name) {
+            $other += ['is_model_mapped' => true, 'upstream_model_name' => $up['upstream_model']];
+        }
+        $core->sql->atomic(function () use ($core, $key, $quota, $ok, $channel, $name, $usage, $prompt, $took, $stream, $group, $other, $statusCode, $result) {
+            $core->funds->settle($this->hold, (int) $key['userid'], (int) $key['id'], $quota, $this->rid, $ok ? 1 : 0);
+            $this->hold = null;
+            if ($ok) {
+                $core->sql->exec('UPDATE ' . $this->table . '_relay_hits SET ok=1 WHERE userid=? AND ok=0 ORDER BY id DESC LIMIT 1', [(int) $key['userid']]);
+                $core->sql->exec('UPDATE ' . $this->table . '_channels SET used_quota=used_quota+? WHERE id=?', [$quota, $channel]);
+            }
+            if (!$ok or $core->options->on('LogConsumeEnabled')) {
+                $core->books->write([
+                    'userid' => (int) $key['userid'], 'type' => $ok ? Books::CONSUME : Books::ERROR, 'content' => $ok ? '' : mb_substr('status_code=' . $statusCode . ', ' . $result['message'], 0, 1000),
+                    'username' => $key['user']->username, 'token_name' => $key['token']->name, 'model_name' => $name, 'quota' => $quota, 'prompt_tokens' => $prompt,
+                    'completion_tokens' => (int) $usage['output'], 'use_time' => intdiv($took, 1000), 'is_stream' => $stream, 'channel_id' => $channel, 'token_id' => (int) $key['id'],
+                    'grp' => $group, 'ip' => $core->ip, 'request_id' => $this->rid, 'other' => $other
+                ]);
+            }
+        });
+        $this->billing->settleIfDue((int) $key['userid']);
+        $core->books->health($name, $group, $statusCode, $took, $stream ? $first : -1, (int) $usage['output']);
     }
 
     /**
@@ -561,7 +655,7 @@ class Kernel
     private function systemone(): void
     {
         $started = microtime(true);
-        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        $key = $this->enter();
         [$req, $raw] = $this->body();
         $model = trim((string) ($req['model'] ?? ''));
         if ($model === '') {
@@ -592,7 +686,7 @@ class Kernel
     private function embeddings(): void
     {
         $started = microtime(true);
-        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        $key = $this->enter();
         [$req] = $this->body();
         $model = trim((string) ($req['model'] ?? ''));
         if ($model === '') {
@@ -631,7 +725,7 @@ class Kernel
         if (empty($seats)) {
             throw new ApiError(404, 'not_found_error', 'No upstream is configured for model ' . $model);
         }
-        $inflight = $this->admit($key);
+        $inflight = $this->admit($key, [$model]);
         $result = ComboRunner::fail(503, 'All upstreams are unavailable');
         foreach (array_slice($seats, 0, max(1, (int) $this->config['max_attempts'])) as $up) {
             $this->attempts++;
@@ -659,17 +753,20 @@ class Kernel
     }
 
     /**
-     * Giá của model, model chưa khai báo thì từ chối (trừ khi cấu hình cho phép)
+     * Giá của model, model chưa có giá thì từ chối, trừ khi site bật chế độ tự dùng
      *
      * @param string $kind Loại model trong bảng giá, rỗng là chat và embeddings
      * @throws ApiError
      */
     private function price(string $model, string $kind = ''): ?array
     {
-        $price = Pricing::find($this->db, $this->table, $model, $kind);
-        // Model đã có trong bảng giá nhưng thuộc loại khác thì không coi là model lạ
-        if ($price === null and (empty($this->config['allow_unknown_models']) or Pricing::find($this->db, $this->table, $model, null) !== null)) {
-            throw new ApiError(404, 'not_found_error', 'Model ' . $model . ' is not available');
+        $price = Pricing::find($this->core, $model, $kind);
+        if ($price === null) {
+            // Model đã có trong bảng giá nhưng thuộc loại khác thì không coi là model lạ
+            if (!$this->core->options->on('SelfUseModeEnabled') or $kind !== '' or Pricing::find($this->core, $model, null) !== null) {
+                throw new ApiError(404, 'not_found_error', 'Model ' . $model . ' is not available');
+            }
+            $price = Price::unknown()->row($model);
         }
 
         return $price;
@@ -851,6 +948,25 @@ class Kernel
         UpstreamClient::pool(array_keys($seats), $next, $done, min(ComboRunner::MIN_PANEL, count($models)), ComboRunner::STRAGGLER_GRACE_MS, ComboRunner::PANEL_TIMEOUT_MS);
 
         return $out;
+    }
+
+    /**
+     * Hỏi thử một kênh vài token, dùng cho nút thử kênh trong console
+     *
+     * @return string Lý do kênh không trả lời được, rỗng khi đạt
+     */
+    public function probe(Channel $c, string $model, string $format): string
+    {
+        $req = ['model' => $model] + ($format === 'responses' ? ['input' => 'hi'] : ['max_tokens' => 16, 'messages' => [['role' => 'user', 'content' => 'hi']]]);
+        try {
+            $prep = $this->buildRequest($format, $req, Json::encode($req), $this->router->seat($c, $model), false);
+            $prep['timeout'] = 90;
+            $res = $this->runPlain($format, $prep, $model, new Usage());
+        } catch (ApiError $e) {
+            return $e->getMessage();
+        }
+
+        return $res['ok'] ? '' : (string) $res['message'] . ($res['status'] > 0 ? ' (status ' . $res['status'] . ')' : '');
     }
 
     private static function errorType(int $status): string
@@ -1349,56 +1465,6 @@ class Kernel
     }
 
     /**
-     * Cộng dồn chi tiêu và số token cho key
-     */
-    private function updateKey(array $key, array $usage, float $charge): void
-    {
-        $day = (int) date('Ymd');
-        $month = (int) date('Ym');
-        $c = number_format($charge, 4, '.', '');
-        $sth = $this->db->prepare('UPDATE ' . $this->table . '_keys SET
-            day_cost=IF(day_key=' . $day . ', day_cost+' . $c . ', ' . $c . '), day_key=' . $day . ',
-            month_cost=IF(month_key=' . $month . ', month_cost+' . $c . ', ' . $c . '), month_key=' . $month . ',
-            total_requests=total_requests+1, total_input=total_input+:inp, total_output=total_output+:outp, total_cost=total_cost+' . $c . ',
-            last_used=:t, last_ip=:ip WHERE id=:id');
-        $sth->bindValue(':inp', $usage['input'] + $usage['cache_read'] + $usage['cache_write'], \PDO::PARAM_INT);
-        $sth->bindValue(':outp', $usage['output'], \PDO::PARAM_INT);
-        $sth->bindValue(':t', time(), \PDO::PARAM_INT);
-        $sth->bindValue(':ip', mb_substr($this->clientIp, 0, 64), \PDO::PARAM_STR);
-        $sth->bindValue(':id', (int) $key['id'], \PDO::PARAM_INT);
-        $sth->execute();
-    }
-
-    private function log(array $d): void
-    {
-        $sth = $this->db->prepare('INSERT INTO ' . $this->table . '_logs (key_id, userid, upstream_id, endpoint, model, combo, upstream_model, is_stream, status_code, attempts,
-            input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, units, cost_usd, charged, duration_ms, ttft_ms, client_ip, user_agent, error, add_time)
-            VALUES (:key_id, :userid, :upstream_id, :endpoint, :model, :combo, :upstream_model, :is_stream, :status_code, :attempts,
-            :inp, :outp, :cw, :cr, :units, :cost, :charged, :dur, :ttft, :ip, :ua, :err, :t)');
-        foreach (['key_id', 'userid', 'upstream_id', 'is_stream', 'status_code', 'attempts'] as $k) {
-            $sth->bindValue(':' . $k, (int) $d[$k], \PDO::PARAM_INT);
-        }
-        $sth->bindValue(':endpoint', $d['endpoint'], \PDO::PARAM_STR);
-        $sth->bindValue(':model', mb_substr($d['model'], 0, 150), \PDO::PARAM_STR);
-        $sth->bindValue(':combo', mb_substr($d['combo'], 0, 150), \PDO::PARAM_STR);
-        $sth->bindValue(':upstream_model', mb_substr($d['upstream_model'], 0, 190), \PDO::PARAM_STR);
-        $sth->bindValue(':inp', $d['usage']['input'], \PDO::PARAM_INT);
-        $sth->bindValue(':outp', $d['usage']['output'], \PDO::PARAM_INT);
-        $sth->bindValue(':cw', $d['usage']['cache_write'], \PDO::PARAM_INT);
-        $sth->bindValue(':cr', $d['usage']['cache_read'], \PDO::PARAM_INT);
-        $sth->bindValue(':units', number_format((float) $d['usage']['units'], 3, '.', ''), \PDO::PARAM_STR);
-        $sth->bindValue(':cost', number_format($d['cost_usd'], 8, '.', ''), \PDO::PARAM_STR);
-        $sth->bindValue(':charged', number_format($d['charged'], 4, '.', ''), \PDO::PARAM_STR);
-        $sth->bindValue(':dur', $d['duration_ms'], \PDO::PARAM_INT);
-        $sth->bindValue(':ttft', $d['ttft_ms'], \PDO::PARAM_INT);
-        $sth->bindValue(':ip', mb_substr($this->clientIp, 0, 64), \PDO::PARAM_STR);
-        $sth->bindValue(':ua', mb_substr($this->userAgent, 0, 190), \PDO::PARAM_STR);
-        $sth->bindValue(':err', mb_substr($d['error'], 0, 250), \PDO::PARAM_STR);
-        $sth->bindValue(':t', time(), \PDO::PARAM_INT);
-        $sth->execute();
-    }
-
-    /**
      * Dọn bảng đếm, phiên dính hết hạn, log cũ
      */
     private function cleanup(): void
@@ -1410,8 +1476,9 @@ class Kernel
             $this->db->exec('DELETE FROM ' . $this->table . '_combo_sessions WHERE last_used<' . ($now - Combos::SESSION_TTL));
             $days = (int) $this->config['log_retention_days'];
             if ($days > 0) {
-                $this->db->exec('DELETE FROM ' . $this->table . '_logs WHERE add_time<' . ($now - $days * 86400) . ' LIMIT 5000');
+                $this->core->sql->exec('DELETE FROM ' . $this->table . '_usage_logs WHERE type IN (2, 5) AND created_at < ? LIMIT 5000', [$now - $days * 86400]);
             }
+            $this->core->funds->returnStale();
             (new Topup($this->db, $this->table, $this->config, $this->billing))->expireOld();
         } catch (\Throwable $e) {
             // Bỏ qua

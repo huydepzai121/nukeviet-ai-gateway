@@ -24,7 +24,7 @@ CAPS = ['vision', 'pdf', 'audioInput', 'videoInput']
 
 def upstream(title, catalog, models, base, key='sk-tvx-secret', provider='openai_compat', **extra):
     return t.admin_post('upstreams', dict({'save': 1, 'catalog': catalog, 'provider': provider, 'title': 'tvx ' + title, 'base_url': MOCK + base, 'api_key': key,
-                                           'models': models, 'priority': 1, 'weight': 1, 'timeout': 60, 'status': 1}, **extra))
+                                           'models': models, 'priority': 1000, 'weight': 0, 'timeout': 60, 'status': 1}, **extra))
 
 
 def clean():
@@ -58,8 +58,8 @@ def main():
     saved = pools()
     pem = subprocess.run(['openssl', 'genpkey', '-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:2048'], capture_output=True, text=True, check=True).stdout
     sa = json.dumps({'type': 'service_account', 'project_id': 'du-an-1', 'client_email': 'a@du-an-1.iam.gserviceaccount.com', 'private_key': pem, 'token_uri': MOCK + '/token'})
-    key = t.front_post('keys', {'action': 'create', 'title': 'Test vertex'}).get('key')
-    have = {n: bool(ids('models', '>' + n + '<')) for n in NAMES}
+    key = t.new_key('Test vertex')
+    have = {x['model_name'] for x in t.console('GET', '/api/models?p=1&page_size=100')['items'] if x['model_name'] in NAMES}
 
     def call(path, body=None, method='POST', headers=None):
         since = time.time()
@@ -71,8 +71,10 @@ def main():
 
     try:
         for n in NAMES:
-            if not have[n]:
-                t.admin_post('models', {'action': 'save', 'model': n, 'title': n, 'kind': 'video' if n == 'veo-tv' else '', 'price_unit': 0.1 if n == 'veo-tv' else 0, 'price_input': 1, 'price_output': 1, 'is_public': 1, 'status': 1})
+            if n == 'veo-tv':
+                t.set_price(n, 0, 0, kind='video', unit=0.1)
+            elif n not in have:
+                t.set_price(n)
 
         print('== Vertex AI')
         t.check('khóa API thường bị từ chối', upstream('sai', 'vertex', 'x', '', key='AIzaSyabc').get('input') == 'api_key')
@@ -105,8 +107,8 @@ def main():
         e = got[-1]
         t.check('tạo video', r.status_code == 200 and r.json()['status'] == 'pending' and e['path'] == '/v1/projects/du-an-1/locations/us-central1/publishers/google/models/veo-3.1-generate-preview:predictLongRunning', (r.text, e['path']))
         t.check('đổi tham số sang Vertex', e['body'] == {'instances': [{'prompt': 'mèo', 'image': {'bytesBase64Encoded': 'iVBORw0KGgo=', 'mimeType': 'image/png'}}], 'parameters': {'sampleCount': 2, 'durationSeconds': 4, 'aspectRatio': '16:9'}}, e['body'])
-        row = re.search(r'<tbody>\s*(<tr.*?</tr>)', t.web.get(ADMIN + 'logs').text, re.S).group(1)
-        t.check('tính tiền 8 giây', '$0.8' in row, re.sub(r'<[^>]+>|\s+', ' ', row))
+        row = t.last_log()
+        t.check('tính tiền 8 giây', abs(row['usd'] - 0.8) < 1e-6, row)
         job = r.json()['id']
         r, got = call('/v1/videos/' + job, method='GET')
         t.check('hỏi kết quả', r.status_code == 200 and r.json()['status'] == 'completed' and r.json()['video']['b64_json'] == 'AAAA' and got[-1]['path'].endswith(':fetchPredictOperation'), r.text)
@@ -139,8 +141,8 @@ def main():
         t.check('lưu model dự phòng', r.get('status') == 'success' and pools().get('models_vision') == 'gpt-4o' and pools().get('enabled_vision') == 1, (r, pools()))
         r, got = chat('deepseek-chat', user(text, image))
         t.check('ảnh chuyển sang model dự phòng', r.status_code == 200 and [e['body']['model'] for e in got] == ['gpt-4o'] and got[0]['body']['messages'][0]['content'][1] == image, got)
-        row = re.search(r'<tbody>\s*(<tr.*?</tr>)', t.web.get(ADMIN + 'logs').text, re.S).group(1)
-        t.check('nhật ký ghi model đã trả lời', 'gpt-4o' in row, row)
+        row = t.last_log()
+        t.check('nhật ký ghi model đã trả lời', row['model_name'] == 'gpt-4o', row)
         r, got = chat('deepseek-chat')
         t.check('chỉ có chữ thì dùng đúng model đã chọn', [e['body']['model'] for e in got] == ['deepseek-chat'])
         long = [{'role': 'system', 'content': 'S'}] + [{'role': 'user' if i % 2 == 0 else 'assistant', 'content': '%d ' % i + 'a' * 30000} for i in range(40)] + user(text, image)
@@ -163,19 +165,14 @@ def main():
             r, got = chat('tvx-model', stream=stream)
             t.check('503 rồi thành công' + (' (stream)' if stream else ''), r.status_code == 200 and len(got) == 2 and time.time() - began >= 2, (r.status_code, len(got)))
         t.check('không cho upstream nghỉ khi thử lại thành công', [c for c in re.split(r'(?=aigw-provider aigw-provider-)', t.web.get(ADMIN + 'upstreams').text) if 'tvx flaky' in c and 'fa-snowflake' not in c])
-        upstream('ok', '', 'tvx-model', '/v1', priority=2)
+        upstream('ok', '', 'tvx-model', '/v1', priority=500)
         r, got = chat('tvx-model')
         t.check('còn upstream khác thì chuyển ngay', r.status_code == 200 and got[1]['t'] - got[0]['t'] < 1, [e['mode'] for e in got])
     finally:
         clean()
         t.admin_post('combos', saved)
-        for n in NAMES:
-            if not have[n]:
-                for i in ids('models', '>' + n + '<'):
-                    t.admin_post('models', {'action': 'delete', 'id': i})
-        m = re.search(r'Test vertex.*?data-id="(\d+)"', t.web.get(ADMIN + 'keys').text, re.S)
-        if m:
-            t.admin_post('keys', {'action': 'delete', 'id': m.group(1)})
+        t.drop_price(*[n for n in NAMES if n not in have])
+        t.drop_keys()
     passed = sum(1 for _, ok in t.RESULTS if ok)
     print('\nKết quả: %d/%d đạt' % (passed, len(t.RESULTS)))
     sys.exit(0 if passed == len(t.RESULTS) else 1)

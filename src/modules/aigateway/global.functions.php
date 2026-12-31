@@ -119,7 +119,15 @@ function nv_aigw_key_status_class(int $status): string
 {
     return match ($status) {
         1 => 'success',
-        2 => 'danger',
-        default => 'secondary'
+        2 => 'secondary',
+        default => 'danger'
     };
+}
+
+/**
+ * Địa chỉ một trang của giao diện console, ví dụ keys hay usage-logs/common
+ */
+function nv_aigw_console_url(string $page = ''): string
+{
+    return NV_BASE_SITEURL . 'console' . ($page !== '' ? '/' . $page : '');
 }

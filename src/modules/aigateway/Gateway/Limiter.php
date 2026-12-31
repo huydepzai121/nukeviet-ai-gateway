@@ -10,29 +10,26 @@ declare(strict_types=1);
 
 namespace NukeViet\Module\aigateway\Gateway;
 
-use NukeViet\Module\aigateway\Shared\Keys;
+use NukeViet\Module\aigateway\Relay\Core;
+use NukeViet\Module\aigateway\Relay\Refused;
 
 if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
 }
 
 /**
- * Xác thực key và áp giới hạn: trạng thái, hết hạn, hạn mức chi tiêu, số request/phút, số request đồng thời
+ * Xác thực key và áp giới hạn: trạng thái, hết hạn, số request/phút, số request đồng thời
  */
 class Limiter
 {
     private $db;
     private string $table;
-    private array $config;
-    private string $usersTable;
     private array $held = [];
 
-    public function __construct($db, string $table, array $config, string $usersTable)
+    public function __construct($db, private Core $core)
     {
         $this->db = $db;
-        $this->table = $table;
-        $this->config = $config;
-        $this->usersTable = $usersTable;
+        $this->table = $core->table;
     }
 
     /**
@@ -49,61 +46,21 @@ class Limiter
     }
 
     /**
+     * @return array id, userid, allowed_models, rpm_limit, concurrency_limit, token, user
      * @throws ApiError
      */
     public function authenticate(string $rawKey): array
     {
-        if ($rawKey === '' or !str_starts_with($rawKey, Keys::PREFIX)) {
-            throw new ApiError(401, 'authentication_error', 'Invalid API key');
-        }
-        $sth = $this->db->prepare('SELECT k.*, u.username, u.active AS user_active, u.in_groups, u.group_id
-            FROM ' . $this->table . '_keys k LEFT JOIN ' . $this->usersTable . ' u ON u.userid=k.userid WHERE k.key_hash=:h');
-        $sth->bindValue(':h', Keys::hash($rawKey), \PDO::PARAM_STR);
-        $sth->execute();
-        $key = $sth->fetch();
-        if (empty($key)) {
-            throw new ApiError(401, 'authentication_error', 'Invalid API key');
-        }
-        if ((int) $key['status'] !== 1) {
-            throw new ApiError(403, 'permission_error', 'This API key has been disabled');
-        }
-        if (empty($key['username']) or (int) $key['user_active'] !== 1) {
-            throw new ApiError(403, 'permission_error', 'The account that owns this key is not active');
-        }
-        if ((int) $key['expire_time'] > 0 and (int) $key['expire_time'] < time()) {
-            throw new ApiError(403, 'permission_error', 'This API key has expired');
-        }
-        $groups = array_filter(array_map('intval', explode(',', (string) $this->config['allowed_groups'])));
-        if (!empty($groups)) {
-            $mine = array_map('intval', explode(',', $key['in_groups'] . ',' . $key['group_id']));
-            if (empty(array_intersect($groups, $mine))) {
-                throw new ApiError(403, 'permission_error', 'Your account group is not allowed to use the gateway');
-            }
+        try {
+            [$token, $user] = $this->core->tokens->check($rawKey);
+        } catch (Refused $e) {
+            throw new ApiError($e->status, $e->status === 401 ? 'authentication_error' : 'permission_error', $e->getMessage());
         }
 
-        return $key;
-    }
-
-    /**
-     * Kiểm tra hạn mức chi tiêu của key (theo tiền của site)
-     *
-     * @throws ApiError
-     */
-    public function checkSpend(array $key): void
-    {
-        $day = (int) date('Ymd');
-        $month = (int) date('Ym');
-        $dayCost = (int) $key['day_key'] === $day ? (float) $key['day_cost'] : 0.0;
-        $monthCost = (int) $key['month_key'] === $month ? (float) $key['month_cost'] : 0.0;
-        if ((float) $key['daily_limit'] > 0 and $dayCost >= (float) $key['daily_limit']) {
-            throw new ApiError(429, 'rate_limit_error', 'Daily spending limit of this key has been reached');
-        }
-        if ((float) $key['monthly_limit'] > 0 and $monthCost >= (float) $key['monthly_limit']) {
-            throw new ApiError(429, 'rate_limit_error', 'Monthly spending limit of this key has been reached');
-        }
-        if ((float) $key['total_limit'] > 0 and (float) $key['total_cost'] >= (float) $key['total_limit']) {
-            throw new ApiError(429, 'rate_limit_error', 'Total spending limit of this key has been reached');
-        }
+        return [
+            'id' => $token->id, 'userid' => $user->id, 'allowed_models' => $token->limitsModels ? ($token->models ?: "\n") : '',
+            'rpm_limit' => $token->rpm, 'concurrency_limit' => $token->concurrency, 'token' => $token, 'user' => $user
+        ];
     }
 
     /**

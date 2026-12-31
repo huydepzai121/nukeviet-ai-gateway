@@ -4,7 +4,8 @@
             <h2 class="h5 mb-0">{$LANG->getModule('menu_upstreams')}</h2>
             <div class="small text-muted">{$LANG->getModule('upstream_intro')}</div>
         </div>
-        <a href="{$ADD_URL}" class="btn btn-primary ms-auto"><i class="fa-solid fa-plus"></i> {$LANG->getModule('upstream_add')}</a>
+        <a href="{$CONSOLE_URL}" class="btn btn-outline-secondary ms-auto">{$LANG->getModule('open_channels')}</a>
+        <a href="{$ADD_URL}" class="btn btn-primary"><i class="fa-solid fa-plus"></i> {$LANG->getModule('upstream_add')}</a>
     </div>
     {if empty($ROWS)}
     <div class="card">
@@ -33,23 +34,18 @@
                         {if $row.models_more gt 0}<span class="badge bg-body-secondary text-muted fw-normal">+{$row.models_more}</span>{/if}
                     </div>
                     <div class="row g-2 small text-center aigw-upstream-stats">
-                        <div class="col-3"><div class="text-muted">{$LANG->getModule('priority')}</div><div class="fw-medium">{$row.priority}</div></div>
-                        <div class="col-3"><div class="text-muted">{$LANG->getModule('weight')}</div><div class="fw-medium">{$row.weight}</div></div>
-                        <div class="col-3"><div class="text-muted">{$LANG->getModule('requests')}</div><div class="fw-medium">{$row.total_requests|dnumber}</div></div>
-                        <div class="col-3"><div class="text-muted">{$LANG->getModule('error_rate')}</div><div class="fw-medium{if $row.error_rate gt 10} text-danger{/if}">{$row.error_rate}%</div></div>
+                        <div class="col-6"><div class="text-muted">{$LANG->getModule('priority')}</div><div class="fw-medium">{$row.priority}</div></div>
+                        <div class="col-6"><div class="text-muted">{$LANG->getModule('weight')}</div><div class="fw-medium">{$row.weight}</div></div>
                     </div>
                     {if $row.cooling}
                     <div class="alert alert-warning small py-2 px-3 mt-3 mb-0">
                         <i class="fa-solid fa-snowflake"></i> {$LANG->getModule('cooling_for', $row.cool_left)}
-                        {if $row.last_error}<div class="text-truncate" title="{$row.last_error|escape:'html'}">{$row.last_error|escape:'html'}</div>{/if}
                     </div>
-                    {elseif $row.last_error and $row.last_error_time gt $smarty.now - 86400}
-                    <div class="small text-danger text-truncate mt-3" title="{$row.last_error|escape:'html'}"><i class="fa-solid fa-circle-exclamation"></i> {$row.last_error|escape:'html'}</div>
                     {/if}
                 </div>
                 <div class="card-footer bg-transparent d-flex gap-1 flex-wrap">
                     <button type="button" class="btn btn-sm btn-outline-primary" data-aigw-action="test" data-id="{$row.id}"><i class="fa-solid fa-plug-circle-check" data-icon="fa-plug-circle-check"></i> {$LANG->getModule('test')}</button>
-                    {if $row.cooling or $row.fail_count gt 0}<button type="button" class="btn btn-sm btn-outline-warning" data-aigw-action="reset" data-id="{$row.id}" data-refresh="1"><i class="fa-solid fa-rotate"></i> {$LANG->getModule('reset')}</button>{/if}
+                    {if $row.cooling}<button type="button" class="btn btn-sm btn-outline-warning" data-aigw-action="reset" data-id="{$row.id}" data-refresh="1"><i class="fa-solid fa-rotate"></i> {$LANG->getModule('reset')}</button>{/if}
                     <a href="{$row.url_edit}" class="btn btn-sm btn-outline-secondary ms-auto"><i class="fa-solid fa-pen"></i> {$LANG->getGlobal('edit')}</a>
                     <button type="button" class="btn btn-sm btn-outline-danger" data-aigw-action="delete" data-id="{$row.id}" data-confirm="{$LANG->getModule('confirm_delete')}" data-refresh="1"><i class="fa-solid fa-trash"></i></button>
                 </div>

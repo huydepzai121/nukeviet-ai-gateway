@@ -17,6 +17,8 @@ use NukeViet\Module\aigateway\Gateway\GoogleAuth;
 use NukeViet\Module\aigateway\Gateway\Json;
 use NukeViet\Module\aigateway\Gateway\Limiter;
 use NukeViet\Module\aigateway\Gateway\Router;
+use NukeViet\Module\aigateway\Relay\Price;
+use NukeViet\Module\aigateway\Relay\Relay;
 use NukeViet\Module\aigateway\Shared\Combos;
 use NukeViet\Module\aigateway\Shared\Keys;
 use NukeViet\Module\aigateway\Shared\ModelCaps;
@@ -109,7 +111,7 @@ trait Endpoints
     private function images(): void
     {
         $started = microtime(true);
-        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        $key = $this->enter();
         [$req] = $this->body();
         $model = self::required($req, 'model');
         self::required($req, 'prompt');
@@ -143,7 +145,7 @@ trait Endpoints
     private function speech(): void
     {
         $started = microtime(true);
-        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        $key = $this->enter();
         [$req] = $this->body();
         $model = self::required($req, 'model');
         $text = self::required($req, 'input');
@@ -172,7 +174,7 @@ trait Endpoints
     private function geminiSpeech(string $model, array $req, string $raw, bool $stream): void
     {
         $started = microtime(true);
-        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        $key = $this->enter();
         $text = '';
         $contents = (array) ($req['contents'] ?? []);
         array_walk_recursive($contents, function ($v, $k) use (&$text) {
@@ -196,7 +198,7 @@ trait Endpoints
     private function transcribe(): void
     {
         $started = microtime(true);
-        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        $key = $this->enter();
         $upload = $_FILES['file'] ?? null;
         if (!is_array($upload) or is_array($upload['error']) or $upload['error'] === UPLOAD_ERR_NO_FILE) {
             $limit = nv_converttoBytes((string) ini_get('post_max_size'));
@@ -237,7 +239,7 @@ trait Endpoints
     private function search(): void
     {
         $started = microtime(true);
-        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        $key = $this->enter();
         [$req] = $this->body();
         $model = self::provider($req);
         self::required($req, 'query');
@@ -251,7 +253,7 @@ trait Endpoints
     private function webFetch(): void
     {
         $started = microtime(true);
-        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        $key = $this->enter();
         [$req] = $this->body();
         $model = self::provider($req);
         $req['url'] = self::required($req, 'url');
@@ -278,7 +280,7 @@ trait Endpoints
     private function videoCreate(string $action): void
     {
         $started = microtime(true);
-        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        $key = $this->enter();
         [$req, $raw] = $this->body();
         $model = self::required($req, 'model');
         if (isset(Combos::all($this->db, $this->table)[$model])) {
@@ -308,7 +310,7 @@ trait Endpoints
 
     private function videoStatus(string $id): void
     {
-        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        $key = $this->enter();
         $this->limiter->checkRpm($key);
         $upId = $this->router->stickyGet(self::videoHash($key, $id));
         $up = $upId > 0 ? $this->router->upstream($upId, 'video') : null;
@@ -323,7 +325,7 @@ trait Endpoints
      */
     private function voices(): void
     {
-        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        $key = $this->enter();
         $this->limiter->checkRpm($key);
         $provider = $this->query('provider');
         if (!in_array($provider, ['elevenlabs', 'inworld', 'gemini'], true)) {
@@ -335,9 +337,9 @@ trait Endpoints
         }
         // Model đầu tiên bán được của upstream này, để khách ghép thành "model/giọng"
         $model = '';
-        foreach (Pricing::all($this->db, $this->table) as $row) {
-            if ($row['kind'] === 'tts' and Router::mapModel((string) $up['models'], $row['model']) !== null and Keys::modelAllowed((string) $key['allowed_models'], $row['model'])) {
-                $model = $row['model'];
+        foreach ($this->core->prices->own() as $name => $row) {
+            if ($row['kind'] === 'tts' and Keys::modelAllowed((string) $up['models'], (string) $name) and Keys::modelAllowed((string) $key['allowed_models'], (string) $name)) {
+                $model = (string) $name;
                 break;
             }
         }
@@ -356,7 +358,7 @@ trait Endpoints
 
             return;
         }
-        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        $key = $this->enter();
         foreach ($this->visibleModels($key, null) as $row) {
             if ($row['model'] === $name) {
                 $this->out->json(200, isset($this->headers['anthropic-version']) ? self::anthropicModel($row) : self::openaiModel($row));
@@ -373,7 +375,7 @@ trait Endpoints
      */
     private function modelInfo(): void
     {
-        $key = $this->limiter->authenticate(Limiter::extractKey($this->headers));
+        $key = $this->enter();
         $id = $this->query('id');
         if ($id === '') {
             throw Call::invalid('Missing required query param: id');
@@ -416,7 +418,6 @@ trait Endpoints
      */
     private function visibleModels(array $key, ?string $kind): array
     {
-        $prices = Pricing::all($this->db, $this->table);
         $combos = Combos::all($this->db, $this->table);
         $list = [];
         foreach ($combos as $combo) {
@@ -424,11 +425,11 @@ trait Endpoints
                 continue;
             }
             // Loại của combo là loại của model đầu tiên trong đó
-            $first = ComboRunner::leaves($combos, $combo['name'])[0] ?? '';
-            $list[] = ['model' => $combo['name'], 'title' => $combo['title'], 'vendor' => 'combo', 'add_time' => $combo['add_time'], 'kind' => isset($prices[$first]) ? self::kindOf($prices[$first]) : ''];
+            $first = Pricing::find($this->core, ComboRunner::leaves($combos, $combo['name'])[0] ?? '', null);
+            $list[] = ['model' => $combo['name'], 'title' => $combo['title'], 'vendor' => 'combo', 'add_time' => $combo['add_time'], 'kind' => $first === null ? '' : self::kindOf($first)];
         }
-        foreach ($prices as $row) {
-            (int) $row['is_public'] === 1 && $list[] = $row;
+        foreach ((new Relay($this->core, $this->db, $this->limiter))->models($key['token'], $key['user']) as $name) {
+            isset($combos[$name]) || $list[] = Pricing::find($this->core, $name, null) ?? Price::unknown()->row($name);
         }
 
         return array_values(array_filter($list, function ($row) use ($key, $kind) {
@@ -448,7 +449,8 @@ trait Endpoints
 
     private static function openaiModel(array $row): array
     {
-        return ['id' => $row['model'], 'object' => 'model', 'created' => (int) $row['add_time'], 'owned_by' => $row['vendor'] ?: 'system'];
+        // Như New API: thời điểm cố định và một chủ chung khi không biết ai làm ra model
+        return ['id' => $row['model'], 'object' => 'model', 'created' => (int) $row['add_time'] ?: 1626777600, 'owned_by' => $row['vendor'] ?: 'openai', 'supported_endpoint_types' => ['openai']];
     }
 
     private static function anthropicModel(array $row): array
@@ -515,7 +517,7 @@ trait Endpoints
         if (!$isCombo) {
             $this->price($name, self::priceKind($kind));
         }
-        $inflight = $this->admit($key);
+        $inflight = $this->admit($key, $isCombo ? ComboRunner::leaves($combos, $model) : [$name]);
         $retry ??= fn (array $res): bool => Router::retryable((int) $res['status'], 0, (string) $res['message']);
         $single = function (string $m) use ($kind, $inflight, $call, $retry, $isCombo): array {
             try {
@@ -558,19 +560,18 @@ trait Endpoints
      */
     private function mediaModel(string $kind, string $model): array
     {
-        $prices = Pricing::all($this->db, $this->table);
         $name = $model;
-        while ($kind === 'tts' and !isset($prices[$name]) and ($p = strrpos($name, '/')) !== false) {
+        while ($kind === 'tts' and !Pricing::named($this->core, $name) and ($p = strrpos($name, '/')) !== false) {
             $name = substr($name, 0, $p);
         }
 
-        return isset($prices[$name]) && $name !== $model ? [$name, substr($model, strlen($name) + 1)] : [$model, ''];
+        return $name !== $model && Pricing::named($this->core, $name) ? [$name, substr($model, strlen($name) + 1)] : [$model, ''];
     }
 
     private function runMedia(string $kind, string $model, int $inflight, bool $inCombo, callable $call, callable $retry): array
     {
         [$model, $voice] = $this->mediaModel($kind, $model);
-        $price = $this->price($model, self::priceKind($kind)) ?? ['kind' => $kind, 'price_input' => 0, 'price_output' => 0, 'price_cache_write' => 0, 'price_cache_read' => 0, 'price_unit' => 0];
+        $price = $this->price($model, self::priceKind($kind));
         $seats = $this->router->candidates($model, $kind, null);
         if (empty($seats)) {
             throw new ApiError(404, 'not_found_error', 'No upstream is configured for model ' . $model);

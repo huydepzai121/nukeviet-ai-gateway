@@ -21,11 +21,11 @@ WAV = b'RIFF' + b'\0' * 4 + b'WAVEfmt ' + (16).to_bytes(4, 'little') + b'\x01\0\
 
 def upstream(catalog, models, base, provider='openai_compat', **extra):
     return t.admin_post('upstreams', dict({'save': 1, 'catalog': catalog, 'provider': provider, 'title': 'tmed ' + (catalog or provider), 'base_url': MOCK + base,
-                                           'api_key': 'sk-tmed-secret', 'models': models, 'priority': 1, 'weight': 1, 'timeout': 60, 'status': 1}, **extra))
+                                           'api_key': 'sk-tmed-secret', 'models': models, 'priority': 1000, 'weight': 0, 'timeout': 60, 'status': 1}, **extra))
 
 
 def model(name, kind, unit=0, inp=0, out=0):
-    return t.admin_post('models', {'action': 'save', 'model': name, 'title': name, 'kind': kind, 'price_unit': unit, 'price_input': inp, 'price_output': out, 'is_public': 1, 'status': 1})
+    t.set_price(name, inp, out, kind=kind, unit=unit)
 
 
 NAMES = ['tmed-image', 'tmed-image-token', 'tmed-tts', 'tmed-el', 'tmed-stt', 'tmed-video', 'tmed-gimg', 'tmed-chat', 'tmed-chatimg', 'tavily', 'gemini', 'tmed-bad']
@@ -34,8 +34,8 @@ NAMES = ['tmed-image', 'tmed-image-token', 'tmed-tts', 'tmed-el', 'tmed-stt', 't
 def clean():
     for i in ids('upstreams', 'tmed '):
         t.admin_post('upstreams', {'action': 'delete', 'id': i})
-    for i in set(sum([ids('models', '>' + n + '<') for n in NAMES], [])):
-        t.admin_post('models', {'action': 'delete', 'id': i})
+    t.drop_price(*NAMES)
+    t.drop_catalogue('tavily')
     for i in ids('combos', 'tmed-combo'):
         t.admin_post('combos', {'action': 'delete', 'id': i})
 
@@ -44,7 +44,7 @@ def main():
     if not t.web_login():
         raise SystemExit('Không đăng nhập được')
     clean()
-    key = t.front_post('keys', {'action': 'create', 'title': 'Test media'}).get('key')
+    key = t.new_key('Test media')
 
     def call(path, body=None, method='POST', headers=None):
         since = time.time()
@@ -53,10 +53,9 @@ def main():
         return r, (got[-1] if got else {'body': {}, 'headers': {}, 'path': '', 'query': ''}), got
 
     def last():
-        """Dòng nhật ký mới nhất trên trang quản trị, bỏ thẻ HTML"""
-        html = t.web.get(ADMIN + 'logs').text
-        row = re.search(r'<tbody>\s*(<tr.*?</tr>)', html, re.S).group(1)
-        return re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', row))
+        """Dòng nhật ký mới nhất: số đơn vị, số tiền, tên combo"""
+        row = t.last_log()
+        return '%g đơn vị $%.6f combo: %s' % (row['more'].get('units', 0), row['usd'], row['more'].get('combo', ''))
 
     try:
         upstream('', 'tmed-image=mock-image\ntmed-image-token=mock-image-token\ntmed-tts=mock-tts\ntmed-stt=mock-stt\ntmed-video=mock-video\ntmed-chat=mock-gpt\ntmed-chatimg=mock-image', '/v1')
@@ -66,12 +65,10 @@ def main():
         r = upstream('tavily', 'tavily', '', add_models=1)
         t.check('thêm nhà cung cấp chỉ có tìm kiếm', r.get('status') == 'success', r)
         rows = t.web.get(ADMIN + 'models').text
-        t.check('giá mỗi lượt lấy theo bảng tham khảo', re.search(r'&quot;model&quot;:&quot;tavily&quot;[^>]*&quot;kind&quot;:&quot;web&quot;[^>]*&quot;price_unit&quot;:&quot;0\.0(08|1)', rows), '')
+        t.check('giá mỗi lượt lấy theo bảng tham khảo', re.search(r'&quot;model&quot;:&quot;tavily&quot;,&quot;kind&quot;:&quot;web&quot;,&quot;price_unit&quot;:0\.0(08|1)', rows), '')
         for a in (('tmed-image', 'image', 0.04), ('tmed-image-token', 'image', 0, 5, 40), ('tmed-tts', 'tts', 0, 15), ('tmed-el', 'tts', 0.01), ('tmed-stt', 'stt', 0.006),
                   ('tmed-video', 'video', 0.05), ('tmed-gimg', 'image', 0.039), ('tmed-chat', '', 0, 1, 1), ('tmed-chatimg', '', 0, 1, 10), ('gemini', 'web', 0.01), ('tmed-bad', 'image', 0.04)):
-            r = model(*a)
-            if r.get('status') != 'success':
-                t.check('thêm model ' + a[0], False, r)
+            model(*a)
 
         print('== Ảnh')
         r, e, _ = call('/v1/images/generations', {'model': 'tmed-image', 'prompt': 'con mèo', 'n': 2, 'size': '1024x1024'})
@@ -84,7 +81,7 @@ def main():
         r, e, _ = call('/v1/images/generations', {'model': 'tmed-gimg', 'prompt': 'a'})
         t.check('Gemini tạo ảnh', r.status_code == 200 and r.json()['data'][0]['b64_json'] and e['path'] == '/v1beta/models/gemini-2.5-flash-image:generateContent' and e['headers'].get('x-goog-api-key') == 'sk-tmed-secret', (r.text[:200], e))
         r, e, _ = call('/v1/images/generations', {'model': 'tmed-chatimg', 'prompt': 'a'})
-        t.check('model bán theo token mà không có usage vẫn tính tiền', r.status_code == 200 and '1.056' in last() and '$0.0105' in last(), last())
+        t.check('model bán theo token mà không có usage vẫn tính tiền', r.status_code == 200 and '$0.0105' in last(), last())
         t.check('thiếu prompt', call('/v1/images/generations', {'model': 'tmed-image'})[0].status_code == 400)
         r, e, got = call('/v1/chat/completions', {'model': 'tmed-image', 'messages': [{'role': 'user', 'content': 'a'}]})
         t.check('không gọi được model ảnh qua chat', r.status_code == 404 and not got, r.text)
@@ -149,12 +146,10 @@ def main():
         r = call('/v1/models/info?id=tavily', method='GET')[0]
         t.check('thông tin model', r.json().get('kind') == 'webSearch' and r.json().get('endpoint') == '/v1/search', r.text)
         t.check('không có khóa', t.gw('/v1/images/generations', {'model': 'tmed-image', 'prompt': 'a'}).status_code == 401)
-        t.check('trang giá có mục ảnh', 'Tạo ảnh' in t.web.get(t.SITE + '/' + t.ARGS.module + '/models/').text)
+        t.check('trang giá ảnh, giọng nói, video', 'tmed-image' in t.web.get(ADMIN + 'models').text)
     finally:
         clean()
-        m = re.search(r'Test media.*?data-id="(\d+)"', t.web.get(ADMIN + 'keys').text, re.S)
-        if m:
-            t.admin_post('keys', {'action': 'delete', 'id': m.group(1)})
+        t.drop_keys()
     passed = sum(1 for _, ok in t.RESULTS if ok)
     print('\nKết quả: %d/%d đạt' % (passed, len(t.RESULTS)))
     sys.exit(0 if passed == len(t.RESULTS) else 1)

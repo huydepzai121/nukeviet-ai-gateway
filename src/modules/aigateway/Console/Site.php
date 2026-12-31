@@ -23,10 +23,8 @@ final class Site
      * Mục menu chưa có máy chủ, ẩn đi cho tới khi làm xong
      */
     private const NOT_READY = [
-        'nav.pricing', 'nav.rankings', 'side.chat', 'side.admin', 'side.drawing', 'side./playground', 'side./chat', 'side./keys', 'side./usage-logs/common',
-        'side./usage-logs/audit', 'side./usage-logs/task', 'side./channels', 'side./models/metadata', 'side./users',
-        'side./redemption-codes', 'side./subscriptions', 'side./system-info', 'side./task-plugins', 'side./request-processing',
-        'side./system-settings'
+        'nav.rankings', 'side.chat', 'side.drawing', 'side./playground', 'side./chat', 'side./usage-logs/task', 'side./users',
+        'side./redemption-codes', 'side./subscriptions', 'side./system-info', 'side./task-plugins', 'side./request-processing', 'side./system-settings'
     ];
 
     public function __construct(private App $app)

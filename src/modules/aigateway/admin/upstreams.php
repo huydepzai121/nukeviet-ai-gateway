@@ -13,8 +13,12 @@ if (!defined('NV_IS_FILE_ADMIN')) {
 use NukeViet\Module\aigateway\Gateway\GoogleAuth;
 use NukeViet\Module\aigateway\Gateway\Kernel;
 use NukeViet\Module\aigateway\Gateway\UpstreamClient;
+use NukeViet\Module\aigateway\Relay\Channel;
+use NukeViet\Module\aigateway\Relay\Core;
+use NukeViet\Module\aigateway\Relay\Declared;
 use NukeViet\Module\aigateway\Shared\ProviderCatalog;
-use NukeViet\Module\aigateway\Shared\ThinkingCaps;
+
+$core = Core::ofSite($module_name);
 
 $providers = [
     'anthropic' => ['format' => 'anthropic', 'base' => Kernel::DEFAULT_BASE['anthropic']],
@@ -27,20 +31,19 @@ $providers = [
 ];
 
 /**
- * Giải mã khóa đã lưu
+ * Kênh khai báo ở trang này, viết lại theo các ô của biểu mẫu
  */
-function nv_aigw_decrypt(string $value): string
+function nv_aigw_declared(?Channel $c): ?array
 {
-    global $crypt;
+    if ($c === null or !isset($c->legacy['provider'])) {
+        return null;
+    }
+    $old = $c->legacy + ['catalog' => '', 'api_format' => 'openai', 'aws_region' => '', 'aws_access_key' => '', 'aws_secret_key' => '', 'extra_headers' => '', 'max_concurrency' => 0, 'timeout' => 600, 'tail' => ''];
 
-    if ($value === '') {
-        return '';
-    }
-    try {
-        return (string) $crypt->decrypt($value);
-    } catch (Throwable $e) {
-        return '';
-    }
+    return [
+        'id' => $c->id, 'title' => $c->name, 'base_url' => $c->baseUrl === '' ? '' : $c->baseUrl . $old['tail'], 'models' => Declared::text($c), 'priority' => $c->priority, 'weight' => $c->weight,
+        'status' => (int) ($c->status === Channel::ENABLED), 'api_key' => $c->sealedKey, 'plain_key' => $c->key, 'cooldown_until' => $c->cooldownUntil
+    ] + $old;
 }
 
 /**
@@ -73,69 +76,6 @@ function nv_aigw_fetch_models(array $row, string $key): ?array
     return UpstreamClient::get($url, $headers);
 }
 
-/**
- * Hãng làm ra model, suy từ tên. Khách nhìn thấy giá trị này nên không ghi nhà cung cấp trung gian.
- */
-function nv_aigw_vendor(string $model): string
-{
-    $name = strtolower(substr((string) strrchr('/' . $model, '/'), 1));
-    foreach (['claude' => 'anthropic', 'gpt' => 'openai', 'o1' => 'openai', 'o3' => 'openai', 'o4' => 'openai', 'gemini' => 'google', 'gemma' => 'google', 'deepseek' => 'deepseek', 'qwen' => 'qwen', 'glm' => 'zai', 'kimi' => 'moonshot', 'minimax' => 'minimax', 'llama' => 'meta', 'mistral' => 'mistral', 'grok' => 'xai', 'mimo' => 'xiaomi'] as $prefix => $vendor) {
-        if (str_starts_with($name, $prefix)) {
-            return $vendor;
-        }
-    }
-
-    return '';
-}
-
-/**
- * Thêm vào bảng giá các model chưa có, theo giá tham khảo. Model chưa rõ giá được thêm ở trạng thái tắt.
- *
- * @return int[] số model đã thêm, số model đang tắt vì chưa rõ giá
- */
-function nv_aigw_add_models(string $models, string $catalog, string $provider): array
-{
-    global $db, $aigw_table;
-
-    $entry = ProviderCatalog::get($catalog);
-    $known = array_flip($db->query('SELECT model FROM ' . $aigw_table . '_models')->fetchAll(PDO::FETCH_COLUMN));
-    $sth = $db->prepare('INSERT INTO ' . $aigw_table . '_models (model, title, vendor, price_input, price_output, price_cache_write, price_cache_read, kind, price_unit, context_window, is_public, status, add_time)
-        VALUES (:model, :title, :vendor, :price_input, :price_output, :price_cache_write, :price_cache_read, :kind, :price_unit, :context_window, 1, :status, ' . NV_CURRENTTIME . ')');
-    $added = $off = 0;
-    foreach (preg_split('/[\r\n,]+/', $models) as $line) {
-        [$name, $target] = array_map('trim', explode('=', $line, 2)) + [1 => ''];
-        if ($name === '' or isset($known[$name]) or strlen($name) > 150 or !preg_match('/^[A-Za-z0-9._:\/@-]+$/', $name)) {
-            continue;
-        }
-        $known[$name] = true;
-        $price = ProviderCatalog::price($catalog ?: $provider, $target ?: $name) ?? ProviderCatalog::price($catalog ?: $provider, $name);
-        $media = ProviderCatalog::mediaModel($catalog, $provider, $target ?: $name) ?? ProviderCatalog::mediaModel($catalog, $provider, $name);
-        [$kind, $title, $unit] = $media ?? ['', $entry['models'][$name][0] ?? $name, 0];
-        if ($kind === 'tts') {
-            // Giá tham khảo tính theo token còn giọng nói bán theo ký tự, không dùng chung được
-            $price = null;
-        }
-        // Giá 0 đồng nghĩa với bán miễn phí: để quản trị viên tự quyết định
-        $status = ($unit > 0 or ($price !== null and $price[0] + $price[1] > 0)) ? 1 : 0;
-        $price ??= [0, 0, 0, 0];
-        $sth->bindValue(':model', $name, PDO::PARAM_STR);
-        $sth->bindValue(':title', nv_substr($title, 0, 190), PDO::PARAM_STR);
-        $sth->bindValue(':vendor', nv_aigw_vendor($target ?: $name), PDO::PARAM_STR);
-        foreach (['price_input', 'price_output', 'price_cache_write', 'price_cache_read'] as $i => $field) {
-            $sth->bindValue(':' . $field, number_format((float) $price[$i], 6, '.', ''), PDO::PARAM_STR);
-        }
-        $sth->bindValue(':kind', $kind, PDO::PARAM_STR);
-        $sth->bindValue(':price_unit', number_format((float) $unit, 6, '.', ''), PDO::PARAM_STR);
-        $sth->bindValue(':context_window', $kind !== '' ? 0 : (int) ThinkingCaps::of($catalog, $target ?: $name)['ctx'], PDO::PARAM_INT);
-        $sth->bindValue(':status', $status, PDO::PARAM_INT);
-        $sth->execute();
-        ++$added;
-        $off += 1 - $status;
-    }
-
-    return [$added, $off];
-}
-
 // Lấy danh sách model ngay trên biểu mẫu, dùng khóa vừa nhập hoặc khóa đã lưu
 if ($nv_Request->get_title('action', 'post', '') === 'fetch_models') {
     nv_aigw_admin_check();
@@ -148,9 +88,9 @@ if ($nv_Request->get_title('action', 'post', '') === 'fetch_models') {
     }
     if ($key === '' and $id > 0) {
         // Khóa đã lưu chỉ gửi tới đúng địa chỉ đã lưu
-        $saved = $db->query('SELECT base_url, api_key FROM ' . $aigw_table . '_upstreams WHERE id=' . $id)->fetch();
-        if (!empty($saved) and $saved['base_url'] === $base_url) {
-            $key = nv_aigw_decrypt((string) $saved['api_key']);
+        $saved = nv_aigw_declared($core->channels->find($id));
+        if ($saved !== null and $saved['base_url'] === $base_url) {
+            $key = $saved['plain_key'];
         }
     }
     $res = nv_aigw_fetch_models(['catalog' => $nv_Request->get_title('catalog', 'post', ''), 'provider' => $provider, 'base_url' => $base_url, 'api_format' => $providers[$provider]['format']], $key);
@@ -177,28 +117,28 @@ if ($nv_Request->get_title('action', 'post', '') === 'fetch_models') {
 if ($nv_Request->isset_request('action', 'post')) {
     nv_aigw_admin_check();
     $id = $nv_Request->get_absint('id', 'post', 0);
-    $row = $db->query('SELECT * FROM ' . $aigw_table . '_upstreams WHERE id=' . $id)->fetch();
-    if (empty($row)) {
+    $row = nv_aigw_declared($core->channels->find($id));
+    if ($row === null) {
         nv_jsonOutput(['status' => 'error', 'mess' => $nv_Lang->getModule('upstream_not_found')]);
     }
     $action = $nv_Request->get_title('action', 'post', '');
     if ($action === 'toggle') {
-        $db->exec('UPDATE ' . $aigw_table . '_upstreams SET status=' . ((int) $row['status'] ? 0 : 1) . ', edit_time=' . NV_CURRENTTIME . ' WHERE id=' . $id);
+        $db->exec('UPDATE ' . $aigw_table . '_channels SET status=' . ($row['status'] ? Channel::DISABLED : Channel::ENABLED) . ' WHERE id=' . $id);
         nv_jsonOutput(['status' => 'success']);
     }
     if ($action === 'reset') {
-        $db->exec('UPDATE ' . $aigw_table . "_upstreams SET fail_count=0, cooldown_until=0, backoff_level=0, last_error='' WHERE id=" . $id);
+        $db->exec('UPDATE ' . $aigw_table . '_channels SET cooldown_until=0, backoff_level=0 WHERE id=' . $id);
         nv_jsonOutput(['status' => 'success', 'refresh' => 1]);
     }
     if ($action === 'delete') {
-        $db->exec('DELETE FROM ' . $aigw_table . '_upstreams WHERE id=' . $id);
+        $db->exec('DELETE FROM ' . $aigw_table . '_channels WHERE id=' . $id);
         $db->exec('DELETE FROM ' . $aigw_table . '_sticky WHERE upstream_id=' . $id);
         nv_insert_logs(NV_LANG_DATA, $module_name, 'Delete upstream', $row['title'], $admin_info['userid']);
         nv_jsonOutput(['status' => 'success', 'refresh' => 1]);
     }
     if ($action === 'test') {
         // Gọi endpoint danh sách model của upstream để kiểm tra khóa
-        $key = nv_aigw_decrypt((string) $row['api_key']);
+        $key = $row['plain_key'];
         if (GoogleAuth::uses($row)) {
             // Vertex AI không có danh sách model: thử lấy token để kiểm tra khóa
             try {
@@ -240,8 +180,8 @@ $is_form = ($id > 0 || $nv_Request->isset_request('add', 'get') || $nv_Request->
 if ($is_form) {
     $row = [];
     if ($id > 0) {
-        $row = $db->query('SELECT * FROM ' . $aigw_table . '_upstreams WHERE id=' . $id)->fetch();
-        if (empty($row)) {
+        $row = nv_aigw_declared($core->channels->find($id));
+        if ($row === null) {
             nv_redirect_location(nv_aigw_admin_url($op, [], false));
         }
     }
@@ -256,8 +196,8 @@ if ($is_form) {
             'aws_region' => preg_replace('/[^a-z0-9-]/', '', strtolower($nv_Request->get_title('aws_region', 'post', ''))),
             'aws_access_key' => preg_replace('/[^A-Za-z0-9]/', '', $nv_Request->get_title('aws_access_key', 'post', '')),
             'models' => trim($nv_Request->get_textarea('models', '', '', false)),
-            'priority' => $nv_Request->get_int('priority', 'post', 10),
-            'weight' => max(1, min(1000, $nv_Request->get_absint('weight', 'post', 1))),
+            'priority' => $nv_Request->get_int('priority', 'post', 0),
+            'weight' => min(1000, $nv_Request->get_absint('weight', 'post', 0)),
             'max_concurrency' => min(10000, $nv_Request->get_absint('max_concurrency', 'post', 0)),
             'timeout' => max(30, min(3600, $nv_Request->get_absint('timeout', 'post', 600))),
             'status' => $nv_Request->get_bool('status', 'post', false) ? 1 : 0
@@ -318,39 +258,35 @@ if ($is_form) {
         $data['extra_headers'] = empty($headers) ? '' : json_encode($headers, JSON_UNESCAPED_UNICODE);
         $data['api_format'] = $providers[$data['provider']]['format'];
 
-        $fields = ['title', 'provider', 'catalog', 'api_format', 'base_url', 'aws_region', 'aws_access_key', 'extra_headers', 'models', 'priority', 'weight', 'max_concurrency', 'timeout', 'status'];
-        $set = [];
-        foreach ($fields as $f) {
-            $set[$f] = $data[$f];
+        [$address, $tail] = Declared::address($data['base_url'], $data['catalog'], $data['provider']);
+        [$names, $table] = Declared::models($data['models']);
+        $legacy = ['tail' => $tail, 'aws_secret_key' => $aws_secret !== '' ? $crypt->encrypt($aws_secret) : (string) ($row['aws_secret_key'] ?? '')];
+        foreach (['provider', 'catalog', 'api_format', 'aws_region', 'aws_access_key', 'extra_headers', 'max_concurrency', 'timeout'] as $f) {
+            $legacy[$f] = $data[$f];
         }
+        $set = [
+            'type' => Declared::type($data['catalog'], $data['provider'], $data['api_format']), 'name' => $data['title'], 'base_url' => $address, 'models' => implode(',', $names),
+            'model_mapping' => $table ? json_encode($table, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : null, 'priority' => $data['priority'], 'weight' => $data['weight'],
+            'status' => $data['status'] ? Channel::ENABLED : Channel::DISABLED, 'legacy' => json_encode($legacy, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)
+        ];
         if ($api_key !== '') {
-            $set['api_key'] = $crypt->encrypt($api_key);
-        }
-        if ($aws_secret !== '') {
-            $set['aws_secret_key'] = $crypt->encrypt($aws_secret);
+            $set += ['api_key' => $crypt->encrypt($api_key), 'access_token' => null];
         }
         if ($id > 0) {
-            $set['edit_time'] = NV_CURRENTTIME;
-            $sql = 'UPDATE ' . $aigw_table . '_upstreams SET ' . implode(', ', array_map(fn ($f) => $f . '=:' . $f, array_keys($set))) . ' WHERE id=' . $id;
+            $core->sql->exec('UPDATE ' . $aigw_table . '_channels SET ' . implode('=?, ', array_keys($set)) . '=? WHERE id=?', [...array_values($set), $id]);
         } else {
-            $set += ['api_key' => '', 'aws_secret_key' => '', 'add_time' => NV_CURRENTTIME, 'edit_time' => NV_CURRENTTIME];
-            $sql = 'INSERT INTO ' . $aigw_table . '_upstreams (' . implode(', ', array_keys($set)) . ') VALUES (:' . implode(', :', array_keys($set)) . ')';
+            $core->sql->insert($aigw_table . '_channels', $set + ['api_key' => '', 'created_time' => NV_CURRENTTIME, 'settings' => '', 'setting' => '']);
         }
-        $sth = $db->prepare($sql);
-        foreach ($set as $f => $v) {
-            $sth->bindValue(':' . $f, $v, is_int($v) ? PDO::PARAM_INT : PDO::PARAM_STR);
-        }
-        $sth->execute();
         nv_insert_logs(NV_LANG_DATA, $module_name, $id ? 'Edit upstream' : 'Add upstream', $data['title'], $admin_info['userid']);
         $mess = $nv_Lang->getGlobal('save_success');
         if ($nv_Request->get_bool('add_models', 'post', false)) {
-            $mess .= '. ' . $nv_Lang->getModule('catalog_models_added', ...nv_aigw_add_models($data['models'], $data['catalog'], $data['provider']));
+            $mess .= '. ' . $nv_Lang->getModule('catalog_models_added', ...Declared::price($core, $data['models'], $data['catalog'], $data['provider']));
         }
         nv_jsonOutput(['status' => 'success', 'mess' => $mess, 'redirect' => nv_aigw_admin_url($op, [], false)]);
     }
 
-    if (empty($row)) {
-        $row = ['id' => 0, 'title' => '', 'provider' => 'anthropic', 'catalog' => '', 'base_url' => '', 'aws_region' => 'us-east-1', 'aws_access_key' => '', 'models' => "*", 'priority' => 10, 'weight' => 1, 'max_concurrency' => 0, 'timeout' => 600, 'status' => 1, 'api_key' => '', 'aws_secret_key' => '', 'extra_headers' => ''];
+    if (!$row) {
+        $row = ['id' => 0, 'title' => '', 'provider' => 'anthropic', 'catalog' => '', 'base_url' => '', 'aws_region' => 'us-east-1', 'aws_access_key' => '', 'models' => "*", 'priority' => 0, 'weight' => 0, 'max_concurrency' => 0, 'timeout' => 600, 'status' => 1, 'api_key' => '', 'aws_secret_key' => '', 'extra_headers' => ''];
     }
     $row['has_key'] = $row['api_key'] !== '';
     $row['has_secret'] = $row['aws_secret_key'] !== '';
@@ -378,20 +314,26 @@ if ($is_form) {
 
 // Danh sách
 $page_title = $nv_Lang->getModule('menu_upstreams');
-$rows = $db->query('SELECT u.*, (SELECT COUNT(*) FROM ' . $aigw_table . '_inflight i WHERE i.upstream_id=u.id) AS inflight FROM ' . $aigw_table . '_upstreams u ORDER BY u.priority ASC, u.id ASC')->fetchAll();
-foreach ($rows as &$r) {
-    $r['catalog_name'] = ProviderCatalog::get((string) $r['catalog'])['name'] ?? '';
-    $r['cooling'] = (int) $r['cooldown_until'] > NV_CURRENTTIME;
-    $r['cool_left'] = max(0, (int) $r['cooldown_until'] - NV_CURRENTTIME);
-    $r['models_list'] = array_slice(array_filter(array_map('trim', preg_split('/[\r\n,]+/', (string) $r['models']))), 0, 6);
-    $r['models_more'] = max(0, count(array_filter(preg_split('/[\r\n,]+/', (string) $r['models']))) - 6);
-    $r['url_edit'] = nv_aigw_admin_url($op, ['id' => $r['id']]);
-    $r['error_rate'] = (int) $r['total_requests'] > 0 ? round((int) $r['total_errors'] * 100 / (int) $r['total_requests'], 1) : 0;
+$rows = [];
+foreach ($core->channels->select('ORDER BY priority DESC, id') as $c) {
+    $r = nv_aigw_declared($c);
+    if ($r === null) {
+        continue;
+    }
+    $models = Channel::csv($c->models);
+    $rows[] = [
+        'catalog_name' => ProviderCatalog::get((string) $r['catalog'])['name'] ?? '',
+        'cooling' => $c->cooldownUntil > NV_CURRENTTIME,
+        'cool_left' => max(0, $c->cooldownUntil - NV_CURRENTTIME),
+        'models_list' => array_slice($models, 0, 6),
+        'models_more' => max(0, count($models) - 6),
+        'url_edit' => nv_aigw_admin_url($op, ['id' => $c->id])
+    ] + $r;
 }
-unset($r);
 
 $tpl = nv_aigw_admin_tpl('upstreams.tpl');
 $tpl->assign('ROWS', $rows);
+$tpl->assign('CONSOLE_URL', nv_aigw_console_url('channels'));
 $tpl->assign('ADD_URL', nv_aigw_admin_url($op, ['add' => 1]));
 $contents = $tpl->fetch('upstreams.tpl');
 

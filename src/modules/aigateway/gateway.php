@@ -12,6 +12,10 @@ if (!defined('NV_MAINFILE') or !defined('NV_AIGW_ENTRY')) {
     exit('Stop!!!');
 }
 
+use NukeViet\Module\aigateway\Console\App;
+use NukeViet\Module\aigateway\Gateway\Kernel;
+use NukeViet\Module\aigateway\Relay\Core;
+
 // Tìm module đã cài từ thư mục aigateway (có thể cài với tên khác)
 $aigw_module = '';
 foreach ($sys_mods as $_title => $_mod) {
@@ -41,14 +45,8 @@ if (preg_match('#^/?console(/|$)#', $aigw_path)) {
 }
 $aigw_path = preg_replace('#[^a-zA-Z0-9/_\-.:@()]#', '', $aigw_path);
 
-$kernel = new NukeViet\Module\aigateway\Gateway\Kernel(
-    $db,
-    $db_config['prefix'],
-    $sys_mods[$aigw_module]['module_data'],
-    $crypt,
-    NV_CLIENT_IP,
-    (string) NV_USER_AGENT,
-    $nv_Request
-);
+$aigw_core = Core::ofSite($aigw_module);
+$kernel = new Kernel($db, $aigw_core, $nv_Request);
 $kernel->run($aigw_path, strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')));
+App::background($aigw_core, $nv_Request)->tick();
 exit();

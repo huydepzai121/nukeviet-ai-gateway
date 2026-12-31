@@ -380,7 +380,6 @@ function nv_aigw_theme_data()
         return $base . '&amp;' . NV_NAME_VARIABLE . '=' . $gw . ($func != 'main' ? '&amp;' . NV_OP_VARIABLE . '=' . $func : '');
     };
     $is_gw = ($gw !== '' and $module_name == $gw);
-    $app_ops = ['dashboard', 'keys', 'usage', 'topup'];
 
     $nav = [];
     $home_url = $gw !== '' ? $gw_url('main') : $base;
@@ -389,30 +388,16 @@ function nv_aigw_theme_data()
         'url' => $home_url,
         'active' => ($home or ($is_gw and $op == 'main'))
     ];
-    if ($gw !== '' and defined('NV_IS_USER')) {
-        // Đã đăng nhập: vào thẳng các trang làm việc
-        $nav[] = [
-            'title' => $nv_Lang->getModule('ag_nav_console'),
-            'url' => $gw_url('dashboard'),
-            'active' => ($is_gw and in_array($op, $app_ops, true))
-        ];
-        $nav[] = [
-            'title' => $nv_Lang->getModule('ag_nav_pricing'),
-            'url' => $gw_url('models'),
-            'active' => ($is_gw and $op == 'models')
-        ];
-        $nav[] = [
-            'title' => $nv_Lang->getModule('ag_nav_docs'),
-            'url' => $gw_url('docs'),
-            'active' => ($is_gw and $op == 'docs')
-        ];
-    } elseif ($gw !== '') {
-        // Khách: chỉ có trang chủ, menu trỏ tới các phần của trang chủ
-        foreach (['features' => 'ag_nav_features', 'pricing' => 'ag_nav_pricing', 'integrations' => 'ag_nav_integrations', 'faq' => 'ag_nav_faq'] as $anchor => $key) {
+    if ($gw !== '') {
+        $pages = ['models' => 'ag_nav_pricing', 'docs' => 'ag_nav_docs'];
+        if (defined('NV_IS_USER')) {
+            $pages = ['dashboard' => 'ag_nav_console'] + $pages;
+        }
+        foreach ($pages as $func => $key) {
             $nav[] = [
                 'title' => $nv_Lang->getModule($key),
-                'url' => $home_url . '#' . $anchor,
-                'active' => false
+                'url' => $gw_url($func),
+                'active' => ($is_gw and $op == $func)
             ];
         }
     }

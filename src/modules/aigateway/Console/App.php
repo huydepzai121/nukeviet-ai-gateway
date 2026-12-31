@@ -14,6 +14,7 @@ if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
 }
 
+use NukeViet\Module\aigateway\Relay\Core;
 use NukeViet\Module\aigateway\Shared\Billing;
 
 /**
@@ -29,36 +30,48 @@ final class App
     /**
      * Bản của module, giao diện hiện ở góc trang. Đổi cùng version.php
      */
-    public const VERSION = '5.0.08';
+    public const VERSION = '5.0.09';
 
     public Members $members;
+    public Options $options;
+    public Sql $sql;
+    public Billing $billing;
+    public string $table;
+    public string $users;
     public Sessions $sessions;
     public Flows $flows;
     public Site $site;
+    /** Có việc nền vừa được xếp, cần chạy ngay sau khi trả lời */
+    public bool $afterReply = false;
 
     /**
-     * @param string $table Tiền tố bảng của module, ví dụ nv5_aigateway
-     * @param string $users Bảng users
      * @param string $base  Đường dẫn của console, ví dụ /console
      * @param array{userid: int, logtime: int, admin: bool, asked: int, since: int}|null $visitor Người đang đăng nhập NukeViet
      */
     public function __construct(
         public Req $req,
-        public Sql $sql,
-        public Options $options,
-        public Billing $billing,
-        public string $table,
-        public string $users,
+        public Core $core,
         public string $clid,
-        public string $moduleAdmins,
         public string $base,
         public float $usdRate,
         public ?array $visitor
     ) {
-        $this->members = new Members($this);
+        foreach (['sql', 'options', 'billing', 'table', 'users', 'members'] as $name) {
+            $this->{$name} = $core->{$name};
+        }
         $this->sessions = new Sessions($this);
-        $this->flows = new Flows($sql, $table);
+        $this->flows = new Flows($this->sql, $this->table);
         $this->site = new Site($this);
+    }
+
+    /**
+     * Bản chỉ dùng để chạy việc nền, không có người đang xem
+     *
+     * @param \NukeViet\Core\Request $request
+     */
+    public static function background(Core $core, $request): self
+    {
+        return new self(new Req($request, 'GET', '/'), $core, '', '', $core->options->float('USDExchangeRate'), null);
     }
 
     /**
@@ -67,21 +80,6 @@ final class App
     public function toQuota(float $amount): int
     {
         return (int) round($amount / ($this->billing->currency() === 'USD' ? 1 : $this->usdRate) * self::QUOTA_PER_UNIT);
-    }
-
-    /**
-     * Số quota viết theo loại tiền mà site hiển thị
-     */
-    public function shownQuota(int $quota): string
-    {
-        [$sign, $rate] = match ($this->options->get('general_setting.quota_display_type')) {
-            'TOKENS' => ['', 0.0],
-            'CNY' => ['¥', $this->options->float('USDExchangeRate')],
-            'CUSTOM' => [trim($this->options->get('general_setting.custom_currency_symbol')) ?: '¤', $this->options->float('general_setting.custom_currency_exchange_rate')],
-            default => ['＄', 1.0]
-        };
-
-        return $rate == 0.0 ? $quota . ' quota points' : $sign . number_format($quota / self::QUOTA_PER_UNIT * $rate, 6, '.', '');
     }
 
     /**
@@ -97,11 +95,16 @@ final class App
 
     public function run(): Reply
     {
+        $audit = new Audit($this);
+        $noted = $audit->look();
         try {
-            return $this->route();
+            $reply = $this->route();
         } catch (Stop $e) {
-            return $e->reply;
+            $reply = $e->reply;
         }
+        $noted && $audit->end($reply);
+
+        return $reply;
     }
 
     private function route(): Reply
@@ -130,6 +133,9 @@ final class App
             'POST /api/user/reset' => fn () => (new Register($this))->reset(),
             'POST /api/user/auth/refresh' => fn () => $auth->refresh(),
             'POST /api/user/auth/logout' => fn () => $auth->logout(),
+            'GET /api/pricing' => fn () => (new Square($this))->prices($this->viewer('nav.pricing')),
+            'GET /api/perf-metrics/summary' => fn () => (new Health($this, $this->viewer('nav.pricing')))->summary(),
+            'GET /api/perf-metrics' => fn () => (new Health($this, $this->viewer('nav.pricing')))->of(),
             default => null
         };
         if ($open !== null) {
@@ -144,6 +150,8 @@ final class App
         $account = new Account($this, $me);
         $twoStep = new TwoStep($this);
         $funds = new Funds($this);
+        $keys = new ApiKeys($this, $me);
+        $mine = new Logbook($this, $me);
         $own = match ($route) {
             'GET /api/user/self' => fn () => Reply::data($me->profile()),
             'PUT /api/user/self' => fn () => $account->update(),
@@ -168,9 +176,22 @@ final class App
             'POST /api/user/2fa/backup_codes' => fn () => $twoStep->renewCodes($me),
             'GET /api/verify/methods' => fn () => (new Proofs($this))->methods($me),
             'POST /api/verify' => fn () => (new Proofs($this))->verify($me),
-            'GET /api/uptime/status' => fn () => Reply::data([]),
-            'GET /api/data/self' => fn () => Reply::data([]),
-            'GET /api/data/perf-metrics/summary' => fn () => $me->isAdmin() ? (new Health($this))->summary() : Reply::forbidden(),
+            'GET /api/uptime/status' => fn () => Reply::data($this->options->on('console_setting.uptime_kuma_enabled') ? $this->options->json('kept.uptime') : []),
+            'GET /api/user/self/groups', 'GET /api/user/groups' => fn () => Reply::data($this->core->groups->shown($me->group)),
+            'GET /api/user/models' => fn () => $this->modelsOf($me, $this->req->query('group')),
+            'GET /api/token', 'GET /api/token/search' => fn () => $keys->list(),
+            'GET /api/token/auto-groups' => fn () => $keys->autoGroups(),
+            'POST /api/token' => fn () => $keys->add(),
+            'PUT /api/token' => fn () => $keys->update(),
+            'GET /api/log/self' => fn () => $mine->list(),
+            'GET /api/log/self/stat' => fn () => $mine->stat(),
+            'GET /api/log/self/export' => fn () => $mine->export(),
+            'GET /api/data/self' => fn () => $mine->hourly(),
+            'GET /api/audit/self' => fn () => (new Audit($this))->list($me, true),
+            'GET /api/audit' => fn () => $me->isAdmin() ? (new Audit($this))->list($me, false) : Reply::forbidden(),
+            'GET /api/option' => fn () => $me->isRoot() ? (new Desk($this))->list() : Reply::forbidden(),
+            'PUT /api/option' => fn () => $me->isRoot() ? (new Desk($this))->save(false) : Reply::forbidden(),
+            'PUT /api/option/batch' => fn () => $me->isRoot() ? (new Desk($this))->save(true) : Reply::forbidden(),
             default => null
         };
         if ($own !== null) {
@@ -181,7 +202,160 @@ final class App
             return $this->sessions->end($me, $m[3] ?? $m[2]) ? Reply::ok() : Reply::refuse('Session not found');
         }
 
+        if (preg_match('#^(GET|DELETE) /api/token/(\d{1,9})$#', $route, $m)) {
+            return $m[1] === 'GET' ? $keys->show((int) $m[2]) : $keys->delete((int) $m[2]);
+        }
+        if (preg_match('#^POST /api/token/(\d{1,9})/key$#', $route, $m)) {
+            return $keys->reveal((int) $m[1]);
+        }
+        if (str_starts_with($path, '/api/system-task/') or str_starts_with($path, '/api/system-info/')) {
+            return $me->isRoot() ? $this->systemRoute($route) : Reply::forbidden();
+        }
+        if (preg_match('#^/api/(channel|log|group|user|redemption|data|option|models|vendors|ratio_sync)(/|$)#', $path)) {
+            return $me->isAdmin() ? $this->adminRoute($route, $me) : Reply::forbidden();
+        }
+
         return Reply::missing($route);
+    }
+
+    /**
+     * Các trang chỉ quản trị tối cao được xem
+     */
+    private function systemRoute(string $route): Reply
+    {
+        $chores = new Chores($this);
+        $do = match ($route) {
+            'POST /api/system-task/log-cleanup' => fn () => $chores->cleanLogs(),
+            'GET /api/system-task/list' => fn () => $chores->list(),
+            'DELETE /api/system-task/history', 'POST /api/system-task/history/clear' => fn () => $chores->forget(),
+            'GET /api/system-task/current' => fn () => $chores->current(),
+            default => null
+        };
+        if ($do !== null) {
+            return $do();
+        }
+
+        return preg_match('#^GET /api/system-task/([\w-]{1,50})$#', $route, $m) ? $chores->show($m[1]) : Reply::missing($route);
+    }
+
+    private function adminRoute(string $route, Member $me): Reply
+    {
+        $desk = new ChannelDesk($this);
+        $chores = new Chores($this);
+        $models = new Catalogue($this);
+        $logs = new Logbook($this, null);
+        $root = fn (callable $do) => fn () => $me->isRoot() ? $do() : Reply::forbidden();
+        $do = match ($route) {
+            'GET /api/group' => fn () => Reply::data(array_map('strval', array_keys($this->core->groups->all()))),
+            'GET /api/channel', 'GET /api/channel/search' => fn () => $desk->list(),
+            'POST /api/channel' => fn () => $desk->add(),
+            'PUT /api/channel' => fn () => $desk->update(),
+            'GET /api/channel/test' => fn () => $chores->testAll(),
+            'GET /api/channel/update_balance' => fn () => $chores->weighAll(),
+            'DELETE /api/channel/disabled', 'POST /api/channel/disabled/clear' => fn () => $desk->deleteDisabled(),
+            'POST /api/channel/batch' => fn () => $desk->many('delete'),
+            'POST /api/channel/status/batch' => fn () => $desk->many('status'),
+            'POST /api/channel/batch/tag' => fn () => $desk->many('tag'),
+            'POST /api/channel/tag/enabled' => fn () => $desk->switchTag(true),
+            'POST /api/channel/tag/disabled' => fn () => $desk->switchTag(false),
+            'PUT /api/channel/tag' => fn () => $desk->editTag(),
+            'GET /api/channel/tag/models' => fn () => $desk->tagModels(),
+            'GET /api/channel/models' => fn () => $desk->knownModels(),
+            'GET /api/channel/models_enabled' => fn () => $desk->knownModels(true),
+            'POST /api/channel/fetch_models' => fn () => $desk->fetchModels(0),
+            'POST /api/channel/upstream_updates/detect' => fn () => $desk->detect(),
+            'POST /api/channel/upstream_updates/detect_all' => fn () => $chores->detectAll(),
+            'POST /api/channel/upstream_updates/apply' => fn () => $desk->applyUpdates(),
+            'POST /api/channel/upstream_updates/apply_all' => fn () => $desk->applyAllUpdates(),
+            'POST /api/channel/fix' => fn () => $desk->check(),
+            'GET /api/log' => fn () => $logs->list(),
+            'DELETE /api/log' => $root(fn () => $logs->clean()),
+            'GET /api/log/stat' => fn () => $logs->stat(),
+            'GET /api/log/export' => fn () => $logs->export(),
+            'GET /api/data' => fn () => $logs->hourly(),
+            'GET /api/data/users' => fn () => $logs->hourly(true),
+            'GET /api/data/perf-metrics/summary' => fn () => (new Health($this, $me))->summary(),
+            'GET /api/models', 'GET /api/models/search' => fn () => $models->list(),
+            'POST /api/models' => fn () => $models->add(),
+            'PUT /api/models' => fn () => $models->update(),
+            'POST /api/models/price' => $root(fn () => $models->savePrice()),
+            'GET /api/models/missing' => fn () => Reply::data($models->missing()),
+            'GET /api/models/sync_upstream/preview' => fn () => (new Study($this, $models))->preview(),
+            'POST /api/models/sync_upstream' => fn () => (new Study($this, $models))->apply(),
+            'GET /api/vendors', 'GET /api/vendors/search' => fn () => $models->listVendors(),
+            'POST /api/vendors' => fn () => $models->saveVendor(true),
+            'PUT /api/vendors' => fn () => $models->saveVendor(false),
+            'GET /api/ratio_sync/channels' => $root(fn () => (new Quotes($this))->sources()),
+            'POST /api/ratio_sync/fetch' => $root(fn () => (new Quotes($this))->fetch()),
+            'POST /api/option/model_pricing' => $root(fn () => (new Quotes($this))->save()),
+            default => null
+        };
+        if ($do !== null) {
+            return $do();
+        }
+        if (preg_match('#^GET /api/channel/update_balance/task/([\w-]{1,50})$#', $route, $m)) {
+            return $chores->weighing($m[1]);
+        }
+        // Mã số trong đường dẫn thay bằng :id để so một lần
+        $id = preg_match('#/(\d{1,9})(/|$)#', $route, $m) ? (int) $m[1] : 0;
+        $do = match (preg_replace('#/\d{1,9}(?=/|$)#', '/:id', $route, 1)) {
+            'GET /api/channel/:id' => fn () => $desk->show($id),
+            'DELETE /api/channel/:id' => fn () => $desk->delete($id),
+            'POST /api/channel/:id/status' => fn () => $desk->setStatus($id),
+            'POST /api/channel/copy/:id' => fn () => $desk->copy($id),
+            'GET /api/channel/test/:id' => fn () => $desk->test($id),
+            'GET /api/channel/fetch_models/:id' => fn () => $desk->fetchModels($id),
+            'GET /api/channel/update_balance/:id' => fn () => $desk->balance($id),
+            'GET /api/channel/:id/vllm/status' => fn () => (new Upstream($this))->engine($id, false),
+            'GET /api/channel/:id/sglang/status' => fn () => (new Upstream($this))->engine($id, true),
+            'DELETE /api/models/:id', 'POST /api/models/:id/delete' => fn () => $models->delete($me, $id),
+            'DELETE /api/vendors/:id', 'POST /api/vendors/:id/delete' => fn () => $models->deleteVendor($id),
+            default => null
+        };
+
+        return $do === null ? Reply::missing($route) : $do();
+    }
+
+    /**
+     * Người đang xem một trang của menu đầu trang, null là khách. Trang có thể bị tắt hoặc cần đăng nhập
+     */
+    private function viewer(string $page): ?Member
+    {
+        $me = $this->sessions->member();
+        if (!$this->options->on($page) or ($me === null and $this->options->on($page . '.login'))) {
+            throw new Stop(Reply::forbidden());
+        }
+
+        return $me;
+    }
+
+    /**
+     * Các model mà người này gọi được bằng một nhóm
+     */
+    private function modelsOf(Member $me, string $group): Reply
+    {
+        if (!$this->core->groups->may($me->group, $group)) {
+            return Reply::refuse("You can't use the group " . $group);
+        }
+        $all = [];
+        foreach ($group === 'auto' ? $this->core->groups->auto($me->group) : [$group === '' ? $me->group : $group] as $g) {
+            $all = [...$all, ...$this->core->channels->modelsFor($g)];
+        }
+
+        return Reply::data(array_values(array_unique($all)));
+    }
+
+    /**
+     * Phần làm sau khi đã trả lời: việc nền đang chờ hoặc tới lịch
+     */
+    public function tick(): void
+    {
+        $chores = new Chores($this);
+        if (!$chores->due()) {
+            return;
+        }
+        Reply::letGo();
+        $chores->run();
     }
 
     /**

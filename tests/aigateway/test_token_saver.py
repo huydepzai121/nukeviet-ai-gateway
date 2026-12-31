@@ -25,7 +25,7 @@ def save(**cfg):
 def main():
     if not t.web_login():
         raise SystemExit('Không đăng nhập được')
-    key = t.front_post('keys', {'action': 'create', 'title': 'Test saver'}).get('key')
+    key = t.new_key('Test saver')
 
     def sent(path, body, **headers):
         since = time.time()
@@ -75,9 +75,7 @@ def main():
         t.check('trang quản trị escape nội dung mẫu', '<answer>' not in page and '&lt;answer&gt;' in page)
     finally:
         save()
-        m = re.search(r'Test saver.*?data-id="(\d+)"', t.web.get(ADMIN + 'keys').text, re.S)
-        if m:
-            t.admin_post('keys', {'action': 'delete', 'id': m.group(1)})
+        t.drop_keys()
     passed = sum(1 for _, ok in t.RESULTS if ok)
     print('\nKết quả: %d/%d đạt' % (passed, len(t.RESULTS)))
     sys.exit(0 if passed == len(t.RESULTS) else 1)

@@ -14,15 +14,34 @@ if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
 }
 
+
 /**
- * Tỷ lệ thành công, độ trễ và tốc độ của các model, tính từ nhật ký gọi API
+ * Tỷ lệ thành công, độ trễ và tốc độ của các model
  */
 final class Health
 {
-    private const SUMS = 'COUNT(*) AS requests, SUM(status_code BETWEEN 200 AND 299) AS good, SUM(duration_ms) AS latency, SUM(output_tokens) AS tokens, SUM(IF(duration_ms > ttft_ms, duration_ms - ttft_ms, 0)) AS writing';
+    private const SUMS = 'SUM(request_count) AS requests, SUM(success_count) AS good, SUM(total_latency_ms) AS latency, SUM(ttft_sum_ms) AS ttft, SUM(ttft_count) AS ttfts, SUM(output_tokens) AS tokens, SUM(generation_ms) AS writing';
+    private const NONE = ['requests' => 0, 'good' => 0, 'latency' => 0, 'ttft' => 0, 'ttfts' => 0, 'tokens' => 0, 'writing' => 0];
 
-    public function __construct(private App $app)
+    private int $from;
+    private int $now;
+
+    /**
+     * @param Member|null $user Chỉ tính các nhóm mà người này được chọn
+     */
+    public function __construct(private App $app, private ?Member $user)
     {
+        $asked = $app->req->queryInt('hours', 24);
+        $hours = min($asked <= 0 ? 24 : $asked, 720);
+        $this->now = time();
+        $this->from = $this->now - $this->now % 3600 - ($hours - 1) * 3600;
+    }
+
+    private function rows(string $columns, string $where, array $args, string $by): array
+    {
+        $groups = array_map('strval', array_keys($this->app->core->groups->usable($this->user?->group ?? ''))) ?: [''];
+
+        return $this->app->sql->all('SELECT ' . $columns . ', ' . self::SUMS . ' FROM ' . $this->app->table . '_perf_metrics WHERE bucket_ts >= ? AND grp IN (' . implode(',', array_fill(0, count($groups), '?')) . ')' . $where . ' GROUP BY ' . $by . ' ORDER BY ' . $by, [$this->from, ...$groups, ...$args]);
     }
 
     /**
@@ -30,22 +49,12 @@ final class Health
      */
     public function summary(): Reply
     {
-        $asked = $this->app->req->queryInt('hours', 24);
-        $hours = min($asked <= 0 ? 24 : $asked, 720);
-        $now = time();
-        $from = $now - $now % 3600 - ($hours - 1) * 3600;
-        $rows = $this->app->sql->all('SELECT model, add_time - add_time % 3600 AS ts, ' . self::SUMS . ' FROM ' . $this->app->table . "_logs WHERE add_time >= ? AND model != '' GROUP BY model, ts ORDER BY model, ts", [$from]);
-
-        $all = self::none();
-        $models = [];
-        $series = [];
-        foreach ($rows as $row) {
-            $name = $row['model'];
-            $models[$name] ??= self::none();
-            foreach ($all as $key => $sum) {
-                $all[$key] += (int) $row[$key];
-                $models[$name][$key] += (int) $row[$key];
-            }
+        $all = self::NONE;
+        $models = $series = [];
+        foreach ($this->rows('model_name, bucket_ts - bucket_ts % 3600 AS ts', '', [], 'model_name, ts') as $row) {
+            $name = $row['model_name'];
+            $all = self::add($all, $row);
+            $models[$name] = self::add($models[$name] ?? self::NONE, $row);
             $series[$name][] = ['ts' => (int) $row['ts'], 'success_rate' => self::rate($row)];
         }
         uasort($models, fn ($a, $b) => $b['requests'] <=> $a['requests']);
@@ -54,12 +63,43 @@ final class Health
             $items[] = ['model_name' => (string) $name] + self::shown($sums) + ['recent_success_series' => $series[$name]];
         }
 
-        return Reply::data(['summary' => self::shown($all), 'window_start' => $from, 'window_end' => $now, 'models' => $items]);
+        return Reply::data(['summary' => self::shown($all), 'window_start' => $this->from, 'window_end' => $this->now, 'models' => $items]);
     }
 
-    private static function none(): array
+    /**
+     * Một model, theo nhóm và theo khoảng thời gian
+     */
+    public function of(): Reply
     {
-        return ['requests' => 0, 'good' => 0, 'latency' => 0, 'tokens' => 0, 'writing' => 0];
+        $model = $this->app->req->query('model');
+        if ($model === '') {
+            return Reply::json(400, ['success' => false, 'message' => 'model is required']);
+        }
+        $all = self::NONE;
+        $line = $groups = $series = [];
+        foreach ($this->rows('bucket_ts AS ts', ' AND model_name=?', [$model], 'ts') as $row) {
+            $all = self::add($all, $row);
+            $line[] = ['ts' => (int) $row['ts']] + self::shown($row, true);
+        }
+        foreach ($this->rows('grp, bucket_ts AS ts', ' AND model_name=?', [$model], 'grp, ts') as $row) {
+            $groups[$row['grp']] = self::add($groups[$row['grp']] ?? self::NONE, $row);
+            $series[$row['grp']][] = ['ts' => (int) $row['ts']] + self::shown($row, true);
+        }
+        $items = [];
+        foreach ($groups as $name => $sums) {
+            $items[] = ['group' => (string) $name] + self::shown($sums, true) + ['series' => $series[$name]];
+        }
+
+        return Reply::data(['model_name' => $model, 'summary' => self::shown($all), 'window_start' => $this->from, 'window_end' => $this->now, 'series' => $line, 'groups' => $items]);
+    }
+
+    private static function add(array $sums, array $row): array
+    {
+        foreach ($sums as $key => $n) {
+            $sums[$key] = $n + (int) $row[$key];
+        }
+
+        return $sums;
     }
 
     private static function rate(array $sums): float
@@ -67,10 +107,10 @@ final class Health
         return $sums['requests'] > 0 ? round($sums['good'] / $sums['requests'] * 100, 2) : 0;
     }
 
-    private static function shown(array $sums): array
+    private static function shown(array $sums, bool $first = false): array
     {
-        return [
-            'avg_latency_ms' => $sums['requests'] > 0 ? intdiv($sums['latency'], $sums['requests']) : 0,
+        return ($first ? ['avg_ttft_ms' => $sums['ttfts'] > 0 ? intdiv((int) $sums['ttft'], (int) $sums['ttfts']) : 0] : []) + [
+            'avg_latency_ms' => $sums['requests'] > 0 ? intdiv((int) $sums['latency'], (int) $sums['requests']) : 0,
             'success_rate' => self::rate($sums),
             'avg_tps' => $sums['writing'] > 0 ? round($sums['tokens'] / ($sums['writing'] / 1000), 2) : 0
         ];
