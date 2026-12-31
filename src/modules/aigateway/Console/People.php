@@ -14,7 +14,6 @@ if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
 }
 
-
 use NukeViet\Module\aigateway\Relay\Books;
 use NukeViet\Module\users\Shared\Emails;
 
@@ -71,6 +70,24 @@ final class People
         }
 
         return $u;
+    }
+
+    /**
+     * Tài khoản mà người đang xem được quản lý, cho phần liên kết
+     */
+    public function reach(int $id, string $why): Member
+    {
+        return $this->managed($id, $why);
+    }
+
+    /**
+     * Bỏ email của tài khoản. NukeViet bắt buộc mỗi tài khoản một email nên thay bằng địa chỉ tạm
+     */
+    public function clearEmail(Member $u): void
+    {
+        $this->needAccount('access_editus');
+        $this->app->sql->exec('UPDATE ' . $this->app->users . ' SET email=?, email_verification_time=0, last_update=? WHERE userid=?', [strtolower(Text::random(24)) . Member::NO_EMAIL, NV_CURRENTTIME, $u->id]);
+        $this->log('log_edit_user', $u->id);
     }
 
     /**
@@ -401,7 +418,7 @@ final class People
             foreach (['_groups_users', '_openid', '_info', '_oldpass', '_login', '_passkey', '_backupcodes', '_deleted', ''] as $name) {
                 $sql->exec('DELETE FROM ' . $users . $name . ' WHERE userid=?', [$u->id]);
             }
-            foreach (['_tokens', '_members', '_sessions', '_flows'] as $name) {
+            foreach (['_tokens', '_members', '_sessions', '_flows', '_checkins', '_subscriptions', '_bindings', '_passkeys'] as $name) {
                 $sql->exec('DELETE FROM ' . $this->app->table . $name . ' WHERE userid=?', [$u->id]);
             }
         });
@@ -454,10 +471,9 @@ final class People
         $u = $this->managed($id, 'no permission');
         $this->needAccount('access_editus');
         (new Proofs($this->app))->need('admin.user.passkey.reset', ['user_id' => $id]);
-        if ($this->app->sql->exec('DELETE FROM ' . $this->app->users . '_passkey WHERE userid=?', [$u->id]) === 0) {
-            return Reply::refuse('No Passkey is registered.');
+        if (!(new Passkeys($this->app))->forget($u, '')) {
+            return Passkeys::none();
         }
-        $this->app->sessions->endOthers($u->id);
         $this->log('log_edit_user', $u->id);
 
         return Reply::data(null, 'Passkey reset successfully');

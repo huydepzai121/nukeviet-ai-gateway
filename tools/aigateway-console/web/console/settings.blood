@@ -819,7 +819,7 @@ priv fn setup_guide(s: State, name: str, mut v: web.View<Msg>) {
                 if !short {
                     guide_line("Homepage URL", site, "Copy homepage URL", mut v)
                 }
-                guide_line(if name == "oidc" { "Redirect URL" } else { "Authorization callback URL" }, "$site/oauth/$name", if name == "oidc" { "Copy redirect URL" } else { "Copy callback URL" }, mut v)
+                guide_line(if name == "oidc" { "Redirect URL" } else { "Authorization callback URL" }, "${s.origin}/oauth/$name", if name == "oidc" { "Copy redirect URL" } else { "Copy callback URL" }, mut v)
             }
             if name == "linuxdo" {
                 v.a("https://connect.linux.do/") { v =>

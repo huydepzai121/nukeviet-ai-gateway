@@ -14,7 +14,6 @@ if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
 }
 
-
 use NukeViet\Module\aigateway\Gateway\Modality;
 use NukeViet\Module\aigateway\Gateway\TokenSaver;
 
@@ -573,15 +572,16 @@ final class Flight
         $ok || $core->channels->ban($this->channel->id, $this->status, $this->kept);
         $ms = fn (float $at) => (int) (($at - $this->startedAt) * 1000);
         $first = $this->stream && $this->firstAt > 0 ? $ms($this->firstAt) : -1;
-        $other = [
+        $hold = $this->hold;
+        $other = fn (int $moved) => [
             'admin_info' => ['usage_billing_path' => $silent ? 'local' : 'upstream', 'use_channel' => array_map('strval', $this->tried)],
             'request_conversion' => $this->heard === $this->way ? [Ask::label($this->way)] : [Ask::label($this->way), Ask::label($this->heard)]
-        ] + ($this->heard === Ask::CLAUDE ? ['claude' => true] : []) + $this->hold->about() + [
+        ] + ($this->heard === Ask::CLAUDE ? ['claude' => true] : []) + $hold->about($moved) + [
             'cache_ratio' => $price->cache, 'cache_tokens' => $usage->cached, 'completion_ratio' => $price->completion, 'frt' => $first >= 0 ? $first : -1000,
             'group_ratio' => $factor, 'model_price' => $price->perCall, 'model_ratio' => $price->model, 'request_path' => $this->path, 'user_group_ratio' => $special ?? -1
         ] + Books::cacheFacts($usage, $price, $this->heard === Ask::CLAUDE);
         $core->sql->atomic(function () use ($core, $ok, $quota, $usage, $other, $ended) {
-            $core->funds->settle($this->hold, $this->token->userid, $this->token->id, $quota, $this->rid, $ok ? 1 : 0);
+            $moved = $core->funds->settle($this->hold, $this->token->userid, $this->token->id, $quota, $this->rid, $ok ? 1 : 0);
             if ($ok) {
                 $core->sql->exec('UPDATE ' . $core->table . '_relay_hits SET ok=1 WHERE userid=? AND ok=0 ORDER BY id DESC LIMIT 1', [$this->token->userid]);
                 $core->sql->exec('UPDATE ' . $core->table . '_channels SET used_quota=used_quota+? WHERE id=?', [$quota, $this->channel->id]);
@@ -591,7 +591,7 @@ final class Flight
                     'userid' => $this->token->userid, 'type' => $ok ? Books::CONSUME : Books::ERROR, 'content' => $ok ? '' : 'The upstream answered with status ' . $this->status,
                     'username' => $this->username, 'token_name' => $this->token->name, 'model_name' => $this->model, 'quota' => $quota, 'prompt_tokens' => $usage->prompt,
                     'completion_tokens' => $usage->completion, 'use_time' => (int) ($ended - $this->startedAt), 'is_stream' => $this->stream, 'channel_id' => $this->channel->id,
-                    'token_id' => $this->token->id, 'grp' => $this->group, 'ip' => $core->ip, 'request_id' => $this->rid, 'other' => $other
+                    'token_id' => $this->token->id, 'grp' => $this->group, 'ip' => $core->ip, 'request_id' => $this->rid, 'other' => $other($moved)
                 ]);
             }
         });

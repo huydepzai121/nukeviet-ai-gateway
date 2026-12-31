@@ -10,5 +10,5 @@ if (!defined('NV_IS_MOD_AIGATEWAY')) {
     exit('Stop!!!');
 }
 
-// Trang chủ của cổng là giao diện console
-nv_redirect_location(nv_aigw_console_url(''));
+// Trang chủ của cổng là giao diện console. Module wallet đưa người vừa trả tiền mua gói về đây với page=wallet
+nv_redirect_location(nv_aigw_console_url($nv_Request->get_title('page', 'get', '') === 'wallet' ? 'wallet' : ''));

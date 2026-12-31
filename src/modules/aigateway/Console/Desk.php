@@ -14,7 +14,6 @@ if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
 }
 
-
 use NukeViet\Module\aigateway\Relay\Fence;
 
 /**
@@ -98,6 +97,7 @@ final class Desk
         if ($why !== '') {
             return Reply::refuse($why);
         }
+        $list = (new Passkeys($this->app))->keepDomains($list);
         $this->saveRate($list);
         $o->save(array_diff_key($list, array_flip(self::RATES)));
 
@@ -220,9 +220,7 @@ final class Desk
         if ($name !== 'PasswordLoginEnabled' and !isset(self::NEEDS[$name])) {
             return false;
         }
-        $other = array_filter(array_keys(self::NEEDS), fn ($switch) => $switch !== $name && $o->on($switch));
-
-        return !$other && ($name === 'PasswordLoginEnabled' || !$o->on('PasswordLoginEnabled'));
+        return !(new Oauth($this->app))->otherWaysIn($name) && ($name === 'PasswordLoginEnabled' || !$o->on('PasswordLoginEnabled'));
     }
 
     private function epayProblem(array $list, callable $next): string

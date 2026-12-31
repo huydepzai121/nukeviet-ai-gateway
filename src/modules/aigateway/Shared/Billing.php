@@ -200,10 +200,12 @@ class Billing
 
     /**
      * Ghi phí của một lượt gọi đã xong
+     *
+     * @param bool $charge false khi gói đăng ký đã trả, chỉ ghi mức đã dùng
      */
-    public function spend(int $userid, int $quota, int $calls = 1): void
+    public function spend(int $userid, int $quota, int $calls = 1, bool $charge = true): void
     {
-        $owed = $this->mode() === 'none' ? '0' : number_format($this->quotaVnd($quota), 6, '.', '');
+        $owed = $this->mode() === 'none' || !$charge ? '0' : number_format($this->quotaVnd($quota), 6, '.', '');
         $this->db->exec('UPDATE ' . $this->table . '_balance SET owed=owed+' . $owed . ', used_quota=used_quota+' . $quota . ', request_count=request_count+' . $calls . ', updated_time=' . time() . ' WHERE userid=' . $userid);
     }
 
@@ -384,17 +386,56 @@ class Billing
             if ($mode !== 'override' and abs($to) > $most) {
                 return null;
             }
-            $vnd = $this->quotaVnd($to - $from);
-            $whole = round($vnd);
-            if ($whole != 0.0) {
-                $this->ledger()->move($userid, 'VND', $whole > 0 ? 1 : -1, abs($whole), 'AI Gateway: ' . $note, ['adminid' => $adminId], true);
-            }
-            $this->db->exec('UPDATE ' . $this->table . '_balance SET owed=owed-(' . number_format($vnd - $whole, 6, '.', '') . ') WHERE userid=' . $userid);
             if ($to !== $from) {
-                $this->log($userid, $vnd / $this->unit(), 'admin', null, $note, $adminId);
+                $this->shift($userid, $to - $from, 'admin', null, $note, $adminId);
             }
 
             return [$from, $to];
+        });
+    }
+
+    /**
+     * Đổi số dư đúng bằng $quota, trong giao dịch đã khóa dòng số dư
+     */
+    private function shift(int $userid, int $quota, string $type, ?string $ref, string $note, int $adminId): void
+    {
+        $vnd = $this->quotaVnd($quota);
+        $whole = round($vnd);
+        if ($whole != 0.0) {
+            $this->ledger()->move($userid, 'VND', $whole > 0 ? 1 : -1, abs($whole), 'AI Gateway: ' . $note, ['adminid' => $adminId], true);
+        }
+        $this->db->exec('UPDATE ' . $this->table . '_balance SET owed=owed-(' . number_format($vnd - $whole, 6, '.', '') . ') WHERE userid=' . $userid);
+        $this->log($userid, $vnd / $this->unit(), $type, $ref, $note, $adminId);
+    }
+
+    /**
+     * Cộng (số dương) hoặc trừ (số âm) một khoản tính theo quota: quà, mã đổi thưởng, đơn nạp, mua gói
+     *
+     * @param string|null $ref Mã của khoản này, khoản đã ghi rồi thì bỏ qua
+     * @return bool false khi không ghi gì: site không tính tiền, chưa có ví, không đủ số dư để trừ hoặc khoản đã ghi rồi
+     */
+    public function moveQuota(int $userid, int $quota, string $type, ?string $ref, string $note, int $adminId = 0): bool
+    {
+        if ($quota === 0 or $this->mode() !== 'wallet' or !$this->walletReady()) {
+            return false;
+        }
+        $this->ensureRow($userid);
+
+        return $this->ledger()->atomic(function () use ($userid, $quota, $type, $ref, $note, $adminId) {
+            if ($this->account($userid, true)['quota'] < -$quota and $quota < 0) {
+                return false;
+            }
+            if ($ref !== null) {
+                $sth = $this->db->prepare('SELECT id FROM ' . $this->table . '_transactions WHERE ref=:ref');
+                $sth->bindParam(':ref', $ref, \PDO::PARAM_STR);
+                $sth->execute();
+                if ($sth->fetchColumn()) {
+                    return false;
+                }
+            }
+            $this->shift($userid, $quota, $type, $ref, $note, $adminId);
+
+            return true;
         });
     }
 

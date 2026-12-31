@@ -59,10 +59,11 @@ final class Guard
     {
         global $global_config;
 
-        $reply = (new \NukeViet\Http\Http($global_config, NV_TEMP_DIR))->post('https://challenges.cloudflare.com/turnstile/v0/siteverify', [
+        // Địa chỉ thay thế chỉ đặt được trong CSDL, dùng khi chạy thử
+        $reply = (new \NukeViet\Http\Http($global_config, NV_TEMP_DIR))->post($app->options->get('kept.turnstile_url') ?: 'https://challenges.cloudflare.com/turnstile/v0/siteverify', [
             'body' => ['secret' => $app->options->get('TurnstileSecretKey'), 'response' => $token, 'remoteip' => NV_CLIENT_IP]
         ]);
-        $said = is_array($reply) ? json_decode((string) ($reply['body'] ?? ''), true) : null;
+        $said = is_array($reply) && (int) ($reply['response']['code'] ?? 0) === 200 ? json_decode((string) ($reply['body'] ?? ''), true) : null;
 
         return ($said['success'] ?? false) === true;
     }

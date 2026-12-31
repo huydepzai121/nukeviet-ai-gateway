@@ -14,7 +14,6 @@ if (!defined('NV_MAINFILE')) {
     exit('Stop!!!');
 }
 
-
 use NukeViet\Module\aigateway\Relay\Channel;
 use NukeViet\Module\aigateway\Relay\Core;
 
@@ -252,6 +251,8 @@ final class Chores
             $this->app->sql->exec('UPDATE ' . $this->table . " SET status='failed', error='task lease expired', updated_at=? WHERE status='running' AND type<>'log_cleanup'", [time()]);
             $this->app->core->funds->returnStale();
             $this->app->core->prices->forget();
+            $this->app->core->subs->tend();
+            (new Plans($this->app))->collect();
             foreach (['cleanRecords', 'cleanLog', 'testChannels', 'weighChannels', 'checkModels', 'readPages'] as $job) {
                 $this->app->core->channels->forget();
                 $this->{$job}();

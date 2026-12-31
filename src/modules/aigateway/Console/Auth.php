@@ -79,6 +79,10 @@ final class Auth
         }
 
         $method = (preg_match('/^([^0-9]+[a-z0-9\_]+)$/', $global_config['login_name_type']) and module_file_exists('users/methods/' . $global_config['login_name_type'] . '.php')) ? $global_config['login_name_type'] : 'username';
+        // Ô đăng nhập của console ghi "Username or Email" nên site chỉ dùng tên đăng nhập thì ở đây nhận thêm email
+        if ($method === 'username' and module_file_exists('users/methods/email_username.php')) {
+            $method = 'email_username';
+        }
         require_once NV_ROOTDIR . '/modules/users/methods/' . $method . '.php';
         $row = check_user_login($name);
         $waiting = empty($row) ? check_user_login($name, true) : false;
@@ -112,15 +116,15 @@ final class Auth
     }
 
     /**
-     * Đã đúng mật khẩu: hỏi mã 2 bước nếu tài khoản có bật, không thì mở phiên
+     * Đã đúng mật khẩu hoặc đúng tài khoản ở dịch vụ khác: hỏi mã 2 bước hay passkey nếu tài khoản có, không thì mở phiên
      */
-    private function letIn(array $row, string $method): Reply
+    public function letIn(array $row, string $method): Reply
     {
-        if (empty($row['active2step'])) {
+        $ways = (new Proofs($this->app))->steps((int) $row['userid'], !empty($row['active2step']));
+        if (!$ways) {
             return $this->open($row, $method);
         }
-        $way = (new TwoStep($this->app))->way((int) $row['userid']);
-        if (!$way['available']) {
+        if (!array_filter($ways, fn ($way) => $way['available'])) {
             return Reply::problem('SECURITY_METHOD_UNAVAILABLE', 'This verification method is currently unavailable.');
         }
         $flow = $this->app->flows->open('login', (int) $row['userid'], ['method' => $method], self::FLOW_SECONDS);
@@ -129,7 +133,7 @@ final class Auth
             'require_verification' => true,
             'flow_token' => $flow,
             'expires_at' => time() + self::FLOW_SECONDS,
-            'methods' => [$way]
+            'methods' => $ways
         ]);
     }
 
@@ -145,7 +149,7 @@ final class Auth
             return Reply::refuse('Invalid parameters');
         }
         if ($method !== '' and $method !== '2fa') {
-            return Reply::problem('SECURITY_PROOF_METHOD_MISMATCH', 'This verification method is not allowed for this action.');
+            return Proofs::wrongMethod();
         }
         $flow = $this->app->flows->find('login', $token);
         $row = $flow === null ? null : $this->app->sql->row('SELECT * FROM ' . $this->app->users . ' WHERE userid=?', [$flow['userid']]);
@@ -156,17 +160,28 @@ final class Auth
             return Reply::refuse('User has been banned');
         }
         (new TwoStep($this->app))->check($row, $code, false);
+
+        return $this->finish($row, $flow, $token);
+    }
+
+    /**
+     * Xong bước 2: dùng mã đang chờ rồi mở phiên
+     */
+    public function finish(array $row, array $flow, string $token): Reply
+    {
         if (!$this->app->flows->close('login', $token)) {
             return Reply::problem('AUTH_FLOW_INVALID', 'Verification flow expired');
         }
 
-        return $this->open($row, (string) $flow['data']['method']);
+        return $this->open($row, $flow['data']['method']);
     }
 
     /**
      * Ghi nhận đăng nhập ở NukeViet rồi mở phiên console
+     *
+     * @param string $passkey Tên của passkey vừa dùng để đăng nhập
      */
-    public function open(array $row, string $method): Reply
+    public function open(array $row, string $method, string $passkey = ''): Reply
     {
         global $global_config;
 
@@ -175,7 +190,7 @@ final class Auth
         if ($this->app->visitor !== null and $this->app->visitor['userid'] !== $userid) {
             $this->endVisitor();
         }
-        validUserLog($row, 1);
+        $passkey === '' ? validUserLog($row, 1) : validUserLog($row, 1, ['nickname' => $passkey], 6);
 
         $global2step = (int) $global_config['two_step_verification'];
         if (empty($row['active2step'])) {

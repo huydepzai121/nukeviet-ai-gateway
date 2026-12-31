@@ -60,7 +60,7 @@ final class Register
     /**
      * Vì sao địa chỉ này không dùng được, trống là dùng được. Không nói địa chỉ đã có tài khoản
      */
-    private function addressProblem(string $address): string
+    public function addressProblem(string $address): string
     {
         if (nv_check_valid_email($address) !== '' or strlen($address) > 100) {
             return 'Invalid email address';
@@ -83,7 +83,7 @@ final class Register
     /**
      * Mỗi địa chỉ 2 email trong 30 giây, cả site 20 email
      */
-    private function slowDown(string $address): void
+    public function slowDown(string $address): void
     {
         $sid = substr(Text::digest($address), 0, 32);
         if ($this->app->flows->count('mail.ask', $sid) >= 2 or $this->app->flows->count('mail.ask') >= 20) {
@@ -117,6 +117,7 @@ final class Register
      */
     public function sendCode(): Reply
     {
+        Guard::captcha($this->app, 'r');
         $why = $this->closed();
         if ($why !== '') {
             return Reply::refuse($why);
@@ -129,7 +130,6 @@ final class Register
         if ($why !== '') {
             return Reply::refuse($why);
         }
-        Guard::captcha($this->app, 'r');
         $this->slowDown($address);
         // Địa chỉ đã có tài khoản vẫn nhận cùng câu trả lời
         $kept = $address;
@@ -221,6 +221,47 @@ final class Register
         $this->create($name, $hash, $email, $verified, $inviter);
 
         return Reply::ok();
+    }
+
+    /**
+     * Mở tài khoản cho người lần đầu đăng nhập bằng dịch vụ khác, chưa có mật khẩu
+     *
+     * @param array $who login, name, email mà dịch vụ cho biết
+     */
+    public function byService(string $service, string $slug, array $who, string $aff): int
+    {
+        global $global_config;
+
+        // Chế độ quản trị duyệt thì phải đăng ký bằng form để quản trị xem trước
+        if (!in_array((int) $global_config['allowuserreg'], [1, 2], true) or !$this->app->options->on('RegisterEnabled')) {
+            Stop::refuse('New user registration has been disabled by administrator');
+        }
+        $why = $this->full();
+        if ($why !== '') {
+            Stop::refuse($why);
+        }
+        $email = self::address($who['email']);
+        if ($email !== '' and nv_check_valid_email($email) === '' and strlen($email) <= 100) {
+            // Không coi địa chỉ là bằng chứng: chủ tài khoản phải tự liên kết
+            if ($this->app->members->first('u.email=?', [$email]) !== null) {
+                Stop::refuse('Email address is already in use');
+            }
+            $why = nv_check_email_reg($email);
+            if ($why !== '') {
+                Stop::refuse(Guard::plain($why));
+            }
+        } else {
+            $email = strtolower(Text::random(24)) . Member::NO_EMAIL;
+        }
+        $name = trim($who['login']);
+        if ($name === '' or strlen($name) > 20 or nv_check_username_reg($name) !== '') {
+            $name = $slug . '_' . ((int) $this->app->sql->val('SELECT MAX(userid) FROM ' . $this->app->users) + 1);
+        }
+        $shown = trim(preg_replace('/[\x00-\x1f\x7f]/', '', mb_scrub($who['name']))) ?: ($who['login'] ?: $service . ' User');
+        $id = $this->create($name, '', $email, false, $this->app->members->inviterOf($aff));
+        $this->app->members->update($id, ['display_name' => mb_strcut($shown, 0, 60)]);
+
+        return $id;
     }
 
     /**
@@ -337,6 +378,7 @@ final class Register
      */
     public function sendReset(): Reply
     {
+        Guard::captcha($this->app, 'p');
         if (!$this->app->options->on('PasswordLoginEnabled')) {
             return Reply::refuse('Password login has been disabled by administrator');
         }
@@ -347,7 +389,6 @@ final class Register
         if (Auth::mustUseSite()) {
             return Reply::redirect((new Auth($this->app))->siteUrl('lostpass'), 'Redirecting');
         }
-        Guard::captcha($this->app, 'p');
         $this->slowDown($address);
         if ($this->app->members->first('u.email=? AND u.active=1', [$address]) !== null) {
             $code = Text::random(32);

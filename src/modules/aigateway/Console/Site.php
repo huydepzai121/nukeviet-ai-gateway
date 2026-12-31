@@ -24,7 +24,7 @@ final class Site
      */
     private const NOT_READY = [
         'side.drawing', 'side./usage-logs/task',
-        'side./redemption-codes', 'side./subscriptions', 'side./task-plugins', 'side./request-processing', 'side./system-settings'
+        'side./task-plugins', 'side./request-processing', 'side./system-settings'
     ];
 
     public function __construct(private App $app)
@@ -55,6 +55,8 @@ final class Site
         $canLogin = !empty($global_config['allowuserlogin']);
         $list = fn (string $name, string $switch) => $o->on($switch) ? $o->json($name) : [];
         $presets = $o->json('list.chats');
+        $oauth = new Oauth($this->app);
+        $realms = $canLogin && !Auth::mustUseSite() ? (new Realms($this->app))->status() : [];
 
         return [
             'setup' => true,
@@ -72,7 +74,7 @@ final class Site
             'custom_currency_exchange_rate' => $o->float('general_setting.custom_currency_exchange_rate'),
             'price' => $o->float('Price'),
             'usd_exchange_rate' => $o->float('USDExchangeRate'),
-            'stripe_unit_price' => 8,
+            'stripe_unit_price' => $o->float('StripeUnitPrice'),
             'self_use_mode_enabled' => $o->on('SelfUseModeEnabled'),
             'demo_site_enabled' => $o->on('DemoSiteEnabled'),
             'register_enabled' => $canRegister && $o->on('RegisterEnabled'),
@@ -82,27 +84,24 @@ final class Site
             'email_verification' => (new Register($this->app))->mustVerify(),
             'turnstile_check' => $site !== '',
             'turnstile_site_key' => $site,
-            'github_oauth' => false,
-            'github_client_id' => '',
-            'discord_oauth' => false,
-            'discord_client_id' => '',
-            'linuxdo_oauth' => false,
-            'linuxdo_client_id' => '',
-            'linuxdo_minimum_trust_level' => 0,
-            'oidc_enabled' => false,
-            'oidc_client_id' => '',
-            'oidc_authorization_endpoint' => '',
-            'oidc_display_name' => '',
-            'telegram_oauth' => false,
-            'telegram_oauth_configured' => false,
-            'telegram_bot_name' => '',
-            'wechat_login' => false,
-            'wechat_qrcode' => '',
-            'custom_oauth_providers' => [],
-            'passkey_login' => false,
+            'github_oauth' => $oauth->on('github'),
+            'github_client_id' => $o->get('GitHubClientId'),
+            'discord_oauth' => $oauth->on('discord'),
+            'discord_client_id' => $o->get('discord.client_id'),
+            'linuxdo_oauth' => $oauth->on('linuxdo'),
+            'linuxdo_client_id' => $o->get('LinuxDOClientId'),
+            'linuxdo_minimum_trust_level' => $o->int('LinuxDOMinimumTrustLevel'),
+            'oidc_enabled' => $oauth->on('oidc'),
+            'oidc_client_id' => $o->get('oidc.client_id'),
+            'oidc_authorization_endpoint' => $o->get('oidc.authorization_endpoint'),
+            'oidc_display_name' => $oauth->oidcName(),
+            'telegram_oauth' => $oauth->on('telegram'),
+            'telegram_oauth_configured' => $oauth->telegramReady(),
+            'wechat_login' => $oauth->on('wechat'),
+            'wechat_qrcode' => $o->get('WeChatAccountQRCodeImageURL'),
             'quota_remind_enabled' => $o->on('QuotaRemindEnabled'),
             'quota_remind_threshold' => $o->int('QuotaRemindThreshold'),
-            'checkin_enabled' => false,
+            'checkin_enabled' => $o->on('checkin_setting.enabled') && (new Funds($this->app))->hasWallet(),
             'default_collapse_sidebar' => $o->on('DefaultCollapseSidebar'),
             'user_agreement_enabled' => trim($o->get('legal.user_agreement')) !== '',
             'privacy_policy_enabled' => trim($o->get('legal.privacy_policy')) !== '',
@@ -128,6 +127,6 @@ final class Site
             'enable_batch_update' => false,
             'enable_drawing' => true,
             'enable_task' => true
-        ];
+        ] + ($realms ? ['custom_oauth_providers' => $realms] : []) + (new Passkeys($this->app))->status();
     }
 }
